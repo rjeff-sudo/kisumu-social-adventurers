@@ -1,0 +1,51 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Administration</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-0.5">Events Management</h1>
+    </div>
+    <a href="/admin/events/new" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition shadow-sm">
+      + New Event
+    </a>
+  </div>
+
+  <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-muted border-b border-slate-200">
+          <tr>
+            <th class="p-4 font-semibold">Title</th>
+            <th class="p-4 font-semibold">Category</th>
+            <th class="p-4 font-semibold">Date</th>
+            <th class="p-4 font-semibold">Price</th>
+            <th class="p-4 font-semibold">Booked / Cap</th>
+            <th class="p-4 font-semibold">Status</th>
+            <th class="p-4 font-semibold text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {{range .Data.Events}}
+            <tr class="hover:bg-slate-50 transition">
+              <td class="p-4 font-bold text-ink">{{.Title}}</td>
+              <td class="p-4 uppercase text-[10px] font-semibold text-muted">{{.Category}}</td>
+              <td class="p-4 text-muted">{{formatDate .StartsAt}}</td>
+              <td class="p-4 font-semibold text-primary-700">KES {{formatMoney .PriceKes}}</td>
+              <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} seats</td>
+              <td class="p-4">{{template "status_badge" .Status}}</td>
+              <td class="p-4 text-right space-x-3">
+                <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>
+                <a href="/events/{{.Slug}}" target="_blank" class="text-muted hover:text-ink font-semibold">View</a>
+              </td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="7" class="p-8 text-center text-muted">No events found.</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{{end}}

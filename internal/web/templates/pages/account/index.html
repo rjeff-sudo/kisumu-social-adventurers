@@ -1,0 +1,76 @@
+{{define "content"}}
+<div class="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-10">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between border-b border-cardborder pb-6 gap-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Member Portal</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-1">Hello, {{.CurrentUser.FullName}}</h1>
+      <p class="text-xs text-muted mt-1">{{.CurrentUser.Email}} &bull; {{if .CurrentUser.Phone}}{{.CurrentUser.Phone}}{{end}}</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <a href="/events" class="px-4 py-2.5 rounded-xl bg-primary-700 text-white font-semibold text-xs hover:bg-primary-800 transition">
+        Browse Events
+      </a>
+    </div>
+  </div>
+
+  <section class="space-y-6">
+    <h2 class="text-xl font-outfit font-bold text-ink">My Bookings</h2>
+
+    {{if .Data.Bookings}}
+      <div class="space-y-4">
+        {{range .Data.Bookings}}
+          <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div class="flex items-start gap-4">
+              <div class="w-20 h-20 rounded-2xl bg-primary-50 overflow-hidden shrink-0 hidden sm:block">
+                {{if .EventCoverKey}}
+                  <img src="/static/media/{{.EventCoverKey}}" alt="" class="w-full h-full object-cover">
+                {{else}}
+                  <div class="w-full h-full flex items-center justify-center">
+                    <img src="/static/media/logo.png" alt="" class="h-8 w-auto opacity-40">
+                  </div>
+                {{end}}
+              </div>
+              <div class="space-y-1">
+                <div class="flex items-center gap-2">
+                  {{template "status_badge" .Status}}
+                  <span class="font-mono text-xs text-muted">Ref: {{.Reference}}</span>
+                </div>
+                <h3 class="font-outfit font-bold text-lg text-ink">{{.EventTitle}}</h3>
+                <p class="text-xs text-muted">
+                  📅 {{formatDate .EventStartsAt}} &bull; 📍 {{.EventLocation}}
+                </p>
+                <p class="text-xs text-muted">
+                  <strong>{{.Seats}} seats</strong> &bull; Total: <strong class="text-primary-700 font-bold">KES {{formatMoney .TotalKes}}</strong>
+                </p>
+              </div>
+            </div>
+
+            <div class="flex items-center gap-3 shrink-0">
+              {{if eq .Status "confirmed"}}
+                <a href="/tickets/{{.Reference}}" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white text-xs font-semibold transition">
+                  View Tickets &rarr;
+                </a>
+                <form method="POST" action="/account/bookings/{{.Reference}}/cancel" onsubmit="return confirm('Cancel this booking? Per KSA Terms, you must notify management at least 48 hours before the event to transfer or carry forward your booking. Late cancellations within 48 hours are non-refundable and cannot be transferred.');">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                  <button type="submit" class="px-3 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition">
+                    Cancel
+                  </button>
+                </form>
+              {{else if eq .Status "pending_payment"}}
+                <a href="/pay/{{.Reference}}" class="px-4 py-2.5 rounded-xl bg-accent-500 hover:bg-accent-700 hover:text-white text-ink text-xs font-semibold transition">
+                  Pay Now &rarr;
+                </a>
+              {{end}}
+            </div>
+          </div>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="text-center py-16 bg-white rounded-3xl border border-cardborder space-y-3">
+        <p class="text-muted text-sm">You haven't booked any adventures yet.</p>
+        <a href="/events" class="inline-block px-5 py-2.5 rounded-xl bg-primary-700 text-white text-xs font-semibold">Explore Upcoming Events</a>
+      </div>
+    {{end}}
+  </section>
+</div>
+{{end}}

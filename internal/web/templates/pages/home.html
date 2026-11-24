@@ -1,0 +1,181 @@
+{{define "content"}}
+<!-- Hero Section -->
+<section class="relative min-h-[80vh] flex items-center justify-center overflow-hidden bg-slate-950">
+  <!-- Video / Poster -->
+  <video autoplay muted loop playsinline poster="/static/media/hero_poster.jpg" class="absolute inset-0 w-full h-full object-cover opacity-45">
+    <source src="/static/media/hero.mp4" type="video/mp4">
+  </video>
+  <div class="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-slate-950/40"></div>
+
+  <div class="relative z-10 max-w-6xl mx-auto px-4 sm:px-6 py-20 w-full grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+    <!-- Hero Text -->
+    <div class="lg:col-span-7 space-y-6 text-white text-center lg:text-left">
+      <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary-700/80 border border-primary-500/40 text-xs font-semibold text-emerald-200">
+        <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+        <span>Western Kenya's Outdoor Community</span>
+      </div>
+      <h1 class="text-4xl sm:text-5xl lg:text-6xl font-outfit font-extrabold leading-tight text-white tracking-tight">
+        Discover Kisumu and beyond together.
+      </h1>
+      <p class="text-base sm:text-lg text-slate-300 max-w-xl mx-auto lg:mx-0 leading-relaxed">
+        Join 200+ members for lake cruises, rock climbing, camping and safari trips. Book your seat online and pay seamlessly with M-Pesa.
+      </p>
+      <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-2">
+        <a href="/events" class="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-center transition shadow-lg">
+          See Upcoming Events
+        </a>
+        {{if .Data.NextEvent}}
+          <a href="/events/{{.Data.NextEvent.Slug}}" class="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-accent-500 hover:bg-accent-700 hover:text-white text-ink font-semibold text-center transition shadow-lg">
+            Book Next Event &rarr;
+          </a>
+        {{end}}
+      </div>
+    </div>
+
+    <!-- Spotlight / Next Event Card -->
+    <div class="lg:col-span-5 w-full">
+      {{if .Data.NextEvent}}
+        <div class="bg-white/95 backdrop-blur-md rounded-3xl p-6 border border-white/20 shadow-2xl text-ink">
+          <div class="flex items-center justify-between mb-4">
+            <span class="text-xs font-bold uppercase tracking-wider text-accent-700 bg-accent-100 px-3 py-1 rounded-full">Next Up</span>
+            <span class="text-xs font-semibold text-muted">{{formatDateShort .Data.NextEvent.StartsAt}}</span>
+          </div>
+          <h3 class="font-outfit font-bold text-xl text-ink leading-snug mb-2">
+            {{.Data.NextEvent.Title}}
+          </h3>
+          <p class="text-xs text-muted mb-4 line-clamp-2">
+            {{.Data.NextEvent.Description}}
+          </p>
+          <div class="space-y-2 py-3 border-y border-slate-100 text-xs text-muted mb-5">
+            <div class="flex items-center justify-between">
+              <span>Location:</span>
+              <span class="font-semibold text-ink">{{.Data.NextEvent.LocationName}}</span>
+            </div>
+            <div class="flex items-center justify-between">
+              <span>Price:</span>
+              <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.NextEvent.PriceKes}}</span>
+            </div>
+          </div>
+          <a href="/events/{{.Data.NextEvent.Slug}}" class="block w-full py-3 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-center transition">
+            Book My Seat &rarr;
+          </a>
+        </div>
+      {{else}}
+        <div class="bg-white/90 backdrop-blur-md rounded-3xl p-6 border border-cardborder text-center">
+          <h3 class="font-outfit font-bold text-lg text-ink mb-2">New Dates Coming Soon</h3>
+          <p class="text-xs text-muted mb-4">Sign up below to be the first to hear when the next outing is published.</p>
+          <a href="#newsletter" class="inline-block px-5 py-2.5 rounded-xl bg-primary-700 text-white text-xs font-semibold">Get Updates</a>
+        </div>
+      {{end}}
+    </div>
+  </div>
+</section>
+
+<!-- Coming Up Events Grid -->
+<section class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
+  <div class="flex flex-col sm:flex-row items-start sm:items-end justify-between mb-10 gap-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Upcoming Adventures</span>
+      <h2 class="text-3xl font-outfit font-bold text-ink mt-1">Coming Up</h2>
+    </div>
+    <a href="/events" class="text-sm font-semibold text-primary-700 hover:text-primary-800 flex items-center gap-1">
+      See all events &rarr;
+    </a>
+  </div>
+
+  {{if .Data.FeaturedEvents}}
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-6 sm:gap-8">
+      {{range .Data.FeaturedEvents}}
+        {{template "event_card" .}}
+      {{end}}
+    </div>
+  {{else}}
+    <div class="text-center py-12 bg-white rounded-2xl border border-cardborder">
+      <p class="text-muted text-sm">No upcoming events right now. Check back soon!</p>
+    </div>
+  {{end}}
+</section>
+
+<!-- How Booking Works -->
+<section class="bg-white border-y border-cardborder py-16">
+  <div class="max-w-6xl mx-auto px-4 sm:px-6">
+    <div class="text-center max-w-2xl mx-auto mb-12">
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Simple & Fast</span>
+      <h2 class="text-3xl font-outfit font-bold text-ink mt-1">How Booking Works</h2>
+      <p class="text-sm text-muted mt-2">Reserve your spot in under 2 minutes with instant confirmation.</p>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
+      <div class="p-6 rounded-2xl bg-cream border border-cardborder space-y-3">
+        <span class="w-10 h-10 rounded-xl bg-primary-700 text-white font-outfit font-bold flex items-center justify-center text-lg">1</span>
+        <h3 class="font-outfit font-bold text-lg text-ink">Choose Event & Seats</h3>
+        <p class="text-xs text-muted leading-relaxed">
+          Select 1 to 5 seats on any upcoming event. Your seats are held for 10 minutes while you complete payment.
+        </p>
+      </div>
+
+      <div class="p-6 rounded-2xl bg-cream border border-cardborder space-y-3">
+        <span class="w-10 h-10 rounded-xl bg-accent-500 text-ink font-outfit font-bold flex items-center justify-center text-lg">2</span>
+        <h3 class="font-outfit font-bold text-lg text-ink">Approve M-Pesa Prompt</h3>
+        <p class="text-xs text-muted leading-relaxed">
+          Enter your Safaricom phone number. An STK push prompt appears on your phone asking for your M-Pesa PIN.
+        </p>
+      </div>
+
+      <div class="p-6 rounded-2xl bg-cream border border-cardborder space-y-3">
+        <span class="w-10 h-10 rounded-xl bg-lake-700 text-white font-outfit font-bold flex items-center justify-center text-lg">3</span>
+        <h3 class="font-outfit font-bold text-lg text-ink">Get Your QR Ticket</h3>
+        <p class="text-xs text-muted leading-relaxed">
+          Receive a unique QR ticket per seat instantly. Show it on your phone or download it for gate check-in.
+        </p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Recent Moments Photo Grid -->
+<section class="max-w-6xl mx-auto px-4 sm:px-6 py-16">
+  <div class="flex flex-col sm:flex-row items-start sm:items-end justify-between mb-10 gap-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Memories</span>
+      <h2 class="text-3xl font-outfit font-bold text-ink mt-1">Recent Moments</h2>
+    </div>
+    <a href="/gallery" class="text-sm font-semibold text-primary-700 hover:text-primary-800 flex items-center gap-1">
+      See all photo albums &rarr;
+    </a>
+  </div>
+
+  <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+    <div class="aspect-square rounded-2xl overflow-hidden shadow-sm group">
+      <img src="/static/media/gallery-boat-ride.jpg" alt="Boat trip on Lake Victoria" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+    </div>
+    <div class="aspect-square rounded-2xl overflow-hidden shadow-sm group">
+      <img src="/static/media/kit-mikayi.jpg" alt="Kit Mikayi rock climbing" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+    </div>
+    <div class="aspect-square rounded-2xl overflow-hidden shadow-sm group">
+      <img src="/static/media/sunset-lounge.jpg" alt="Sunset social" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+    </div>
+    <div class="aspect-square rounded-2xl overflow-hidden shadow-sm group">
+      <img src="/static/media/mara-safari.jpg" alt="Safari expedition" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+    </div>
+  </div>
+</section>
+
+<!-- Newsletter Section -->
+<section id="newsletter" class="max-w-4xl mx-auto px-4 sm:px-6 mb-16">
+  <div class="bg-primary-800 rounded-3xl p-8 sm:p-12 text-center text-white space-y-4 shadow-xl">
+    <h2 class="text-2xl sm:text-3xl font-outfit font-bold">Never miss an adventure</h2>
+    <p class="text-xs sm:text-sm text-emerald-200 max-w-lg mx-auto">
+      Get early access to secret getaways, weekend camping dates, and member outings before seats sell out.
+    </p>
+    <form method="POST" action="/newsletter" class="max-w-md mx-auto flex flex-col sm:flex-row gap-2 pt-2">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      <input type="email" name="email" required placeholder="Enter your email" class="px-4 py-3 rounded-xl text-ink text-sm flex-grow focus:outline-none focus:ring-2 focus:ring-accent-500">
+      <button type="submit" class="px-6 py-3 rounded-xl bg-accent-500 hover:bg-accent-700 text-ink hover:text-white font-semibold text-sm transition">
+        Keep me posted
+      </button>
+    </form>
+    <p class="text-[11px] text-emerald-300">We respect your privacy. Unsubscribe at any time.</p>
+  </div>
+</section>
+{{end}}

@@ -1,0 +1,13 @@
+{{define "content"}}
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-12">
+  <div class="bg-white rounded-3xl p-8 sm:p-12 border border-cardborder shadow-sm space-y-6">
+    <h1 class="text-3xl sm:text-4xl font-outfit font-bold text-ink">
+      {{.Data.Headline}}
+    </h1>
+
+    <div class="prose max-w-none text-slate-700 text-sm leading-relaxed space-y-4">
+      {{.Data.Content}}
+    </div>
+  </div>
+</div>
+{{end}}

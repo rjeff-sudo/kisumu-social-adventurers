@@ -1,0 +1,48 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Administration</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-0.5">Bookings</h1>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-muted border-b border-slate-200">
+          <tr>
+            <th class="p-4 font-semibold">Ref</th>
+            <th class="p-4 font-semibold">Member</th>
+            <th class="p-4 font-semibold">Event</th>
+            <th class="p-4 font-semibold">Seats</th>
+            <th class="p-4 font-semibold">Total KES</th>
+            <th class="p-4 font-semibold">Status</th>
+            <th class="p-4 font-semibold">Created</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {{range .Data.Bookings}}
+            <tr class="hover:bg-slate-50 transition">
+              <td class="p-4 font-mono font-bold text-ink">{{.Reference}}</td>
+              <td class="p-4">
+                <span class="font-bold text-ink block">{{.UserName}}</span>
+                <span class="text-[11px] text-muted">{{.UserEmail}}</span>
+              </td>
+              <td class="p-4 text-ink">{{.EventTitle}}</td>
+              <td class="p-4 font-semibold">{{.Seats}}</td>
+              <td class="p-4 font-bold text-primary-700">KES {{formatMoney .TotalKes}}</td>
+              <td class="p-4">{{template "status_badge" .Status}}</td>
+              <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="7" class="p-8 text-center text-muted">No bookings recorded yet.</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{{end}}

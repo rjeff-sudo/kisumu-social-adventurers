@@ -1,0 +1,39 @@
+{{define "content"}}
+<div class="max-w-md mx-auto px-4 py-16">
+  <div class="bg-white rounded-3xl p-8 border border-cardborder shadow-md space-y-6">
+    <div class="text-center space-y-1">
+      <h1 class="text-2xl font-outfit font-bold text-ink">Welcome Back</h1>
+      <p class="text-xs text-muted">Log in to view your bookings and tickets.</p>
+    </div>
+
+    <form method="POST" action="/login" class="space-y-4">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+      {{if .Data.Next}}
+        <input type="hidden" name="next" value="{{.Data.Next}}">
+      {{end}}
+
+      <div>
+        <label class="block text-xs font-semibold text-ink mb-1">Email Address</label>
+        <input type="email" name="email" required autocomplete="email" placeholder="name@example.com" class="w-full text-sm px-4 py-3 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+      </div>
+
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <label class="block text-xs font-semibold text-ink">Password</label>
+          <a href="/forgot-password" class="text-xs text-primary-700 hover:underline">Forgot?</a>
+        </div>
+        <input type="password" name="password" required autocomplete="current-password" placeholder="••••••••" class="w-full text-sm px-4 py-3 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+      </div>
+
+      <button type="submit" class="w-full py-3.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-sm transition shadow-sm">
+        Log In
+      </button>
+    </form>
+
+    <div class="text-center text-xs text-muted pt-2 border-t border-slate-100">
+      <span>New to Kisumu Social Adventures?</span>
+      <a href="/register{{if .Data.Next}}?next={{.Data.Next}}{{end}}" class="text-primary-700 font-semibold hover:underline ml-1">Create an account</a>
+    </div>
+  </div>
+</div>
+{{end}}

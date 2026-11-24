@@ -1,0 +1,45 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Administration</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-0.5">Payments & M-Pesa Log</h1>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-muted border-b border-slate-200">
+          <tr>
+            <th class="p-4 font-semibold">Booking Ref</th>
+            <th class="p-4 font-semibold">User</th>
+            <th class="p-4 font-semibold">Phone</th>
+            <th class="p-4 font-semibold">Amount</th>
+            <th class="p-4 font-semibold">Receipt</th>
+            <th class="p-4 font-semibold">Status</th>
+            <th class="p-4 font-semibold">Time</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {{range .Data.Payments}}
+            <tr class="hover:bg-slate-50 transition">
+              <td class="p-4 font-mono font-bold text-ink">{{.BookingRef}}</td>
+              <td class="p-4 font-semibold text-ink">{{.UserName}}</td>
+              <td class="p-4 text-muted">{{.Phone}}</td>
+              <td class="p-4 font-bold text-primary-700">KES {{formatMoney .AmountKes}}</td>
+              <td class="p-4 font-mono">{{if .MpesaReceipt}}{{.MpesaReceipt}}{{else}}-{{end}}</td>
+              <td class="p-4">{{template "status_badge" .Status}}</td>
+              <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="7" class="p-8 text-center text-muted">No payments recorded yet.</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{{end}}

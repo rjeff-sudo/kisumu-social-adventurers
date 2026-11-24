@@ -1,0 +1,146 @@
+package events
+
+import (
+	"net/http"
+	"strings"
+
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
+)
+
+type Handler struct {
+	q      *gen.Queries
+	engine *web.Engine
+}
+
+func NewHandler(q *gen.Queries, engine *web.Engine) *Handler {
+	return &Handler{
+		q:      q,
+		engine: engine,
+	}
+}
+
+func (h *Handler) Home(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+
+	upcoming, err := h.q.ListUpcomingEvents(r.Context())
+	if err != nil {
+		http.Error(w, "Failed to load events", http.StatusInternalServerError)
+		return
+	}
+
+	var nextEvent *gen.Event
+	var featured []gen.Event
+
+	if len(upcoming) > 0 {
+		nextEvent = &upcoming[0]
+		if len(upcoming) > 3 {
+			featured = upcoming[:3]
+		} else {
+			featured = upcoming
+		}
+	}
+
+	h.engine.Render(w, r, "home", web.PageData{
+		Title:     "Kisumu Social Adventures | Outings, Trips and Nights Out in Kisumu",
+		ActiveNav: "home",
+		Data: map[string]any{
+			"NextEvent":      nextEvent,
+			"FeaturedEvents": featured,
+		},
+	})
+}
+
+func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
+	showPast := r.URL.Query().Get("show") == "past"
+	category := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("category")))
+	query := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
+
+	var allEvents []gen.Event
+	var err error
+
+	if showPast {
+		allEvents, err = h.q.ListPastEvents(r.Context())
+	} else {
+		allEvents, err = h.q.ListUpcomingEvents(r.Context())
+	}
+
+	if err != nil {
+		http.Error(w, "Failed to load events", http.StatusInternalServerError)
+		return
+	}
+
+	var filtered []gen.Event
+	for _, e := range allEvents {
+		if category != "" && e.Category != category {
+			continue
+		}
+		if query != "" {
+			titleMatch := strings.Contains(strings.ToLower(e.Title), query)
+			locMatch := strings.Contains(strings.ToLower(e.LocationName), query)
+			if !titleMatch && !locMatch {
+				continue
+			}
+		}
+		filtered = append(filtered, e)
+	}
+
+	h.engine.Render(w, r, "events", web.PageData{
+		Title:     "Events & Social Trips | Kisumu Social Adventures",
+		ActiveNav: "events",
+		Data: map[string]any{
+			"Events":   filtered,
+			"ShowPast": showPast,
+			"Category": category,
+			"Query":    query,
+		},
+	})
+}
+
+func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
+	slug := strings.TrimPrefix(r.URL.Path, "/events/")
+	if slug == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	event, err := h.q.GetEventBySlug(r.Context(), slug)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	h.engine.Render(w, r, "event_detail", web.PageData{
+		Title:     event.Title + " | Kisumu Social Adventures",
+		ActiveNav: "events",
+		Data: map[string]any{
+			"Event": event,
+		},
+	})
+}
+
+func (h *Handler) TripsAndLodges(w http.ResponseWriter, r *http.Request) {
+	trips, err := h.q.ListTrips(r.Context())
+	if err != nil {
+		http.Error(w, "Failed to load trips", http.StatusInternalServerError)
+		return
+	}
+
+	lodges, err := h.q.ListActiveLodges(r.Context())
+	if err != nil {
+		http.Error(w, "Failed to load lodges", http.StatusInternalServerError)
+		return
+	}
+
+	h.engine.Render(w, r, "trips_lodges", web.PageData{
+		Title:     "Trips, Lodges & Campsites | Kisumu Social Adventures",
+		ActiveNav: "trips",
+		Data: map[string]any{
+			"Trips":  trips,
+			"Lodges": lodges,
+		},
+	})
+}

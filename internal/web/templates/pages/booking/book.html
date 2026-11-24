@@ -1,0 +1,170 @@
+{{define "content"}}
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-10">
+  <div class="mb-8">
+    <nav class="text-xs text-muted mb-2 flex items-center gap-2">
+      <a href="/events/{{.Data.Event.Slug}}" class="hover:text-primary-700">&larr; Back to event</a>
+    </nav>
+    <h1 class="text-3xl font-outfit font-bold text-ink">Book Your Seat</h1>
+    <p class="text-xs text-muted mt-1">Review your group size and reserve seats with instant M-Pesa checkout.</p>
+  </div>
+
+  <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+    <!-- Left: Event Summary -->
+    <div class="lg:col-span-5 bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-4">
+      <div class="aspect-[16/9] rounded-2xl overflow-hidden bg-primary-50">
+        {{if .Data.Event.CoverKey}}
+          <img src="/static/media/{{.Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
+        {{else}}
+          <div class="w-full h-full flex items-center justify-center">
+            <img src="/static/media/logo.png" alt="" class="h-12 w-auto opacity-30">
+          </div>
+        {{end}}
+      </div>
+      <div>
+        <h3 class="font-outfit font-bold text-lg text-ink leading-snug">{{.Data.Event.Title}}</h3>
+        <div class="mt-2 text-xs text-muted space-y-1">
+          <div>📅 {{formatDate .Data.Event.StartsAt}}</div>
+          <div>📍 {{.Data.Event.LocationName}}</div>
+          <div>🚩 Meeting point: {{.Data.Event.MeetingPoint}}</div>
+        </div>
+      </div>
+      <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
+        <span class="text-muted">Price per seat:</span>
+        <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.Event.PriceKes}}</span>
+      </div>
+    </div>
+
+    <!-- Right: Booking Form -->
+    <div class="lg:col-span-7 bg-white rounded-3xl p-6 sm:p-8 border border-cardborder shadow-md">
+      <form method="POST" action="/book/{{.Data.Event.Slug}}" class="space-y-6" id="booking-form">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+
+        <!-- Seat Selector -->
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-2">Number of Seats (1 to 5)</label>
+          <div class="flex items-center gap-4">
+            <button type="button" onclick="changeSeats(-1)" class="w-12 h-12 rounded-xl border border-cardborder bg-slate-50 hover:bg-slate-100 text-ink font-bold text-lg flex items-center justify-center transition">
+              &minus;
+            </button>
+            <input type="number" id="seats-input" name="seats" value="1" min="1" max="5" readonly class="w-16 text-center font-outfit font-bold text-xl text-ink border-0 focus:outline-none">
+            <button type="button" onclick="changeSeats(1)" class="w-12 h-12 rounded-xl border border-cardborder bg-slate-50 hover:bg-slate-100 text-ink font-bold text-lg flex items-center justify-center transition">
+              +
+            </button>
+            <span class="text-xs text-muted">({{sub .Data.Event.Capacity .Data.Event.SeatsHeld}} seats available)</span>
+          </div>
+        </div>
+
+        <!-- Promo Code -->
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Promo Code (Optional)</label>
+          <div class="flex gap-2">
+            <input type="text" id="promo-input" name="promo_code" placeholder="e.g. WELCOME10" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 uppercase">
+            <button type="button" onclick="applyPromo()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink text-xs font-semibold transition shrink-0">
+              Apply
+            </button>
+          </div>
+          <div id="promo-msg" class="text-xs mt-1.5 hidden"></div>
+        </div>
+
+        <!-- Age 20+ Checkbox if required -->
+        {{if .Data.Event.IsAdultOnly}}
+          <div class="p-4 rounded-xl bg-amber-50 border border-amber-200">
+            <label class="flex items-start gap-2.5 cursor-pointer text-xs text-amber-900">
+              <input type="checkbox" name="adult_confirmed" required class="mt-0.5 rounded text-primary-700 focus:ring-primary-700">
+              <span><strong>Age Eligibility (20+ Years):</strong> I confirm that everyone in my party is aged 20 years or above and will carry valid government ID at check-in.</span>
+            </label>
+          </div>
+        {{end}}
+
+        <!-- Cost Breakdown -->
+        <div class="bg-cream rounded-2xl p-4 border border-cardborder space-y-2 text-xs">
+          <div class="flex justify-between text-muted">
+            <span>Seats (<span id="summary-seat-count">1</span> &times; KES {{formatMoney .Data.Event.PriceKes}}):</span>
+            <span class="font-semibold text-ink" id="summary-subtotal">KES {{formatMoney .Data.Event.PriceKes}}</span>
+          </div>
+          <div class="flex justify-between text-emerald-700 hidden" id="discount-row">
+            <span>Discount:</span>
+            <span class="font-semibold" id="summary-discount">- KES 0</span>
+          </div>
+          <div class="pt-2 border-t border-cardborder flex justify-between items-baseline">
+            <span class="font-bold text-ink text-sm">Total Due:</span>
+            <span class="font-outfit font-extrabold text-2xl text-primary-700" id="summary-total">KES {{formatMoney .Data.Event.PriceKes}}</span>
+          </div>
+        </div>
+
+        <button type="submit" class="w-full py-4 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-base transition shadow-md flex items-center justify-center gap-2">
+          <span>Proceed to Payment</span>
+          <span>&rarr;</span>
+        </button>
+
+        <p class="text-[11px] text-center text-muted">
+          Submitting holds your seats for 10 minutes. You will be prompted for your M-Pesa PIN on the next step.
+        </p>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+const unitPrice = {{.Data.Event.PriceKes}};
+const maxSeats = Math.min(5, {{sub .Data.Event.Capacity .Data.Event.SeatsHeld}});
+let currentDiscount = 0;
+
+function changeSeats(delta) {
+  const input = document.getElementById('seats-input');
+  let val = parseInt(input.value) + delta;
+  if (val < 1) val = 1;
+  if (val > maxSeats) val = maxSeats;
+  input.value = val;
+  updateTotals();
+}
+
+function updateTotals() {
+  const seats = parseInt(document.getElementById('seats-input').value);
+  const subtotal = seats * unitPrice;
+  document.getElementById('summary-seat-count').innerText = seats;
+  document.getElementById('summary-subtotal').innerText = 'KES ' + subtotal.toLocaleString();
+
+  const total = Math.max(0, subtotal - currentDiscount);
+  document.getElementById('summary-total').innerText = 'KES ' + total.toLocaleString();
+}
+
+async function applyPromo() {
+  const code = document.getElementById('promo-input').value.trim();
+  const seats = document.getElementById('seats-input').value;
+  const msg = document.getElementById('promo-msg');
+  if (!code) return;
+
+  const csrf = "{{$.CSRFToken}}";
+  const formData = new FormData();
+  formData.append('csrf_token', csrf);
+  formData.append('code', code);
+  formData.append('seats', seats);
+
+  try {
+    const res = await fetch('/book/{{.Data.Event.Slug}}/promo', {
+      method: 'POST',
+      body: formData
+    });
+    const data = await res.json();
+    msg.classList.remove('hidden');
+    if (data.valid) {
+      msg.className = 'text-xs mt-1.5 text-emerald-700 font-semibold';
+      msg.innerText = data.message + ' (- KES ' + data.discount_kes.toLocaleString() + ')';
+      currentDiscount = data.discount_kes;
+      document.getElementById('discount-row').classList.remove('hidden');
+      document.getElementById('summary-discount').innerText = '- KES ' + data.discount_kes.toLocaleString();
+      updateTotals();
+    } else {
+      msg.className = 'text-xs mt-1.5 text-red-600 font-semibold';
+      msg.innerText = data.message;
+      currentDiscount = 0;
+      document.getElementById('discount-row').classList.add('hidden');
+      updateTotals();
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+</script>
+{{end}}

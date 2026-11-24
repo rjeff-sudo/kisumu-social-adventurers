@@ -1,0 +1,97 @@
+-- name: CreatePayment :one
+INSERT INTO payments (booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id)
+VALUES ($1, $2, $3, 'initiated', $4, $5)
+RETURNING *;
+
+-- name: GetPaymentByID :one
+SELECT * FROM payments WHERE id = $1;
+
+-- name: GetPaymentByCheckoutReqID :one
+SELECT * FROM payments WHERE checkout_request_id = $1;
+
+-- name: GetPaymentByCheckoutReqIDForUpdate :one
+SELECT * FROM payments WHERE checkout_request_id = $1 FOR UPDATE;
+
+-- name: GetLivePaymentForBooking :one
+SELECT * FROM payments
+WHERE booking_id = $1 AND status IN ('initiated','pending')
+ORDER BY created_at DESC LIMIT 1;
+
+-- name: GetLatestPaymentForBooking :one
+SELECT * FROM payments
+WHERE booking_id = $1
+ORDER BY created_at DESC LIMIT 1;
+
+-- name: UpdatePaymentPending :one
+UPDATE payments
+SET status = 'pending',
+    merchant_request_id = COALESCE($2, merchant_request_id),
+    checkout_request_id = COALESCE($3, checkout_request_id)
+WHERE id = $1
+RETURNING *;
+
+-- name: UpdatePaymentStatus :one
+UPDATE payments
+SET status = $2,
+    mpesa_receipt = COALESCE($3, mpesa_receipt),
+    result_code = COALESCE($4, result_code),
+    result_desc = COALESCE($5, result_desc),
+    callback_amount_kes = COALESCE($6, callback_amount_kes),
+    callback_phone = COALESCE($7, callback_phone),
+    transaction_at = COALESCE($8, transaction_at),
+    completed_at = CASE WHEN $2 IN ('succeeded','failed','cancelled','timeout') THEN now() ELSE completed_at END,
+    flagged_reason = COALESCE($9, flagged_reason)
+WHERE id = $1
+RETURNING *;
+
+-- name: UpdatePaymentQueryAttempt :exec
+UPDATE payments
+SET query_attempts = query_attempts + 1,
+    last_queried_at = now()
+WHERE id = $1;
+
+-- name: LogPaymentEvent :one
+INSERT INTO payment_events (payment_id, from_status, to_status, source, detail, created_by)
+VALUES ($1, $2, $3, $4, $5, $6)
+RETURNING *;
+
+-- name: SaveMpesaCallback :one
+INSERT INTO mpesa_callbacks (checkout_request_id, payload, source_ip, process_result)
+VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- name: PaymentsToQuery :many
+SELECT id, checkout_request_id
+  FROM payments
+ WHERE status = 'pending'
+   AND created_at < now() - interval '60 seconds'
+   AND (last_queried_at IS NULL OR last_queried_at < now() - interval '30 seconds')
+   AND query_attempts < 10
+ ORDER BY created_at
+ LIMIT 20
+ FOR UPDATE SKIP LOCKED;
+
+-- name: ListPaymentsAdmin :many
+SELECT p.*, b.reference as booking_ref, u.full_name as user_name
+FROM payments p
+JOIN bookings b ON p.booking_id = b.id
+JOIN users u ON b.user_id = u.id
+ORDER BY p.created_at DESC
+LIMIT $1 OFFSET $2;
+
+-- name: ListFlaggedPaymentsAdmin :many
+SELECT p.*, b.reference as booking_ref, u.full_name as user_name
+FROM payments p
+JOIN bookings b ON p.booking_id = b.id
+JOIN users u ON b.user_id = u.id
+WHERE p.status = 'flagged'
+ORDER BY p.created_at DESC;
+
+-- name: ResolvePaymentFlag :one
+UPDATE payments
+SET status = $2,
+    resolved_by = $3,
+    resolved_at = now(),
+    resolution_note = $4
+WHERE id = $1
+RETURNING *;

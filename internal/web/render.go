@@ -1,0 +1,214 @@
+package web
+
+import (
+	"bytes"
+	"fmt"
+	"html/template"
+	"io/fs"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+)
+
+type Engine struct {
+	templates map[string]*template.Template
+	isDev     bool
+	dir       string
+}
+
+func NewEngine(templateDir string, isDev bool) (*Engine, error) {
+	e := &Engine{
+		templates: make(map[string]*template.Template),
+		isDev:     isDev,
+		dir:       templateDir,
+	}
+
+	if err := e.loadTemplates(); err != nil {
+		return nil, err
+	}
+	return e, nil
+}
+
+func funcMap() template.FuncMap {
+	return template.FuncMap{
+		"formatDate": func(v any) string {
+			var t time.Time
+			switch val := v.(type) {
+			case time.Time:
+				t = val
+			case *time.Time:
+				if val == nil {
+					return ""
+				}
+				t = *val
+			case pgtype.Timestamptz:
+				if !val.Valid {
+					return ""
+				}
+				t = val.Time
+			case pgtype.Date:
+				if !val.Valid {
+					return ""
+				}
+				t = val.Time
+			default:
+				return ""
+			}
+			loc, err := time.LoadLocation("Africa/Nairobi")
+			if err != nil {
+				loc = time.FixedZone("EAT", 3*3600)
+			}
+			return t.In(loc).Format("Mon 02 Jan 2006, 3:04 PM")
+		},
+		"formatDateShort": func(v any) string {
+			var t time.Time
+			switch val := v.(type) {
+			case time.Time:
+				t = val
+			case *time.Time:
+				if val == nil {
+					return ""
+				}
+				t = *val
+			case pgtype.Timestamptz:
+				if !val.Valid {
+					return ""
+				}
+				t = val.Time
+			case pgtype.Date:
+				if !val.Valid {
+					return ""
+				}
+				t = val.Time
+			default:
+				return ""
+			}
+			loc, err := time.LoadLocation("Africa/Nairobi")
+			if err != nil {
+				loc = time.FixedZone("EAT", 3*3600)
+			}
+			return t.In(loc).Format("02 Jan 2006")
+		},
+		"formatMoney": func(amount int32) string {
+			// e.g. 3500 -> "3,500"
+			s := fmt.Sprintf("%d", amount)
+			n := len(s)
+			if n <= 3 {
+				return s
+			}
+			var res []byte
+			rem := n % 3
+			if rem > 0 {
+				res = append(res, s[:rem]...)
+				if rem < n {
+					res = append(res, ',')
+				}
+			}
+			for i := rem; i < n; i += 3 {
+				res = append(res, s[i:i+3]...)
+				if i+3 < n {
+					res = append(res, ',')
+				}
+			}
+			return string(res)
+		},
+		"sub": func(a, b int32) int32 {
+			return a - b
+		},
+		"mul": func(a, b int32) int32 {
+			return a * b
+		},
+		"hasPrefix": strings.HasPrefix,
+		"lower":     strings.ToLower,
+		"title":     strings.Title,
+	}
+}
+
+func (e *Engine) loadTemplates() error {
+	baseFile := filepath.Join(e.dir, "layouts", "base.html")
+	if _, err := os.Stat(baseFile); err != nil {
+		return fmt.Errorf("base layout not found: %w", err)
+	}
+
+	partials, err := filepath.Glob(filepath.Join(e.dir, "partials", "*.html"))
+	if err != nil {
+		return err
+	}
+
+	pagesDir := filepath.Join(e.dir, "pages")
+	err = filepath.WalkDir(pagesDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".html") {
+			return nil
+		}
+
+		rel, err := filepath.Rel(pagesDir, path)
+		if err != nil {
+			return err
+		}
+		pageKey := strings.TrimSuffix(rel, ".html")
+
+		files := []string{baseFile, path}
+		files = append(files, partials...)
+
+		tmpl, err := template.New(filepath.Base(path)).Funcs(funcMap()).ParseFiles(files...)
+		if err != nil {
+			return fmt.Errorf("parse template %s: %w", pageKey, err)
+		}
+
+		e.templates[pageKey] = tmpl
+		return nil
+	})
+
+	return err
+}
+
+type PageData struct {
+	Title         string
+	ActiveNav     string
+	CurrentUser   *httpx.UserContext
+	CSRFToken     string
+	Error         string
+	Success       string
+	Flash         string
+	Data          any
+	Year          int
+}
+
+func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, data PageData) {
+	if e.isDev {
+		_ = e.loadTemplates()
+	}
+
+	tmpl, ok := e.templates[pageKey]
+	if !ok {
+		http.Error(w, fmt.Sprintf("Template not found: %s", pageKey), http.StatusInternalServerError)
+		return
+	}
+
+	if data.CurrentUser == nil {
+		data.CurrentUser = httpx.CurrentUser(r)
+	}
+	if data.CSRFToken == "" {
+		data.CSRFToken = httpx.GetCSRFToken(r)
+	}
+	if data.Year == 0 {
+		data.Year = time.Now().Year()
+	}
+
+	buf := new(bytes.Buffer)
+	if err := tmpl.ExecuteTemplate(buf, "base", data); err != nil {
+		http.Error(w, fmt.Sprintf("Render error: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = buf.WriteTo(w)
+}

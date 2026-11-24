@@ -1,0 +1,211 @@
+{{define "content"}}
+<div class="max-w-2xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <!-- Header -->
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Door Staff</span>
+      <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">Gate Ticket Scanner</h1>
+    </div>
+    <span class="text-xs bg-slate-100 text-slate-700 font-semibold px-2.5 py-1 rounded-lg">
+      Staff: {{.CurrentUser.FullName}}
+    </span>
+  </div>
+
+  <!-- Event Selector -->
+  <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm space-y-3">
+    <label class="block text-xs font-bold text-ink">Select Active Event</label>
+    <select id="event-select" onchange="onEventChange()" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
+      {{range .Data.Events}}
+        <option value="{{.ID}}">{{.Title}} ({{formatDateShort .StartsAt}})</option>
+      {{else}}
+        <option value="">No assigned events found</option>
+      {{end}}
+    </select>
+  </div>
+
+  <!-- Result Banner (Dynamic HUD) -->
+  <div id="scan-hud" class="hidden rounded-2xl p-6 text-center space-y-2 shadow-lg transition duration-200">
+    <div id="hud-icon" class="w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-xl"></div>
+    <h2 id="hud-title" class="text-xl font-outfit font-bold"></h2>
+    <p id="hud-msg" class="text-xs font-medium"></p>
+    <div id="hud-details" class="text-xs pt-2 border-t border-current/20 space-y-0.5"></div>
+  </div>
+
+  <!-- Camera Scanner Box -->
+  <div class="bg-slate-900 rounded-3xl p-6 text-center text-white space-y-4 shadow-xl">
+    <div class="relative aspect-square max-w-sm mx-auto rounded-2xl overflow-hidden bg-black flex items-center justify-center border-2 border-slate-700">
+      <video id="camera-video" playsinline class="w-full h-full object-cover"></video>
+      <div class="absolute inset-8 border-2 border-dashed border-emerald-400/70 rounded-2xl pointer-events-none flex items-center justify-center">
+        <span class="text-[11px] text-emerald-200 bg-black/60 px-2 py-1 rounded">Align QR Code Here</span>
+      </div>
+    </div>
+
+    <div class="flex items-center justify-center gap-3">
+      <button type="button" onclick="startCamera()" id="btn-camera" class="px-5 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition">
+        Start Camera
+      </button>
+      <button type="button" onclick="stopCamera()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition">
+        Pause
+      </button>
+    </div>
+  </div>
+
+  <!-- Manual Check-In Search -->
+  <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-4">
+    <h3 class="font-outfit font-bold text-base text-ink">Manual Attendee Lookup</h3>
+    <div class="flex gap-2">
+      <input type="text" id="manual-query" placeholder="Search name, phone, or KSA- ref..." class="w-full text-xs px-3 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
+      <button type="button" onclick="searchManual()" class="px-4 py-2.5 rounded-xl bg-primary-700 text-white text-xs font-semibold hover:bg-primary-800 transition shrink-0">
+        Search
+      </button>
+    </div>
+    <div id="manual-results" class="space-y-2 text-xs"></div>
+  </div>
+</div>
+
+<!-- HTML5 Barcode/QR Detector or fallback -->
+<script>
+let video = document.getElementById('camera-video');
+let stream = null;
+let scanning = false;
+let barcodeDetector = null;
+
+if ('BarcodeDetector' in window) {
+  barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
+}
+
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment' }
+    });
+    video.srcObject = stream;
+    await video.play();
+    scanning = true;
+    document.getElementById('btn-camera').innerText = "Camera Active";
+    requestAnimationFrame(scanLoop);
+  } catch (err) {
+    alert("Camera access was denied or not supported on this device. Please use Manual Attendee Lookup below.");
+    console.error(err);
+  }
+}
+
+function stopCamera() {
+  scanning = false;
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+  }
+  document.getElementById('btn-camera').innerText = "Resume Camera";
+}
+
+let lastCode = "";
+let lastScanTime = 0;
+
+async function scanLoop() {
+  if (!scanning) return;
+
+  if (barcodeDetector && video.readyState === video.HAVE_ENOUGH_DATA) {
+    try {
+      const barcodes = await barcodeDetector.detect(video);
+      if (barcodes.length > 0) {
+        const rawCode = barcodes[0].rawValue;
+        const now = Date.now();
+        if (rawCode !== lastCode || (now - lastScanTime > 4000)) {
+          lastCode = rawCode;
+          lastScanTime = now;
+          handleScan(rawCode);
+        }
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  requestAnimationFrame(scanLoop);
+}
+
+async function handleScan(code) {
+  const eventId = document.getElementById('event-select').value;
+  if (!eventId) {
+    alert("Please select an active event first.");
+    return;
+  }
+
+  try {
+    const res = await fetch('/staff/checkin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code: code, event_id: eventId })
+    });
+    const data = await res.json();
+    renderHUD(data);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function renderHUD(data) {
+  const hud = document.getElementById('scan-hud');
+  const icon = document.getElementById('hud-icon');
+  const title = document.getElementById('hud-title');
+  const msg = document.getElementById('hud-msg');
+  const details = document.getElementById('hud-details');
+
+  hud.classList.remove('hidden');
+
+  if (data.result === 'valid') {
+    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-emerald-600 text-white';
+    icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-emerald-700';
+    icon.innerHTML = '&check;';
+    title.innerText = "VALID TICKET";
+    msg.innerText = data.holder + " &bull; " + (data.seat || "Seat 1");
+    details.innerHTML = `<div>Ref: <strong>${data.reference}</strong></div><div>Event Progress: ${data.checked_in} of ${data.total} checked in</div>`;
+  } else if (data.result === 'already_used') {
+    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-amber-500 text-white';
+    icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-amber-600';
+    icon.innerHTML = '&#9888;';
+    title.innerText = "ALREADY CHECKED IN";
+    msg.innerText = data.message;
+    details.innerHTML = "";
+  } else {
+    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-red-600 text-white';
+    icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-red-700';
+    icon.innerHTML = '&times;';
+    title.innerText = "INVALID TICKET";
+    msg.innerText = data.message || "Ticket not valid for this event.";
+    details.innerHTML = "";
+  }
+}
+
+async function searchManual() {
+  const eventId = document.getElementById('event-select').value;
+  const q = document.getElementById('manual-query').value.trim();
+  const container = document.getElementById('manual-results');
+  if (!eventId || !q) return;
+
+  container.innerHTML = "<p class='text-muted'>Searching...</p>";
+  try {
+    const res = await fetch(`/staff/search?event_id=${eventId}&q=${encodeURIComponent(q)}`);
+    const results = await res.json();
+    if (!results || results.length === 0) {
+      container.innerHTML = "<p class='text-muted'>No matching tickets found.</p>";
+      return;
+    }
+    container.innerHTML = results.map(t => `
+      <div class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
+        <div>
+          <span class="font-bold text-ink block">${t.holder} (Seat ${t.seat_no})</span>
+          <span class="text-[11px] text-muted font-mono">Ref: ${t.reference} &bull; Phone: ...${t.phone_last3}</span>
+        </div>
+        <div>
+          ${t.checked_in_at ? '<span class="text-xs text-amber-700 font-semibold">Checked In</span>' :
+            `<button onclick="checkInManual('${t.id}')" class="px-3 py-1.5 rounded-lg bg-primary-700 text-white text-xs font-semibold">Mark Checked In</button>`}
+        </div>
+      </div>
+    `).join('');
+  } catch (err) {
+    container.innerHTML = "<p class='text-red-600'>Error searching tickets.</p>";
+  }
+}
+</script>
+{{end}}

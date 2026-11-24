@@ -1,0 +1,53 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+  <nav class="text-xs text-muted flex items-center gap-2">
+    <a href="/gallery" class="hover:text-primary-700">Gallery</a>
+    <span>&rsaquo;</span>
+    <span class="text-ink font-semibold truncate">{{.Data.Album.Title}}</span>
+  </nav>
+
+  <div class="flex flex-col sm:flex-row items-start sm:items-end justify-between border-b border-cardborder pb-4 gap-4">
+    <div>
+      <span class="text-xs font-semibold text-muted">{{formatDateShort .Data.Album.AlbumDate}}</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-1">{{.Data.Album.Title}}</h1>
+    </div>
+    <a href="/support" class="text-xs text-muted hover:text-ink underline">Remove my photo</a>
+  </div>
+
+  {{if .Data.Photos}}
+    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
+      {{range .Data.Photos}}
+        <div class="aspect-square rounded-2xl overflow-hidden bg-primary-50 cursor-pointer group shadow-sm" onclick="openLightbox('/static/media/{{.FileKey}}', '{{.AltText}}')">
+          <img src="/static/media/{{.FileKey}}" alt="{{.AltText}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+        </div>
+      {{end}}
+    </div>
+  {{else}}
+    <div class="text-center py-16 bg-white rounded-3xl border border-cardborder">
+      <p class="text-muted text-sm">No photos uploaded to this album yet.</p>
+    </div>
+  {{end}}
+</div>
+
+<!-- Simple Lightbox Modal -->
+<div id="lightbox-modal" class="fixed inset-0 z-50 bg-black/90 backdrop-blur-md hidden flex items-center justify-center p-4" onclick="closeLightbox()">
+  <button class="absolute top-6 right-6 text-white text-3xl font-bold hover:text-accent-500">&times;</button>
+  <img id="lightbox-img" src="" alt="" class="max-h-[85vh] max-w-[90vw] object-contain rounded-xl shadow-2xl" onclick="event.stopPropagation()">
+</div>
+
+<script>
+function openLightbox(src, alt) {
+  const modal = document.getElementById('lightbox-modal');
+  const img = document.getElementById('lightbox-img');
+  img.src = src;
+  img.alt = alt;
+  modal.classList.remove('hidden');
+}
+function closeLightbox() {
+  document.getElementById('lightbox-modal').classList.add('hidden');
+}
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape') closeLightbox();
+});
+</script>
+{{end}}

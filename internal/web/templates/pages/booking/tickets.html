@@ -1,0 +1,66 @@
+{{define "content"}}
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-10 space-y-8">
+  <!-- Booking Header Banner -->
+  <div class="bg-primary-700 text-white rounded-3xl p-6 sm:p-8 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-6">
+    <div class="space-y-1">
+      <div class="flex items-center gap-2">
+        <span class="bg-emerald-400 text-ink text-xs font-bold px-2.5 py-0.5 rounded-full uppercase">Confirmed Booking</span>
+        <span class="text-xs text-emerald-100 font-mono">Ref: {{.Data.Booking.Reference}}</span>
+      </div>
+      <h1 class="text-2xl sm:text-3xl font-outfit font-bold text-white">{{.Data.Booking.EventTitle}}</h1>
+      <p class="text-xs sm:text-sm text-emerald-100">
+        📅 {{formatDate .Data.Booking.EventStartsAt}} &bull; 📍 {{.Data.Booking.EventLocation}}
+      </p>
+    </div>
+
+    <div class="flex items-center gap-3">
+      <button onclick="window.print()" class="px-4 py-2.5 rounded-xl bg-white text-primary-700 font-semibold text-xs hover:bg-emerald-50 transition shadow">
+        Print Tickets
+      </button>
+      <a href="/account" class="px-4 py-2.5 rounded-xl bg-primary-800 text-white font-semibold text-xs hover:bg-primary-900 transition border border-primary-600">
+        My Bookings
+      </a>
+    </div>
+  </div>
+
+  <!-- Sun Brightness Tip -->
+  <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-3">
+    <svg class="w-5 h-5 text-amber-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+    <span><strong>Tip for Gate Check-in:</strong> Turn your phone screen brightness up to 100% when presenting QR tickets to door staff. Screenshots and printouts are accepted.</span>
+  </div>
+
+  <!-- Ticket Cards Grid -->
+  <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+    {{$booking := .Data.Booking}}
+    {{range .Data.Tickets}}
+      <div class="bg-white rounded-3xl p-6 border-2 border-cardborder shadow-md flex flex-col items-center text-center space-y-4 relative overflow-hidden">
+        <!-- Top Seat Banner -->
+        <div class="w-full flex items-center justify-between border-b border-slate-100 pb-3 text-xs">
+          <span class="font-bold text-ink uppercase tracking-wider">Seat {{.SeatNo}} of {{$booking.Seats}}</span>
+          {{if .CheckedInAt.Valid}}
+            <span class="bg-slate-100 text-slate-700 text-[10px] font-bold px-2 py-0.5 rounded-full">Used at {{formatDate .CheckedInAt.Time}}</span>
+          {{else}}
+            <span class="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-2 py-0.5 rounded-full">Valid</span>
+          {{end}}
+        </div>
+
+        <!-- High-Contrast QR Code -->
+        <div class="p-3 bg-white border border-slate-200 rounded-2xl shadow-sm">
+          <img src="/tickets/{{$booking.Reference}}/{{.SeatNo}}/qr.png" alt="QR Code for Ticket {{.SeatNo}}" class="w-48 h-48 object-contain" loading="eager">
+        </div>
+
+        <div class="space-y-1">
+          <span class="text-xs text-muted block">Ticket Holder</span>
+          <span class="font-outfit font-bold text-base text-ink">{{$booking.UserName}}</span>
+          <span class="block font-mono text-[11px] text-muted">{{.Code}}</span>
+        </div>
+
+        <div class="w-full pt-3 border-t border-slate-100 text-left text-[11px] text-muted space-y-1">
+          <div><strong>Meeting:</strong> {{$booking.EventMeetingPoint}}</div>
+          <div><strong>Reference:</strong> {{$booking.Reference}}</div>
+        </div>
+      </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

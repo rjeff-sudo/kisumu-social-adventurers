@@ -1,0 +1,92 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-10 space-y-16">
+  <!-- Header -->
+  <div>
+    <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Multi-day Expeditions & Stays</span>
+    <h1 class="text-3xl sm:text-4xl font-outfit font-bold text-ink mt-1">Trips & Recommended Lodges</h1>
+    <p class="text-sm text-muted mt-2 max-w-xl">
+      Discover extended safaris and serene lodges, eco-campsites, and retreats in Western Kenya.
+    </p>
+  </div>
+
+  <!-- Upcoming Trips Section -->
+  <section class="space-y-6">
+    <div class="flex items-center justify-between border-b border-cardborder pb-3">
+      <h2 class="text-2xl font-outfit font-bold text-ink">Upcoming Multi-day Trips</h2>
+      <span class="text-xs font-semibold text-muted">Bookable through KSA</span>
+    </div>
+
+    {{if .Data.Trips}}
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
+        {{range .Data.Trips}}
+          {{template "event_card" .}}
+        {{end}}
+      </div>
+    {{else}}
+      <div class="text-center py-12 bg-white rounded-2xl border border-cardborder">
+        <p class="text-muted text-sm">No multi-day trips currently scheduled. Check back soon for Maasai Mara and hiking weekend dates!</p>
+      </div>
+    {{end}}
+  </section>
+
+  <!-- Recommended Lodges & Campsites -->
+  <section class="space-y-6">
+    <div class="flex items-center justify-between border-b border-cardborder pb-3">
+      <div>
+        <h2 class="text-2xl font-outfit font-bold text-ink">Recommended Lodges & Campsites</h2>
+        <p class="text-xs text-muted mt-0.5">Places we love and recommend to our community</p>
+      </div>
+      <span class="text-xs font-semibold text-muted">Direct Enquiry</span>
+    </div>
+
+    {{if .Data.Lodges}}
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
+        {{range .Data.Lodges}}
+          <div class="bg-white rounded-2xl border border-cardborder overflow-hidden flex flex-col h-full shadow-sm hover:shadow-md transition">
+            <div class="aspect-[4/3] bg-primary-50 relative overflow-hidden">
+              {{if .ImageKey}}
+                <img src="/static/media/{{.ImageKey}}" alt="{{.ImageAlt}}" class="w-full h-full object-cover">
+              {{else}}
+                <div class="w-full h-full flex items-center justify-center">
+                  <img src="/static/media/logo.png" alt="" class="h-12 w-auto opacity-40">
+                </div>
+              {{end}}
+              {{if .PriceFromKes}}
+                <span class="absolute bottom-3 left-3 bg-white/95 backdrop-blur-sm text-ink text-xs font-bold px-3 py-1 rounded-full shadow">
+                  From KES {{formatMoney .PriceFromKes}}/night
+                </span>
+              {{end}}
+            </div>
+
+            <div class="p-5 flex flex-col flex-grow justify-between space-y-4">
+              <div>
+                <h3 class="font-outfit font-bold text-lg text-ink">{{.Name}}</h3>
+                <div class="flex items-center gap-1.5 text-xs text-muted mt-1">
+                  <svg class="w-3.5 h-3.5 text-accent-700 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z"></path></svg>
+                  <span>{{.Location}}</span>
+                </div>
+                <p class="text-xs text-slate-600 mt-3 line-clamp-3 leading-relaxed">
+                  {{.Description}}
+                </p>
+              </div>
+
+              <div class="pt-3 border-t border-slate-100 flex items-center gap-2">
+                <a href="https://wa.me/254712345678?text=Hi%20Kisumu%20Social%20Adventures%2C%20I%20would%20like%20to%20enquire%20about%20{{.Name}}" target="_blank" rel="noopener" class="w-1/2 text-center py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition">
+                  WhatsApp
+                </a>
+                <a href="/support" class="w-1/2 text-center py-2.5 rounded-xl border border-cardborder text-ink hover:bg-slate-50 font-semibold text-xs transition">
+                  Enquire
+                </a>
+              </div>
+            </div>
+          </div>
+        {{end}}
+      </div>
+    {{else}}
+      <div class="text-center py-12 bg-white rounded-2xl border border-cardborder">
+        <p class="text-muted text-sm">Lodges directory updating. Check back soon!</p>
+      </div>
+    {{end}}
+  </section>
+</div>
+{{end}}
