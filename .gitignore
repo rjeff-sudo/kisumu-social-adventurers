@@ -1,0 +1,25 @@
+# Binaries
+bin/
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Environment & credentials
+.env
+*.env.local
+
+# Temp & logs
+*.log
+/tmp/
+test_cookies*.txt
+*_cookies.txt
+/tmp/test_qr.png
+
+# Node & CSS artifacts
+node_modules/
+.npm/
+
+# Uploads
+uploads/

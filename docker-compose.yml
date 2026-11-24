@@ -1,0 +1,16 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ksa_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ksa_owner
+      POSTGRES_PASSWORD: ksa_dev_password
+      POSTGRES_DB: ksa
+    ports:
+      - "5435:5432"
+    volumes:
+      - ksa_pgdata:/var/lib/postgresql/data
+
+volumes:
+  ksa_pgdata:
