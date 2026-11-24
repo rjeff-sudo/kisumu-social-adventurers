@@ -43,9 +43,18 @@ func Load() (*Config, error) {
 		}
 	}
 
+	appBaseURL := getEnv("APP_BASE_URL", "")
+	if appBaseURL == "" {
+		if renderURL := os.Getenv("RENDER_EXTERNAL_URL"); renderURL != "" {
+			appBaseURL = renderURL
+		} else {
+			appBaseURL = "http://localhost:8080"
+		}
+	}
+
 	cfg := &Config{
 		AppEnv:          getEnv("APP_ENV", "development"),
-		AppBaseURL:      getEnv("APP_BASE_URL", "http://localhost:8080"),
+		AppBaseURL:      appBaseURL,
 		HTTPAddr:        httpAddr,
 		DatabaseURL:     getEnv("DATABASE_URL", "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"),
 		CookieName:      getEnv("SESSION_COOKIE_NAME", "ksa_session"),
