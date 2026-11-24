@@ -1,5 +1,6 @@
 -- +goose Up
 -- ksa_owner runs migrations. ksa_app is what the Go service connects as.
+-- +goose StatementBegin
 DO $$
 BEGIN
   IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'ksa_app') THEN
@@ -7,6 +8,7 @@ BEGIN
   END IF;
 END
 $$;
+-- +goose StatementEnd
 
 GRANT USAGE ON SCHEMA public TO ksa_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ksa_app;
