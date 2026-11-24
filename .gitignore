@@ -23,3 +23,8 @@ node_modules/
 
 # Uploads
 uploads/
+
+migrate
+seed
+web
+
