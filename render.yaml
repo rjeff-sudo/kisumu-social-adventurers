@@ -4,8 +4,8 @@ services:
     runtime: go
     plan: free
     region: oregon
-    buildCommand: go build -o bin/server ./cmd/web && go build -o bin/migrate ./cmd/migrate && go build -o bin/seed ./cmd/seed
-    startCommand: ./bin/migrate up && ./bin/seed && ./bin/server
+    buildCommand: go build -o bin/server ./cmd/web && go build -o bin/migrate ./cmd/migrate && go build -o bin/ksa ./cmd/ksa
+    startCommand: ./bin/migrate up && ./bin/server
     envVars:
       - key: APP_ENV
         value: production

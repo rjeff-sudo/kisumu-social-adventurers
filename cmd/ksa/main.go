@@ -1,0 +1,238 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"golang.org/x/term"
+
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+)
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(1)
+	}
+
+	switch os.Args[1] {
+	case "admin":
+		if len(os.Args) < 3 {
+			printUsage()
+			os.Exit(1)
+		}
+		switch os.Args[2] {
+		case "create":
+			handleAdminCreate(os.Args[3:])
+		default:
+			printUsage()
+			os.Exit(1)
+		}
+	case "help", "-h", "--help":
+		printUsage()
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", os.Args[1])
+		printUsage()
+		os.Exit(1)
+	}
+}
+
+func printUsage() {
+	fmt.Println(`Kisumu Social Adventures (KSA) CLI
+
+Usage:
+  ksa <command> [subcommand] [flags]
+
+Commands:
+  admin create    Create an administrator account
+    --email       Admin email address (required)
+    --name        Admin full name (default: "System Administrator")
+    --phone       Admin phone number (optional, e.g. 0712345678)
+    --force       Force creation even if an active admin already exists
+`)
+}
+
+func handleAdminCreate(args []string) {
+	fs := flag.NewFlagSet("admin create", flag.ExitOnError)
+	emailFlag := fs.String("email", "", "Admin email address (required)")
+	nameFlag := fs.String("name", "System Administrator", "Admin full name")
+	phoneFlag := fs.String("phone", "", "Admin phone number")
+	forceFlag := fs.Bool("force", false, "Force create even if an admin already exists")
+	passwordFlag := fs.String("password", "", "Direct password (for automated scripting only; omit to prompt without echo)")
+
+	if err := fs.Parse(args); err != nil {
+		log.Fatalf("Error parsing flags: %v", err)
+	}
+
+	email := strings.TrimSpace(strings.ToLower(*emailFlag))
+	if email == "" || !strings.Contains(email, "@") {
+		log.Fatalf("Error: A valid --email is required.")
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
+
+	ctx := context.Background()
+	database, err := db.Connect(ctx, cfg.DatabaseURL)
+	if err != nil {
+		log.Fatalf("Failed to connect to database: %v", err)
+	}
+	defer database.Close()
+
+	// 1. Check if admin already exists
+	var adminCount int64
+	err = database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM users WHERE role = 'admin' AND is_active = true").Scan(&adminCount)
+	if err != nil {
+		log.Fatalf("Failed to check existing admins: %v", err)
+	}
+
+	if adminCount > 0 && !*forceFlag {
+		log.Fatalf("Error: An active administrator already exists in the system (%d found). Use --force to proceed.", adminCount)
+	}
+
+	// 2. Check if user with this email already exists
+	existingUser, err := database.Queries.GetUserByEmail(ctx, email)
+	if err == nil && existingUser.ID != uuid.Nil {
+		if !*forceFlag {
+			log.Fatalf("Error: User with email %s already exists. Use --force to update role to admin.", email)
+		}
+	}
+
+	// 3. Read password (no echo)
+	var password string
+	if *passwordFlag != "" {
+		password = *passwordFlag
+	} else {
+		password = promptPasswordWithConfirm()
+	}
+
+	if len(password) < 8 {
+		log.Fatalf("Error: Password must be at least 8 characters long.")
+	}
+
+	// 4. Hash password with argon2id
+	passwordHash, err := auth.HashPassword(password)
+	if err != nil {
+		log.Fatalf("Failed to hash password: %v", err)
+	}
+
+	phoneStr := strings.TrimSpace(*phoneFlag)
+	if phoneStr == "" {
+		if !term.IsTerminal(int(syscall.Stdin)) {
+			// Automated/non-interactive default
+			phoneStr = "0700000000"
+		} else {
+			fmt.Print("Enter admin Kenyan phone number (e.g. 0712345678): ")
+			scanner := bufio.NewScanner(os.Stdin)
+			if scanner.Scan() {
+				phoneStr = strings.TrimSpace(scanner.Text())
+			}
+		}
+	}
+
+	normPhone, err := auth.NormalizePhone(phoneStr)
+	if err != nil {
+		log.Fatalf("Invalid phone format: %v", err)
+	}
+	phonePtr := &normPhone
+
+	now := time.Now()
+
+	var adminID uuid.UUID
+
+	// Check if updating existing user or creating new
+	if existingUser.ID != uuid.Nil {
+		_, err = database.Pool.Exec(ctx, `
+			UPDATE users 
+			SET role = 'admin', password_hash = $1, is_active = true, updated_at = now() 
+			WHERE id = $2`, passwordHash, existingUser.ID)
+		if err != nil {
+			log.Fatalf("Failed to update existing user to admin: %v", err)
+		}
+		adminID = existingUser.ID
+		fmt.Printf("Updated existing user %s to admin role.\n", email)
+	} else {
+		newUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			FullName:        *nameFlag,
+			Email:           email,
+			Phone:           phonePtr,
+			PasswordHash:    passwordHash,
+			Role:            "admin",
+			TermsAcceptedAt: now,
+			NewsletterOptIn: false,
+		})
+		if err != nil {
+			log.Fatalf("Failed to create admin user: %v", err)
+		}
+		adminID = newUser.ID
+		fmt.Printf("Created new administrator: %s (ID: %s)\n", newUser.Email, newUser.ID)
+	}
+
+	// 5. Write audit_log row
+	auditService := audit.NewService(database.Queries)
+	err = auditService.Log(ctx, &adminID, "admin", "admin_created", "users", adminID.String(), nil, map[string]any{
+		"email":  email,
+		"role":   "admin",
+		"forced": *forceFlag,
+	}, "127.0.0.1")
+	if err != nil {
+		log.Printf("Warning: Admin created but audit log failed: %v", err)
+	} else {
+		fmt.Println("Audit log entry recorded.")
+	}
+}
+
+func promptPasswordWithConfirm() string {
+	fd := int(syscall.Stdin)
+	if !term.IsTerminal(fd) {
+		// Non-terminal fallback (e.g. piped stdin)
+		scanner := bufio.NewScanner(os.Stdin)
+		if scanner.Scan() {
+			return strings.TrimSpace(scanner.Text())
+		}
+		log.Fatalf("Failed to read password from stdin")
+	}
+
+	for {
+		fmt.Print("Enter admin password: ")
+		bytePassword, err := term.ReadPassword(fd)
+		fmt.Println()
+		if err != nil {
+			log.Fatalf("Error reading password: %v", err)
+		}
+		pass := string(bytePassword)
+		if len(pass) < 8 {
+			fmt.Println("Password must be at least 8 characters. Please try again.")
+			continue
+		}
+
+		fmt.Print("Confirm admin password: ")
+		byteConfirm, err := term.ReadPassword(fd)
+		fmt.Println()
+		if err != nil {
+			log.Fatalf("Error reading password confirmation: %v", err)
+		}
+		confirm := string(byteConfirm)
+
+		if pass != confirm {
+			fmt.Println("Passwords do not match. Please try again.")
+			continue
+		}
+
+		return pass
+	}
+}

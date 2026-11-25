@@ -18,6 +18,10 @@ func main() {
 		log.Fatalf("config error: %v", err)
 	}
 
+	if cfg.AppEnv == "production" {
+		log.Fatalf("ABORT: cmd/seed cannot be run in production environment (APP_ENV=production)")
+	}
+
 	ctx := context.Background()
 
 	database, err := db.Connect(ctx, cfg.DatabaseURL)

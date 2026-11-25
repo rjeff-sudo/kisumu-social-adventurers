@@ -53,13 +53,22 @@ The server starts listening on `http://127.0.0.1:8080`.
 
 ---
 
-## Seed Accounts
+## Administrator Setup (Production & CLI)
 
-| Role | Email | Password | Access |
-|---|---|---|---|
-| **Admin** | `admin@kisumusocialadventures.com` | `Admin1234!` | Full Admin Portal (`/admin`), Events, Bookings, Exports |
-| **Staff** | `staff@kisumusocialadventures.com` | `Staff1234!` | Gate QR Camera Scanner (`/staff/scan`), Manual Check-ins |
-| **Member** | `member@kisumusocialadventures.com` | `Member1234!` | Member Dashboard (`/account`), Bookings, Tickets |
+Production environments do not use seed passwords. To create or manage an administrator:
+
+```bash
+# Build the CLI
+go build -o bin/ksa ./cmd/ksa
+
+# Create an administrator (prompts for password securely with no echo)
+./bin/ksa admin create --email admin@kisumusocialadventures.com --name "System Administrator"
+```
+
+To create an additional administrator when one already exists, pass the `--force` flag.
+
+> [!NOTE]
+> Demo seed data (`go run ./cmd/seed`) is strictly dev-only and will refuse to execute when `APP_ENV=production`.
 
 ---
 

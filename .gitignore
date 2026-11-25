@@ -21,6 +21,10 @@ test_cookies*.txt
 node_modules/
 .npm/
 
+# Media & Large Assets
+*.mp4
+hero.mp4
+
 # Uploads
 uploads/
 
