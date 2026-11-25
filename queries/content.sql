@@ -216,3 +216,10 @@ UPDATE refunds SET
   note = $5
 WHERE id = $1
 RETURNING *;
+
+
+-- name: GetLatestTermsVersion :one
+SELECT * FROM terms_versions ORDER BY published_at DESC LIMIT 1;
+
+-- name: GetTermsVersion :one
+SELECT * FROM terms_versions WHERE version = $1;

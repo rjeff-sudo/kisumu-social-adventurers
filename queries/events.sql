@@ -42,9 +42,11 @@ INSERT INTO events (
   slug, title, category, is_trip, is_adult_only, description,
   included, to_bring, location_name, meeting_point, latitude, longitude,
   starts_at, ends_at, booking_closes_at, price_kes, capacity, status,
-  cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by
+  cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by,
+  allow_instalments, balance_due_at, show_countdown
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+  $25, $26, $27
 ) RETURNING *;
 
 -- name: UpdateEvent :one
@@ -54,9 +56,13 @@ UPDATE events SET
   meeting_point = $11, latitude = $12, longitude = $13, starts_at = $14,
   ends_at = $15, booking_closes_at = $16, price_kes = $17, capacity = $18,
   status = $19, cover_key = $20, cover_alt = $21, cover_focal_x = $22,
-  cover_focal_y = $23, refund_policy = $24
+  cover_focal_y = $23, refund_policy = $24,
+  allow_instalments = $25, balance_due_at = $26, show_countdown = $27
 WHERE id = $1
 RETURNING *;
+
+-- name: ToggleEventCountdown :one
+UPDATE events SET show_countdown = $2, updated_at = now() WHERE id = $1 RETURNING *;
 
 -- name: UpdateEventStatus :one
 UPDATE events SET status = $2, cancel_reason = $3, published_at = CASE WHEN $2 = 'published' AND published_at IS NULL THEN now() ELSE published_at END

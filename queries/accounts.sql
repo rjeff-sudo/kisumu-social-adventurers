@@ -72,3 +72,10 @@ DELETE FROM rate_limit_events WHERE created_at < now() - interval '24 hours';
 
 -- name: CleanupSessions :exec
 DELETE FROM sessions WHERE expires_at < now() OR revoked_at < now() - interval '30 days';
+
+
+-- name: UpdateUserTermsAcceptance :one
+UPDATE users
+SET terms_version = $2, terms_accepted_at = now(), updated_at = now()
+WHERE id = $1
+RETURNING *;

@@ -49,59 +49,87 @@ type AuthToken struct {
 }
 
 type Booking struct {
-	ID             uuid.UUID
-	Reference      string
-	UserID         uuid.UUID
-	EventID        uuid.UUID
-	Seats          int16
-	UnitPriceKes   int32
-	DiscountKes    int32
-	TotalKes       int32
-	PromoCodeID    pgtype.UUID
-	AdultConfirmed bool
-	Status         string
-	ExpiresAt      pgtype.Timestamptz
-	ConfirmedAt    pgtype.Timestamptz
-	CancelledAt    pgtype.Timestamptz
-	CancelledBy    pgtype.UUID
-	CancelReason   *string
-	RefundTier     *string
-	RefundDueKes   int32
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+}
+
+type Credit struct {
+	ID              uuid.UUID
+	UserID          uuid.UUID
+	SourceBookingID pgtype.UUID
+	AmountKes       int32
+	RemainingKes    int32
+	Status          string
+	ExpiresAt       time.Time
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+}
+
+type CreditUse struct {
+	ID        uuid.UUID
+	CreditID  uuid.UUID
+	BookingID uuid.UUID
+	AmountKes int32
+	CreatedAt time.Time
 }
 
 type Event struct {
-	ID              uuid.UUID
-	Slug            string
-	Title           string
-	Category        string
-	IsTrip          bool
-	IsAdultOnly     bool
-	Description     string
-	Included        []string
-	ToBring         []string
-	LocationName    string
-	MeetingPoint    string
-	Latitude        pgtype.Numeric
-	Longitude       pgtype.Numeric
-	StartsAt        time.Time
-	EndsAt          pgtype.Timestamptz
-	BookingClosesAt pgtype.Timestamptz
-	PriceKes        int32
-	Capacity        int32
-	SeatsHeld       int32
-	Status          string
-	CancelReason    *string
-	PublishedAt     pgtype.Timestamptz
-	CoverKey        *string
-	CoverAlt        string
-	CoverFocalX     int16
-	CoverFocalY     int16
-	RefundPolicy    []byte
-	CreatedBy       pgtype.UUID
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	ID               uuid.UUID
+	Slug             string
+	Title            string
+	Category         string
+	IsTrip           bool
+	IsAdultOnly      bool
+	Description      string
+	Included         []string
+	ToBring          []string
+	LocationName     string
+	MeetingPoint     string
+	Latitude         pgtype.Numeric
+	Longitude        pgtype.Numeric
+	StartsAt         time.Time
+	EndsAt           pgtype.Timestamptz
+	BookingClosesAt  pgtype.Timestamptz
+	PriceKes         int32
+	Capacity         int32
+	SeatsHeld        int32
+	Status           string
+	CancelReason     *string
+	PublishedAt      pgtype.Timestamptz
+	CoverKey         *string
+	CoverAlt         string
+	CoverFocalX      int16
+	CoverFocalY      int16
+	RefundPolicy     []byte
+	CreatedBy        pgtype.UUID
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
+	AllowInstalments bool
+	BalanceDueAt     pgtype.Timestamptz
+	ShowCountdown    bool
 }
 
 type EventStaff struct {
@@ -309,6 +337,13 @@ type Setting struct {
 	UpdatedAt time.Time
 }
 
+type TermsVersion struct {
+	Version     string
+	PublishedAt time.Time
+	BodyHash    string
+	CreatedAt   time.Time
+}
+
 type Ticket struct {
 	ID          uuid.UUID
 	BookingID   uuid.UUID
@@ -336,4 +371,5 @@ type User struct {
 	LastLoginAt         pgtype.Timestamptz
 	CreatedAt           time.Time
 	UpdatedAt           time.Time
+	TermsVersion        *string
 }

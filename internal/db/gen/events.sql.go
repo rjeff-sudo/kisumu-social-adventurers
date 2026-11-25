@@ -32,37 +32,42 @@ INSERT INTO events (
   slug, title, category, is_trip, is_adult_only, description,
   included, to_bring, location_name, meeting_point, latitude, longitude,
   starts_at, ends_at, booking_closes_at, price_kes, capacity, status,
-  cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by
+  cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by,
+  allow_instalments, balance_due_at, show_countdown
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24
-) RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
+  $25, $26, $27
+) RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
 `
 
 type CreateEventParams struct {
-	Slug            string
-	Title           string
-	Category        string
-	IsTrip          bool
-	IsAdultOnly     bool
-	Description     string
-	Included        []string
-	ToBring         []string
-	LocationName    string
-	MeetingPoint    string
-	Latitude        pgtype.Numeric
-	Longitude       pgtype.Numeric
-	StartsAt        time.Time
-	EndsAt          pgtype.Timestamptz
-	BookingClosesAt pgtype.Timestamptz
-	PriceKes        int32
-	Capacity        int32
-	Status          string
-	CoverKey        *string
-	CoverAlt        string
-	CoverFocalX     int16
-	CoverFocalY     int16
-	RefundPolicy    []byte
-	CreatedBy       pgtype.UUID
+	Slug             string
+	Title            string
+	Category         string
+	IsTrip           bool
+	IsAdultOnly      bool
+	Description      string
+	Included         []string
+	ToBring          []string
+	LocationName     string
+	MeetingPoint     string
+	Latitude         pgtype.Numeric
+	Longitude        pgtype.Numeric
+	StartsAt         time.Time
+	EndsAt           pgtype.Timestamptz
+	BookingClosesAt  pgtype.Timestamptz
+	PriceKes         int32
+	Capacity         int32
+	Status           string
+	CoverKey         *string
+	CoverAlt         string
+	CoverFocalX      int16
+	CoverFocalY      int16
+	RefundPolicy     []byte
+	CreatedBy        pgtype.UUID
+	AllowInstalments bool
+	BalanceDueAt     pgtype.Timestamptz
+	ShowCountdown    bool
 }
 
 func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event, error) {
@@ -91,6 +96,9 @@ func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event
 		arg.CoverFocalY,
 		arg.RefundPolicy,
 		arg.CreatedBy,
+		arg.AllowInstalments,
+		arg.BalanceDueAt,
+		arg.ShowCountdown,
 	)
 	var i Event
 	err := row.Scan(
@@ -124,6 +132,9 @@ func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
 	)
 	return i, err
 }
@@ -138,7 +149,7 @@ func (q *Queries) DeleteDraftEvent(ctx context.Context, id uuid.UUID) error {
 }
 
 const getEventByID = `-- name: GetEventByID :one
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events WHERE id = $1
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events WHERE id = $1
 `
 
 func (q *Queries) GetEventByID(ctx context.Context, id uuid.UUID) (Event, error) {
@@ -175,12 +186,15 @@ func (q *Queries) GetEventByID(ctx context.Context, id uuid.UUID) (Event, error)
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
 	)
 	return i, err
 }
 
 const getEventBySlug = `-- name: GetEventBySlug :one
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events WHERE slug = $1
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events WHERE slug = $1
 `
 
 func (q *Queries) GetEventBySlug(ctx context.Context, slug string) (Event, error) {
@@ -217,6 +231,9 @@ func (q *Queries) GetEventBySlug(ctx context.Context, slug string) (Event, error
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
 	)
 	return i, err
 }
@@ -256,7 +273,7 @@ func (q *Queries) HoldSeats(ctx context.Context, arg HoldSeatsParams) (HoldSeats
 }
 
 const listAllEventsAdmin = `-- name: ListAllEventsAdmin :many
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events ORDER BY starts_at DESC
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events ORDER BY starts_at DESC
 `
 
 func (q *Queries) ListAllEventsAdmin(ctx context.Context) ([]Event, error) {
@@ -299,6 +316,9 @@ func (q *Queries) ListAllEventsAdmin(ctx context.Context) ([]Event, error) {
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
 		); err != nil {
 			return nil, err
 		}
@@ -311,7 +331,7 @@ func (q *Queries) ListAllEventsAdmin(ctx context.Context) ([]Event, error) {
 }
 
 const listEventsForStaff = `-- name: ListEventsForStaff :many
-SELECT e.id, e.slug, e.title, e.category, e.is_trip, e.is_adult_only, e.description, e.included, e.to_bring, e.location_name, e.meeting_point, e.latitude, e.longitude, e.starts_at, e.ends_at, e.booking_closes_at, e.price_kes, e.capacity, e.seats_held, e.status, e.cancel_reason, e.published_at, e.cover_key, e.cover_alt, e.cover_focal_x, e.cover_focal_y, e.refund_policy, e.created_by, e.created_at, e.updated_at
+SELECT e.id, e.slug, e.title, e.category, e.is_trip, e.is_adult_only, e.description, e.included, e.to_bring, e.location_name, e.meeting_point, e.latitude, e.longitude, e.starts_at, e.ends_at, e.booking_closes_at, e.price_kes, e.capacity, e.seats_held, e.status, e.cancel_reason, e.published_at, e.cover_key, e.cover_alt, e.cover_focal_x, e.cover_focal_y, e.refund_policy, e.created_by, e.created_at, e.updated_at, e.allow_instalments, e.balance_due_at, e.show_countdown
 FROM event_staff es
 JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1 AND e.status = 'published'
@@ -358,6 +378,9 @@ func (q *Queries) ListEventsForStaff(ctx context.Context, userID uuid.UUID) ([]E
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
 		); err != nil {
 			return nil, err
 		}
@@ -370,7 +393,7 @@ func (q *Queries) ListEventsForStaff(ctx context.Context, userID uuid.UUID) ([]E
 }
 
 const listPastEvents = `-- name: ListPastEvents :many
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published' AND starts_at <= now()
 ORDER BY starts_at DESC
 `
@@ -415,6 +438,9 @@ func (q *Queries) ListPastEvents(ctx context.Context) ([]Event, error) {
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
 		); err != nil {
 			return nil, err
 		}
@@ -466,7 +492,7 @@ func (q *Queries) ListStaffForEvent(ctx context.Context, eventID uuid.UUID) ([]L
 }
 
 const listTrips = `-- name: ListTrips :many
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published' AND is_trip = true AND starts_at > now()
 ORDER BY starts_at ASC
 `
@@ -511,6 +537,9 @@ func (q *Queries) ListTrips(ctx context.Context) ([]Event, error) {
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
 		); err != nil {
 			return nil, err
 		}
@@ -523,7 +552,7 @@ func (q *Queries) ListTrips(ctx context.Context) ([]Event, error) {
 }
 
 const listUpcomingEvents = `-- name: ListUpcomingEvents :many
-SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at FROM events
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published' AND starts_at > now()
 ORDER BY starts_at ASC
 `
@@ -568,6 +597,9 @@ func (q *Queries) ListUpcomingEvents(ctx context.Context) ([]Event, error) {
 			&i.CreatedBy,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
 		); err != nil {
 			return nil, err
 		}
@@ -618,6 +650,56 @@ func (q *Queries) RemoveEventStaff(ctx context.Context, arg RemoveEventStaffPara
 	return err
 }
 
+const toggleEventCountdown = `-- name: ToggleEventCountdown :one
+UPDATE events SET show_countdown = $2, updated_at = now() WHERE id = $1 RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
+`
+
+type ToggleEventCountdownParams struct {
+	ID            uuid.UUID
+	ShowCountdown bool
+}
+
+func (q *Queries) ToggleEventCountdown(ctx context.Context, arg ToggleEventCountdownParams) (Event, error) {
+	row := q.db.QueryRow(ctx, toggleEventCountdown, arg.ID, arg.ShowCountdown)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.Category,
+		&i.IsTrip,
+		&i.IsAdultOnly,
+		&i.Description,
+		&i.Included,
+		&i.ToBring,
+		&i.LocationName,
+		&i.MeetingPoint,
+		&i.Latitude,
+		&i.Longitude,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.BookingClosesAt,
+		&i.PriceKes,
+		&i.Capacity,
+		&i.SeatsHeld,
+		&i.Status,
+		&i.CancelReason,
+		&i.PublishedAt,
+		&i.CoverKey,
+		&i.CoverAlt,
+		&i.CoverFocalX,
+		&i.CoverFocalY,
+		&i.RefundPolicy,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
+	)
+	return i, err
+}
+
 const updateEvent = `-- name: UpdateEvent :one
 UPDATE events SET
   slug = $2, title = $3, category = $4, is_trip = $5, is_adult_only = $6,
@@ -625,36 +707,40 @@ UPDATE events SET
   meeting_point = $11, latitude = $12, longitude = $13, starts_at = $14,
   ends_at = $15, booking_closes_at = $16, price_kes = $17, capacity = $18,
   status = $19, cover_key = $20, cover_alt = $21, cover_focal_x = $22,
-  cover_focal_y = $23, refund_policy = $24
+  cover_focal_y = $23, refund_policy = $24,
+  allow_instalments = $25, balance_due_at = $26, show_countdown = $27
 WHERE id = $1
-RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at
+RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
 `
 
 type UpdateEventParams struct {
-	ID              uuid.UUID
-	Slug            string
-	Title           string
-	Category        string
-	IsTrip          bool
-	IsAdultOnly     bool
-	Description     string
-	Included        []string
-	ToBring         []string
-	LocationName    string
-	MeetingPoint    string
-	Latitude        pgtype.Numeric
-	Longitude       pgtype.Numeric
-	StartsAt        time.Time
-	EndsAt          pgtype.Timestamptz
-	BookingClosesAt pgtype.Timestamptz
-	PriceKes        int32
-	Capacity        int32
-	Status          string
-	CoverKey        *string
-	CoverAlt        string
-	CoverFocalX     int16
-	CoverFocalY     int16
-	RefundPolicy    []byte
+	ID               uuid.UUID
+	Slug             string
+	Title            string
+	Category         string
+	IsTrip           bool
+	IsAdultOnly      bool
+	Description      string
+	Included         []string
+	ToBring          []string
+	LocationName     string
+	MeetingPoint     string
+	Latitude         pgtype.Numeric
+	Longitude        pgtype.Numeric
+	StartsAt         time.Time
+	EndsAt           pgtype.Timestamptz
+	BookingClosesAt  pgtype.Timestamptz
+	PriceKes         int32
+	Capacity         int32
+	Status           string
+	CoverKey         *string
+	CoverAlt         string
+	CoverFocalX      int16
+	CoverFocalY      int16
+	RefundPolicy     []byte
+	AllowInstalments bool
+	BalanceDueAt     pgtype.Timestamptz
+	ShowCountdown    bool
 }
 
 func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event, error) {
@@ -683,6 +769,9 @@ func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event
 		arg.CoverFocalX,
 		arg.CoverFocalY,
 		arg.RefundPolicy,
+		arg.AllowInstalments,
+		arg.BalanceDueAt,
+		arg.ShowCountdown,
 	)
 	var i Event
 	err := row.Scan(
@@ -716,13 +805,16 @@ func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
 	)
 	return i, err
 }
 
 const updateEventStatus = `-- name: UpdateEventStatus :one
 UPDATE events SET status = $2, cancel_reason = $3, published_at = CASE WHEN $2 = 'published' AND published_at IS NULL THEN now() ELSE published_at END
-WHERE id = $1 RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at
+WHERE id = $1 RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
 `
 
 type UpdateEventStatusParams struct {
@@ -765,6 +857,9 @@ func (q *Queries) UpdateEventStatus(ctx context.Context, arg UpdateEventStatusPa
 		&i.CreatedBy,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
 	)
 	return i, err
 }

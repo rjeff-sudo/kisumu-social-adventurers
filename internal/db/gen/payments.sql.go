@@ -239,6 +239,94 @@ func (q *Queries) GetPaymentByID(ctx context.Context, id uuid.UUID) (Payment, er
 	return i, err
 }
 
+const getRefundsForBooking = `-- name: GetRefundsForBooking :many
+SELECT id, booking_id, payment_id, amount_kes, kind, status, tier, reason, method, mpesa_code, voucher_promo_id, note, due_at, paid_at, recorded_by, created_at, updated_at FROM refunds WHERE booking_id = $1 ORDER BY created_at DESC
+`
+
+func (q *Queries) GetRefundsForBooking(ctx context.Context, bookingID uuid.UUID) ([]Refund, error) {
+	rows, err := q.db.Query(ctx, getRefundsForBooking, bookingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Refund
+	for rows.Next() {
+		var i Refund
+		if err := rows.Scan(
+			&i.ID,
+			&i.BookingID,
+			&i.PaymentID,
+			&i.AmountKes,
+			&i.Kind,
+			&i.Status,
+			&i.Tier,
+			&i.Reason,
+			&i.Method,
+			&i.MpesaCode,
+			&i.VoucherPromoID,
+			&i.Note,
+			&i.DueAt,
+			&i.PaidAt,
+			&i.RecordedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const insertRefundForBooking = `-- name: InsertRefundForBooking :one
+INSERT INTO refunds (booking_id, payment_id, amount_kes, kind, status, reason)
+VALUES ($1, $2, $3, 'cash', 'due', $4)
+ON CONFLICT (booking_id) WHERE status = 'due' DO UPDATE
+SET amount_kes = refunds.amount_kes + EXCLUDED.amount_kes,
+    updated_at = now()
+RETURNING id, booking_id, payment_id, amount_kes, kind, status, tier, reason, method, mpesa_code, voucher_promo_id, note, due_at, paid_at, recorded_by, created_at, updated_at
+`
+
+type InsertRefundForBookingParams struct {
+	BookingID uuid.UUID
+	PaymentID pgtype.UUID
+	AmountKes int32
+	Reason    string
+}
+
+func (q *Queries) InsertRefundForBooking(ctx context.Context, arg InsertRefundForBookingParams) (Refund, error) {
+	row := q.db.QueryRow(ctx, insertRefundForBooking,
+		arg.BookingID,
+		arg.PaymentID,
+		arg.AmountKes,
+		arg.Reason,
+	)
+	var i Refund
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.PaymentID,
+		&i.AmountKes,
+		&i.Kind,
+		&i.Status,
+		&i.Tier,
+		&i.Reason,
+		&i.Method,
+		&i.MpesaCode,
+		&i.VoucherPromoID,
+		&i.Note,
+		&i.DueAt,
+		&i.PaidAt,
+		&i.RecordedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const listFlaggedPaymentsAdmin = `-- name: ListFlaggedPaymentsAdmin :many
 SELECT p.id, p.booking_id, p.amount_kes, p.phone, p.status, p.merchant_request_id, p.checkout_request_id, p.mpesa_receipt, p.result_code, p.result_desc, p.callback_amount_kes, p.callback_phone, p.transaction_at, p.flagged_reason, p.resolved_by, p.resolved_at, p.resolution_note, p.query_attempts, p.last_queried_at, p.created_at, p.updated_at, p.completed_at, b.reference as booking_ref, u.full_name as user_name
 FROM payments p
@@ -564,6 +652,78 @@ func (q *Queries) SaveMpesaCallback(ctx context.Context, arg SaveMpesaCallbackPa
 		&i.ProcessResult,
 	)
 	return i, err
+}
+
+const timeoutPendingPayments = `-- name: TimeoutPendingPayments :many
+UPDATE payments
+SET status = 'timeout',
+    result_code = 9999,
+    result_desc = 'Payment timed out after 15 minutes / max attempts',
+    completed_at = now(),
+    updated_at = now()
+WHERE status = 'pending'
+  AND (query_attempts >= $1 OR created_at < now() - interval '15 minutes')
+RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
+`
+
+func (q *Queries) TimeoutPendingPayments(ctx context.Context, queryAttempts int16) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, timeoutPendingPayments, queryAttempts)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payment
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.BookingID,
+			&i.AmountKes,
+			&i.Phone,
+			&i.Status,
+			&i.MerchantRequestID,
+			&i.CheckoutRequestID,
+			&i.MpesaReceipt,
+			&i.ResultCode,
+			&i.ResultDesc,
+			&i.CallbackAmountKes,
+			&i.CallbackPhone,
+			&i.TransactionAt,
+			&i.FlaggedReason,
+			&i.ResolvedBy,
+			&i.ResolvedAt,
+			&i.ResolutionNote,
+			&i.QueryAttempts,
+			&i.LastQueriedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateMpesaCallbackResult = `-- name: UpdateMpesaCallbackResult :exec
+UPDATE mpesa_callbacks
+SET process_result = $2,
+    processed_at = now()
+WHERE id = $1
+`
+
+type UpdateMpesaCallbackResultParams struct {
+	ID            int64
+	ProcessResult *string
+}
+
+func (q *Queries) UpdateMpesaCallbackResult(ctx context.Context, arg UpdateMpesaCallbackResultParams) error {
+	_, err := q.db.Exec(ctx, updateMpesaCallbackResult, arg.ID, arg.ProcessResult)
+	return err
 }
 
 const updatePaymentPending = `-- name: UpdatePaymentPending :one

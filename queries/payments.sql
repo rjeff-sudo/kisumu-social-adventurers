@@ -95,3 +95,32 @@ SET status = $2,
     resolution_note = $4
 WHERE id = $1
 RETURNING *;
+
+
+-- name: UpdateMpesaCallbackResult :exec
+UPDATE mpesa_callbacks
+SET process_result = $2,
+    processed_at = now()
+WHERE id = $1;
+
+-- name: InsertRefundForBooking :one
+INSERT INTO refunds (booking_id, payment_id, amount_kes, kind, status, reason)
+VALUES ($1, $2, $3, 'cash', 'due', $4)
+ON CONFLICT (booking_id) WHERE status = 'due' DO UPDATE
+SET amount_kes = refunds.amount_kes + EXCLUDED.amount_kes,
+    updated_at = now()
+RETURNING *;
+
+-- name: GetRefundsForBooking :many
+SELECT * FROM refunds WHERE booking_id = $1 ORDER BY created_at DESC;
+
+-- name: TimeoutPendingPayments :many
+UPDATE payments
+SET status = 'timeout',
+    result_code = 9999,
+    result_desc = 'Payment timed out after 15 minutes / max attempts',
+    completed_at = now(),
+    updated_at = now()
+WHERE status = 'pending'
+  AND (query_attempts >= $1 OR created_at < now() - interval '15 minutes')
+RETURNING *;

@@ -13,27 +13,78 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const checkBookingPaidInvariant = `-- name: CheckBookingPaidInvariant :many
+SELECT b.id, b.reference, b.status, b.paid_kes,
+       COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0)::integer AS expected_paid_kes
+  FROM bookings b
+  LEFT JOIN payments p ON p.booking_id = b.id
+ WHERE b.status IN ('reserved', 'confirmed')
+ GROUP BY b.id
+HAVING b.paid_kes <> COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0)
+`
+
+type CheckBookingPaidInvariantRow struct {
+	ID              uuid.UUID
+	Reference       string
+	Status          string
+	PaidKes         int32
+	ExpectedPaidKes int32
+}
+
+func (q *Queries) CheckBookingPaidInvariant(ctx context.Context) ([]CheckBookingPaidInvariantRow, error) {
+	rows, err := q.db.Query(ctx, checkBookingPaidInvariant)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CheckBookingPaidInvariantRow
+	for rows.Next() {
+		var i CheckBookingPaidInvariantRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.Status,
+			&i.PaidKes,
+			&i.ExpectedPaidKes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createBooking = `-- name: CreateBooking :one
 INSERT INTO bookings (
   reference, user_id, event_id, seats, unit_price_kes,
   discount_kes, total_kes, promo_code_id, adult_confirmed,
-  status, expires_at
+  status, expires_at, plan, paid_kes, balance_due_at,
+  terms_version, terms_accepted_at
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10
-) RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10,
+  $11, $12, $13, $14, $15
+) RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at
 `
 
 type CreateBookingParams struct {
-	Reference      string
-	UserID         uuid.UUID
-	EventID        uuid.UUID
-	Seats          int16
-	UnitPriceKes   int32
-	DiscountKes    int32
-	TotalKes       int32
-	PromoCodeID    pgtype.UUID
-	AdultConfirmed bool
-	ExpiresAt      pgtype.Timestamptz
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	ExpiresAt       pgtype.Timestamptz
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
 }
 
 func (q *Queries) CreateBooking(ctx context.Context, arg CreateBookingParams) (Booking, error) {
@@ -48,6 +99,11 @@ func (q *Queries) CreateBooking(ctx context.Context, arg CreateBookingParams) (B
 		arg.PromoCodeID,
 		arg.AdultConfirmed,
 		arg.ExpiresAt,
+		arg.Plan,
+		arg.PaidKes,
+		arg.BalanceDueAt,
+		arg.TermsVersion,
+		arg.TermsAcceptedAt,
 	)
 	var i Booking
 	err := row.Scan(
@@ -71,20 +127,31 @@ func (q *Queries) CreateBooking(ctx context.Context, arg CreateBookingParams) (B
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 	)
 	return i, err
 }
 
 const expireHeldBookings = `-- name: ExpireHeldBookings :many
 WITH due AS (
-  SELECT id, event_id, seats, promo_code_id
-    FROM bookings
-   WHERE status = 'pending_payment' AND expires_at < now()
-   ORDER BY expires_at
+  SELECT b.id, b.event_id, b.seats, b.promo_code_id
+    FROM bookings b
+   WHERE b.status = 'pending_payment'
+     AND b.expires_at < now()
+     AND NOT EXISTS (
+       SELECT 1 FROM payments p
+        WHERE p.booking_id = b.id
+          AND p.status IN ('initiated', 'pending')
+     )
+   ORDER BY b.expires_at
    LIMIT 100
    FOR UPDATE SKIP LOCKED
 ), upd AS (
-  UPDATE bookings b SET status = 'expired'
+  UPDATE bookings b SET status = 'expired', updated_at = now()
     FROM due WHERE b.id = due.id
   RETURNING b.id, due.event_id, due.seats, due.promo_code_id
 )
@@ -123,8 +190,49 @@ func (q *Queries) ExpireHeldBookings(ctx context.Context) ([]ExpireHeldBookingsR
 	return items, nil
 }
 
+const forfeitBooking = `-- name: ForfeitBooking :one
+UPDATE bookings
+SET status = 'forfeited',
+    updated_at = now()
+WHERE id = $1 AND status = 'reserved'
+RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at
+`
+
+func (q *Queries) ForfeitBooking(ctx context.Context, id uuid.UUID) (Booking, error) {
+	row := q.db.QueryRow(ctx, forfeitBooking, id)
+	var i Booking
+	err := row.Scan(
+		&i.ID,
+		&i.Reference,
+		&i.UserID,
+		&i.EventID,
+		&i.Seats,
+		&i.UnitPriceKes,
+		&i.DiscountKes,
+		&i.TotalKes,
+		&i.PromoCodeID,
+		&i.AdultConfirmed,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.ConfirmedAt,
+		&i.CancelledAt,
+		&i.CancelledBy,
+		&i.CancelReason,
+		&i.RefundTier,
+		&i.RefundDueKes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
+	)
+	return i, err
+}
+
 const getBookingByID = `-- name: GetBookingByID :one
-SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at FROM bookings WHERE id = $1
+SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at FROM bookings WHERE id = $1
 `
 
 func (q *Queries) GetBookingByID(ctx context.Context, id uuid.UUID) (Booking, error) {
@@ -151,12 +259,17 @@ func (q *Queries) GetBookingByID(ctx context.Context, id uuid.UUID) (Booking, er
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 	)
 	return i, err
 }
 
 const getBookingByRef = `-- name: GetBookingByRef :one
-SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
        e.location_name as event_location, e.meeting_point as event_meeting_point,
        u.full_name as user_name, u.email as user_email, u.phone as user_phone
 FROM bookings b
@@ -186,6 +299,11 @@ type GetBookingByRefRow struct {
 	RefundDueKes      int32
 	CreatedAt         time.Time
 	UpdatedAt         time.Time
+	Plan              string
+	PaidKes           int32
+	BalanceDueAt      pgtype.Timestamptz
+	TermsVersion      *string
+	TermsAcceptedAt   pgtype.Timestamptz
 	EventTitle        string
 	EventSlug         string
 	EventStartsAt     time.Time
@@ -220,6 +338,11 @@ func (q *Queries) GetBookingByRef(ctx context.Context, reference string) (GetBoo
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 		&i.EventTitle,
 		&i.EventSlug,
 		&i.EventStartsAt,
@@ -233,7 +356,7 @@ func (q *Queries) GetBookingByRef(ctx context.Context, reference string) (GetBoo
 }
 
 const getBookingForUpdate = `-- name: GetBookingForUpdate :one
-SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at FROM bookings WHERE id = $1 FOR UPDATE
+SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at FROM bookings WHERE id = $1 FOR UPDATE
 `
 
 func (q *Queries) GetBookingForUpdate(ctx context.Context, id uuid.UUID) (Booking, error) {
@@ -260,12 +383,17 @@ func (q *Queries) GetBookingForUpdate(ctx context.Context, id uuid.UUID) (Bookin
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 	)
 	return i, err
 }
 
 const getPendingBookingForUserEvent = `-- name: GetPendingBookingForUserEvent :one
-SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at FROM bookings
+SELECT id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at FROM bookings
 WHERE user_id = $1 AND event_id = $2 AND status = 'pending_payment'
 ORDER BY created_at DESC LIMIT 1
 `
@@ -299,12 +427,70 @@ func (q *Queries) GetPendingBookingForUserEvent(ctx context.Context, arg GetPend
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 	)
 	return i, err
 }
 
+const getReservedBookingsDueForForfeit = `-- name: GetReservedBookingsDueForForfeit :many
+SELECT b.id, b.user_id, b.event_id, b.seats, b.paid_kes, b.promo_code_id, b.balance_due_at
+  FROM bookings b
+ WHERE b.status = 'reserved'
+   AND b.balance_due_at + ($1::text || ' hours')::interval <= now()
+   AND NOT EXISTS (
+     SELECT 1 FROM payments p
+      WHERE p.booking_id = b.id
+        AND p.status IN ('initiated', 'pending')
+   )
+ ORDER BY b.balance_due_at
+ LIMIT 100
+ FOR UPDATE SKIP LOCKED
+`
+
+type GetReservedBookingsDueForForfeitRow struct {
+	ID           uuid.UUID
+	UserID       uuid.UUID
+	EventID      uuid.UUID
+	Seats        int16
+	PaidKes      int32
+	PromoCodeID  pgtype.UUID
+	BalanceDueAt pgtype.Timestamptz
+}
+
+func (q *Queries) GetReservedBookingsDueForForfeit(ctx context.Context, dollar_1 string) ([]GetReservedBookingsDueForForfeitRow, error) {
+	rows, err := q.db.Query(ctx, getReservedBookingsDueForForfeit, dollar_1)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetReservedBookingsDueForForfeitRow
+	for rows.Next() {
+		var i GetReservedBookingsDueForForfeitRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.EventID,
+			&i.Seats,
+			&i.PaidKes,
+			&i.PromoCodeID,
+			&i.BalanceDueAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllBookingsAdmin = `-- name: ListAllBookingsAdmin :many
-SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
 FROM bookings b
 JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
@@ -318,30 +504,35 @@ type ListAllBookingsAdminParams struct {
 }
 
 type ListAllBookingsAdminRow struct {
-	ID             uuid.UUID
-	Reference      string
-	UserID         uuid.UUID
-	EventID        uuid.UUID
-	Seats          int16
-	UnitPriceKes   int32
-	DiscountKes    int32
-	TotalKes       int32
-	PromoCodeID    pgtype.UUID
-	AdultConfirmed bool
-	Status         string
-	ExpiresAt      pgtype.Timestamptz
-	ConfirmedAt    pgtype.Timestamptz
-	CancelledAt    pgtype.Timestamptz
-	CancelledBy    pgtype.UUID
-	CancelReason   *string
-	RefundTier     *string
-	RefundDueKes   int32
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	EventTitle     string
-	UserName       string
-	UserEmail      string
-	UserPhone      *string
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	EventTitle      string
+	UserName        string
+	UserEmail       string
+	UserPhone       *string
 }
 
 func (q *Queries) ListAllBookingsAdmin(ctx context.Context, arg ListAllBookingsAdminParams) ([]ListAllBookingsAdminRow, error) {
@@ -374,6 +565,102 @@ func (q *Queries) ListAllBookingsAdmin(ctx context.Context, arg ListAllBookingsA
 			&i.RefundDueKes,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
+			&i.EventTitle,
+			&i.UserName,
+			&i.UserEmail,
+			&i.UserPhone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAttentionBookingsAdmin = `-- name: ListAttentionBookingsAdmin :many
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0
+ORDER BY b.updated_at DESC
+`
+
+type ListAttentionBookingsAdminRow struct {
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	EventTitle      string
+	UserName        string
+	UserEmail       string
+	UserPhone       *string
+}
+
+func (q *Queries) ListAttentionBookingsAdmin(ctx context.Context) ([]ListAttentionBookingsAdminRow, error) {
+	rows, err := q.db.Query(ctx, listAttentionBookingsAdmin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAttentionBookingsAdminRow
+	for rows.Next() {
+		var i ListAttentionBookingsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.UserID,
+			&i.EventID,
+			&i.Seats,
+			&i.UnitPriceKes,
+			&i.DiscountKes,
+			&i.TotalKes,
+			&i.PromoCodeID,
+			&i.AdultConfirmed,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.ConfirmedAt,
+			&i.CancelledAt,
+			&i.CancelledBy,
+			&i.CancelReason,
+			&i.RefundTier,
+			&i.RefundDueKes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
 			&i.EventTitle,
 			&i.UserName,
 			&i.UserEmail,
@@ -390,7 +677,7 @@ func (q *Queries) ListAllBookingsAdmin(ctx context.Context, arg ListAllBookingsA
 }
 
 const listBookingsByUser = `-- name: ListBookingsByUser :many
-SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
        e.location_name as event_location, e.cover_key as event_cover_key
 FROM bookings b
 JOIN events e ON b.event_id = e.id
@@ -399,31 +686,36 @@ ORDER BY b.created_at DESC
 `
 
 type ListBookingsByUserRow struct {
-	ID             uuid.UUID
-	Reference      string
-	UserID         uuid.UUID
-	EventID        uuid.UUID
-	Seats          int16
-	UnitPriceKes   int32
-	DiscountKes    int32
-	TotalKes       int32
-	PromoCodeID    pgtype.UUID
-	AdultConfirmed bool
-	Status         string
-	ExpiresAt      pgtype.Timestamptz
-	ConfirmedAt    pgtype.Timestamptz
-	CancelledAt    pgtype.Timestamptz
-	CancelledBy    pgtype.UUID
-	CancelReason   *string
-	RefundTier     *string
-	RefundDueKes   int32
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	EventTitle     string
-	EventSlug      string
-	EventStartsAt  time.Time
-	EventLocation  string
-	EventCoverKey  *string
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	EventTitle      string
+	EventSlug       string
+	EventStartsAt   time.Time
+	EventLocation   string
+	EventCoverKey   *string
 }
 
 func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]ListBookingsByUserRow, error) {
@@ -456,6 +748,11 @@ func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]L
 			&i.RefundDueKes,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
 			&i.EventTitle,
 			&i.EventSlug,
 			&i.EventStartsAt,
@@ -473,7 +770,7 @@ func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]L
 }
 
 const listBookingsForEventAdmin = `-- name: ListBookingsForEventAdmin :many
-SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, u.full_name as user_name, u.email as user_email, u.phone as user_phone
 FROM bookings b
 JOIN users u ON b.user_id = u.id
 WHERE b.event_id = $1
@@ -481,29 +778,34 @@ ORDER BY b.created_at DESC
 `
 
 type ListBookingsForEventAdminRow struct {
-	ID             uuid.UUID
-	Reference      string
-	UserID         uuid.UUID
-	EventID        uuid.UUID
-	Seats          int16
-	UnitPriceKes   int32
-	DiscountKes    int32
-	TotalKes       int32
-	PromoCodeID    pgtype.UUID
-	AdultConfirmed bool
-	Status         string
-	ExpiresAt      pgtype.Timestamptz
-	ConfirmedAt    pgtype.Timestamptz
-	CancelledAt    pgtype.Timestamptz
-	CancelledBy    pgtype.UUID
-	CancelReason   *string
-	RefundTier     *string
-	RefundDueKes   int32
-	CreatedAt      time.Time
-	UpdatedAt      time.Time
-	UserName       string
-	UserEmail      string
-	UserPhone      *string
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	UserName        string
+	UserEmail       string
+	UserPhone       *string
 }
 
 func (q *Queries) ListBookingsForEventAdmin(ctx context.Context, eventID uuid.UUID) ([]ListBookingsForEventAdminRow, error) {
@@ -536,6 +838,11 @@ func (q *Queries) ListBookingsForEventAdmin(ctx context.Context, eventID uuid.UU
 			&i.RefundDueKes,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
 			&i.UserName,
 			&i.UserEmail,
 			&i.UserPhone,
@@ -550,17 +857,202 @@ func (q *Queries) ListBookingsForEventAdmin(ctx context.Context, eventID uuid.UU
 	return items, nil
 }
 
+const listReservedBookingsAdmin = `-- name: ListReservedBookingsAdmin :many
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, e.title as event_title, e.starts_at as event_starts_at,
+       u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE b.status = 'reserved'
+ORDER BY b.balance_due_at ASC
+`
+
+type ListReservedBookingsAdminRow struct {
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	EventTitle      string
+	EventStartsAt   time.Time
+	UserName        string
+	UserEmail       string
+	UserPhone       *string
+}
+
+func (q *Queries) ListReservedBookingsAdmin(ctx context.Context) ([]ListReservedBookingsAdminRow, error) {
+	rows, err := q.db.Query(ctx, listReservedBookingsAdmin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReservedBookingsAdminRow
+	for rows.Next() {
+		var i ListReservedBookingsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.UserID,
+			&i.EventID,
+			&i.Seats,
+			&i.UnitPriceKes,
+			&i.DiscountKes,
+			&i.TotalKes,
+			&i.PromoCodeID,
+			&i.AdultConfirmed,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.ConfirmedAt,
+			&i.CancelledAt,
+			&i.CancelledBy,
+			&i.CancelReason,
+			&i.RefundTier,
+			&i.RefundDueKes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
+			&i.EventTitle,
+			&i.EventStartsAt,
+			&i.UserName,
+			&i.UserEmail,
+			&i.UserPhone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const reinstateForfeitedBooking = `-- name: ReinstateForfeitedBooking :one
+UPDATE bookings
+SET status = 'reserved',
+    updated_at = now()
+WHERE id = $1 AND status = 'forfeited'
+RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at
+`
+
+func (q *Queries) ReinstateForfeitedBooking(ctx context.Context, id uuid.UUID) (Booking, error) {
+	row := q.db.QueryRow(ctx, reinstateForfeitedBooking, id)
+	var i Booking
+	err := row.Scan(
+		&i.ID,
+		&i.Reference,
+		&i.UserID,
+		&i.EventID,
+		&i.Seats,
+		&i.UnitPriceKes,
+		&i.DiscountKes,
+		&i.TotalKes,
+		&i.PromoCodeID,
+		&i.AdultConfirmed,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.ConfirmedAt,
+		&i.CancelledAt,
+		&i.CancelledBy,
+		&i.CancelReason,
+		&i.RefundTier,
+		&i.RefundDueKes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
+	)
+	return i, err
+}
+
+const updateBookingPaidAndStatus = `-- name: UpdateBookingPaidAndStatus :one
+UPDATE bookings
+SET status = $2,
+    paid_kes = $3,
+    confirmed_at = CASE WHEN $2 = 'confirmed' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
+    updated_at = now()
+WHERE id = $1
+RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at
+`
+
+type UpdateBookingPaidAndStatusParams struct {
+	ID      uuid.UUID
+	Status  string
+	PaidKes int32
+}
+
+func (q *Queries) UpdateBookingPaidAndStatus(ctx context.Context, arg UpdateBookingPaidAndStatusParams) (Booking, error) {
+	row := q.db.QueryRow(ctx, updateBookingPaidAndStatus, arg.ID, arg.Status, arg.PaidKes)
+	var i Booking
+	err := row.Scan(
+		&i.ID,
+		&i.Reference,
+		&i.UserID,
+		&i.EventID,
+		&i.Seats,
+		&i.UnitPriceKes,
+		&i.DiscountKes,
+		&i.TotalKes,
+		&i.PromoCodeID,
+		&i.AdultConfirmed,
+		&i.Status,
+		&i.ExpiresAt,
+		&i.ConfirmedAt,
+		&i.CancelledAt,
+		&i.CancelledBy,
+		&i.CancelReason,
+		&i.RefundTier,
+		&i.RefundDueKes,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
+	)
+	return i, err
+}
+
 const updateBookingStatus = `-- name: UpdateBookingStatus :one
 UPDATE bookings
 SET status = $2,
-    confirmed_at = CASE WHEN $2 = 'confirmed' THEN now() ELSE confirmed_at END,
-    cancelled_at = CASE WHEN $2 = 'cancelled' THEN now() ELSE cancelled_at END,
+    confirmed_at = CASE WHEN $2 = 'confirmed' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
+    cancelled_at = CASE WHEN $2 = 'cancelled' AND cancelled_at IS NULL THEN now() ELSE cancelled_at END,
     cancelled_by = CASE WHEN $2 = 'cancelled' THEN $3 ELSE cancelled_by END,
     cancel_reason = CASE WHEN $2 = 'cancelled' THEN $4 ELSE cancel_reason END,
     refund_tier = $5,
-    refund_due_kes = $6
+    refund_due_kes = $6,
+    updated_at = now()
 WHERE id = $1
-RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at
+RETURNING id, reference, user_id, event_id, seats, unit_price_kes, discount_kes, total_kes, promo_code_id, adult_confirmed, status, expires_at, confirmed_at, cancelled_at, cancelled_by, cancel_reason, refund_tier, refund_due_kes, created_at, updated_at, plan, paid_kes, balance_due_at, terms_version, terms_accepted_at
 `
 
 type UpdateBookingStatusParams struct {
@@ -603,6 +1095,11 @@ func (q *Queries) UpdateBookingStatus(ctx context.Context, arg UpdateBookingStat
 		&i.RefundDueKes,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.Plan,
+		&i.PaidKes,
+		&i.BalanceDueAt,
+		&i.TermsVersion,
+		&i.TermsAcceptedAt,
 	)
 	return i, err
 }

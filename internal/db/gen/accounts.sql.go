@@ -123,7 +123,7 @@ func (q *Queries) CreateSession(ctx context.Context, arg CreateSessionParams) (S
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (full_name, email, phone, password_hash, role, terms_accepted_at, newsletter_opt_in)
 VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 type CreateUserParams struct {
@@ -163,6 +163,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
@@ -242,7 +243,7 @@ func (q *Queries) GetSessionByTokenHash(ctx context.Context, tokenHash []byte) (
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at FROM users WHERE email = $1
+SELECT id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version FROM users WHERE email = $1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -264,12 +265,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at FROM users WHERE id = $1
+SELECT id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
@@ -291,6 +293,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
@@ -355,7 +358,7 @@ func (q *Queries) UpdateSessionLastSeen(ctx context.Context, id uuid.UUID) error
 }
 
 const updateUserPassword = `-- name: UpdateUserPassword :one
-UPDATE users SET password_hash = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+UPDATE users SET password_hash = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 type UpdateUserPasswordParams struct {
@@ -382,12 +385,13 @@ func (q *Queries) UpdateUserPassword(ctx context.Context, arg UpdateUserPassword
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
 
 const updateUserProfile = `-- name: UpdateUserProfile :one
-UPDATE users SET full_name = $2, phone = $3 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+UPDATE users SET full_name = $2, phone = $3 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 type UpdateUserProfileParams struct {
@@ -415,12 +419,13 @@ func (q *Queries) UpdateUserProfile(ctx context.Context, arg UpdateUserProfilePa
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
 
 const updateUserRole = `-- name: UpdateUserRole :one
-UPDATE users SET role = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+UPDATE users SET role = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 type UpdateUserRoleParams struct {
@@ -447,12 +452,13 @@ func (q *Queries) UpdateUserRole(ctx context.Context, arg UpdateUserRoleParams) 
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
 
 const updateUserStatus = `-- name: UpdateUserStatus :one
-UPDATE users SET is_active = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+UPDATE users SET is_active = $2 WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 type UpdateUserStatusParams struct {
@@ -479,12 +485,49 @@ func (q *Queries) UpdateUserStatus(ctx context.Context, arg UpdateUserStatusPara
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
+	)
+	return i, err
+}
+
+const updateUserTermsAcceptance = `-- name: UpdateUserTermsAcceptance :one
+UPDATE users
+SET terms_version = $2, terms_accepted_at = now(), updated_at = now()
+WHERE id = $1
+RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
+`
+
+type UpdateUserTermsAcceptanceParams struct {
+	ID           uuid.UUID
+	TermsVersion *string
+}
+
+func (q *Queries) UpdateUserTermsAcceptance(ctx context.Context, arg UpdateUserTermsAcceptanceParams) (User, error) {
+	row := q.db.QueryRow(ctx, updateUserTermsAcceptance, arg.ID, arg.TermsVersion)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.FullName,
+		&i.Email,
+		&i.Phone,
+		&i.PasswordHash,
+		&i.Role,
+		&i.EmailVerifiedAt,
+		&i.TermsAcceptedAt,
+		&i.NewsletterOptIn,
+		&i.IsActive,
+		&i.DeletionRequestedAt,
+		&i.AnonymisedAt,
+		&i.LastLoginAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }
 
 const verifyUserEmail = `-- name: VerifyUserEmail :one
-UPDATE users SET email_verified_at = now() WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at
+UPDATE users SET email_verified_at = now() WHERE id = $1 RETURNING id, full_name, email, phone, password_hash, role, email_verified_at, terms_accepted_at, newsletter_opt_in, is_active, deletion_requested_at, anonymised_at, last_login_at, created_at, updated_at, terms_version
 `
 
 func (q *Queries) VerifyUserEmail(ctx context.Context, id uuid.UUID) (User, error) {
@@ -506,6 +549,7 @@ func (q *Queries) VerifyUserEmail(ctx context.Context, id uuid.UUID) (User, erro
 		&i.LastLoginAt,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.TermsVersion,
 	)
 	return i, err
 }

@@ -559,6 +559,22 @@ func (q *Queries) GetAlbumBySlug(ctx context.Context, slug string) (Album, error
 	return i, err
 }
 
+const getLatestTermsVersion = `-- name: GetLatestTermsVersion :one
+SELECT version, published_at, body_hash, created_at FROM terms_versions ORDER BY published_at DESC LIMIT 1
+`
+
+func (q *Queries) GetLatestTermsVersion(ctx context.Context) (TermsVersion, error) {
+	row := q.db.QueryRow(ctx, getLatestTermsVersion)
+	var i TermsVersion
+	err := row.Scan(
+		&i.Version,
+		&i.PublishedAt,
+		&i.BodyHash,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getLodgeByID = `-- name: GetLodgeByID :one
 SELECT id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at FROM lodges WHERE id = $1
 `
@@ -625,6 +641,22 @@ func (q *Queries) GetSetting(ctx context.Context, key string) (json.RawMessage, 
 	var value json.RawMessage
 	err := row.Scan(&value)
 	return value, err
+}
+
+const getTermsVersion = `-- name: GetTermsVersion :one
+SELECT version, published_at, body_hash, created_at FROM terms_versions WHERE version = $1
+`
+
+func (q *Queries) GetTermsVersion(ctx context.Context, version string) (TermsVersion, error) {
+	row := q.db.QueryRow(ctx, getTermsVersion, version)
+	var i TermsVersion
+	err := row.Scan(
+		&i.Version,
+		&i.PublishedAt,
+		&i.BodyHash,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const listActiveLodges = `-- name: ListActiveLodges :many

@@ -2,9 +2,11 @@
 INSERT INTO bookings (
   reference, user_id, event_id, seats, unit_price_kes,
   discount_kes, total_kes, promo_code_id, adult_confirmed,
-  status, expires_at
+  status, expires_at, plan, paid_kes, balance_due_at,
+  terms_version, terms_accepted_at
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10
+  $1, $2, $3, $4, $5, $6, $7, $8, $9, 'pending_payment', $10,
+  $11, $12, $13, $14, $15
 ) RETURNING *;
 
 -- name: GetBookingByRef :one
@@ -38,29 +40,82 @@ ORDER BY b.created_at DESC;
 -- name: UpdateBookingStatus :one
 UPDATE bookings
 SET status = $2,
-    confirmed_at = CASE WHEN $2 = 'confirmed' THEN now() ELSE confirmed_at END,
-    cancelled_at = CASE WHEN $2 = 'cancelled' THEN now() ELSE cancelled_at END,
+    confirmed_at = CASE WHEN $2 = 'confirmed' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
+    cancelled_at = CASE WHEN $2 = 'cancelled' AND cancelled_at IS NULL THEN now() ELSE cancelled_at END,
     cancelled_by = CASE WHEN $2 = 'cancelled' THEN $3 ELSE cancelled_by END,
     cancel_reason = CASE WHEN $2 = 'cancelled' THEN $4 ELSE cancel_reason END,
     refund_tier = $5,
-    refund_due_kes = $6
+    refund_due_kes = $6,
+    updated_at = now()
+WHERE id = $1
+RETURNING *;
+
+-- name: UpdateBookingPaidAndStatus :one
+UPDATE bookings
+SET status = $2,
+    paid_kes = $3,
+    confirmed_at = CASE WHEN $2 = 'confirmed' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
+    updated_at = now()
 WHERE id = $1
 RETURNING *;
 
 -- name: ExpireHeldBookings :many
 WITH due AS (
-  SELECT id, event_id, seats, promo_code_id
-    FROM bookings
-   WHERE status = 'pending_payment' AND expires_at < now()
-   ORDER BY expires_at
+  SELECT b.id, b.event_id, b.seats, b.promo_code_id
+    FROM bookings b
+   WHERE b.status = 'pending_payment'
+     AND b.expires_at < now()
+     AND NOT EXISTS (
+       SELECT 1 FROM payments p
+        WHERE p.booking_id = b.id
+          AND p.status IN ('initiated', 'pending')
+     )
+   ORDER BY b.expires_at
    LIMIT 100
    FOR UPDATE SKIP LOCKED
 ), upd AS (
-  UPDATE bookings b SET status = 'expired'
+  UPDATE bookings b SET status = 'expired', updated_at = now()
     FROM due WHERE b.id = due.id
   RETURNING b.id, due.event_id, due.seats, due.promo_code_id
 )
 SELECT * FROM upd;
+
+-- name: GetReservedBookingsDueForForfeit :many
+SELECT b.id, b.user_id, b.event_id, b.seats, b.paid_kes, b.promo_code_id, b.balance_due_at
+  FROM bookings b
+ WHERE b.status = 'reserved'
+   AND b.balance_due_at + ($1::text || ' hours')::interval <= now()
+   AND NOT EXISTS (
+     SELECT 1 FROM payments p
+      WHERE p.booking_id = b.id
+        AND p.status IN ('initiated', 'pending')
+   )
+ ORDER BY b.balance_due_at
+ LIMIT 100
+ FOR UPDATE SKIP LOCKED;
+
+-- name: ForfeitBooking :one
+UPDATE bookings
+SET status = 'forfeited',
+    updated_at = now()
+WHERE id = $1 AND status = 'reserved'
+RETURNING *;
+
+-- name: ReinstateForfeitedBooking :one
+UPDATE bookings
+SET status = 'reserved',
+    updated_at = now()
+WHERE id = $1 AND status = 'forfeited'
+RETURNING *;
+
+-- name: CheckBookingPaidInvariant :many
+SELECT b.id, b.reference, b.status, b.paid_kes,
+       COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0)::integer AS expected_paid_kes
+  FROM bookings b
+  LEFT JOIN payments p ON p.booking_id = b.id
+ WHERE b.status IN ('reserved', 'confirmed')
+ GROUP BY b.id
+HAVING b.paid_kes <> COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0);
 
 -- name: ListBookingsForEventAdmin :many
 SELECT b.*, u.full_name as user_name, u.email as user_email, u.phone as user_phone
@@ -76,3 +131,20 @@ JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
 ORDER BY b.created_at DESC
 LIMIT $1 OFFSET $2;
+
+-- name: ListReservedBookingsAdmin :many
+SELECT b.*, e.title as event_title, e.starts_at as event_starts_at,
+       u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE b.status = 'reserved'
+ORDER BY b.balance_due_at ASC;
+
+-- name: ListAttentionBookingsAdmin :many
+SELECT b.*, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0
+ORDER BY b.updated_at DESC;
