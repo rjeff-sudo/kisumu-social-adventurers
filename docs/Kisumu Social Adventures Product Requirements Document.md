@@ -433,3 +433,59 @@ These are measured from the database after launch. No target is promised to the 
 | Beta | Real accounts, events, booking and sandbox M-Pesa on a staging server | Full booking test passes with the sandbox |
 | Launch | Production server, live till, real events, admin trained | Launch checklist in the Implementation Plan is complete |
 | Phase 2 | Items marked phase 2 in section 3, chosen by what members actually ask for | Agreed with the client after one month of data |
+
+---
+
+## 8. Production Overhaul: Lipa Mdogo Mdogo, Carry-Forward Credits & Policy Engine (Implemented)
+
+### 8.1 Lipa Mdogo Mdogo (Instalment Payments)
+- **Concept & Purpose**: Allows members to pay for adventures in small instalments until the total booking amount is fully paid.
+- **Deposit Requirement**: First instalment must be at least 50% (`instalment_deposit_percent = 50`) of the total price (after promo discount, rounded up).
+- **Subsequent Instalments**: Each subsequent payment must be at least KES 500 (`instalment_min_kes = 500`) OR the whole remaining balance, whichever is smaller. Payments are strictly capped at the remaining balance.
+- **Seat Retention & Ticket Issuance**:
+  - Paying the deposit reserves the seat immediately, incrementing `events.seats_held`.
+  - The booking status transitions to `reserved`.
+  - **No tickets or QR codes are issued** while in `reserved` status. Gate check-in is strictly refused.
+  - Upon paying the final balance (`paid_kes = total_kes`), the booking status transitions to `confirmed` in the same database transaction, and official QR tickets are issued.
+- **Deadline & Automatic Forfeiture**:
+  - Balance is due by default 72 hours before the event departure (`balance_due_hours_before_event = 72`), or per an admin-defined `events.balance_due_at` override.
+  - A background worker running every 5 minutes evaluates expired deadlines (`balance_due_at + grace_hours`).
+  - If a reserved booking passes its deadline and has no live payment, it is automatically transitioned to `forfeited`.
+  - Forfeited bookings release their held seats back to the public pool and release promo code usage.
+  - All funds paid towards the forfeited booking are converted into an active Carry-Forward Credit with 90-day validity.
+
+### 8.2 Carry-Forward Credits Ledger
+- **Architecture**: Implemented as an immutable, auditable credits ledger (`credits` and `credit_uses` tables), eliminating manual cash refund liabilities.
+- **Cancellation Policy (T&C Section 5)**:
+  - Cancellations made **>= 48 hours** prior to event start: All funds paid (`paid_kes`) are issued as a carry-forward credit valid for 90 days (`credit_validity_days = 90`).
+  - Cancellations made **< 48 hours** prior to event start or no-shows: Strictly non-refundable and non-transferable per Section 5; booking is cancelled with forfeiture and no credit is issued.
+- **Checkout Credit Application**:
+  - Active, unexpired credits are deducted at checkout, applied oldest-expiry-first.
+  - Deductions are recorded in `credit_uses`.
+  - Any remaining price difference is paid via M-Pesa.
+- **Credit Expiry Worker**: Nightly job transitions expired credits (`expires_at < now()`) to status `'expired'` and sends a 14-day reminder warning before expiration.
+
+### 8.3 Event Departure Countdown Timer
+- **Live Departure Countdown**: Displays days, hours, minutes, and seconds remaining until departure in East Africa Time (`Africa/Nairobi`).
+- **Configuration**: Managed globally via `countdown_enabled` setting and per-event via `events.show_countdown` admin control.
+- **UX States**:
+  - Future events (> 0 seconds): Shows real-time dynamic countdown.
+  - In-progress events: Dynamically transitions to a green "Happening now" badge.
+  - Cancelled or postponed events: Countdown badge is suppressed.
+- **Resilience**: Server-rendered fallback with client-side JavaScript interval timer.
+
+### 8.4 Legal Terms & 20+ Age Gate
+- **11-Section Terms & Conditions**: Updated in `terms.html` to reflect complete club policies (Booking & Payment, Medical Fitness, Conduct & Safety, Age Policy, Cancellations & Carry-Forward Credits, Media Consent, Liability, etc.).
+- **Age Policy (20+)**: Members must explicitly confirm they are 20 years of age or older upon registration and checkout.
+- **Version Tracking**: `terms_versions` table stores published versions (`v1.0`). `terms_version` and `terms_accepted_at` are tracked across user accounts and booking records.
+- **Draft Status**: Instalment payment terms are clearly marked `DRAFT PENDING CLIENT APPROVAL`.
+
+### 8.5 Production Security & Financial Hardening
+- **Production Seed Guard**: Dev seed (`cmd/seed`) strictly refuses to run when `APP_ENV=production`. Removed from `render.yaml`.
+- **Admin CLI**: Privileged administrative accounts are provisioned via `ksa admin create --email` with argon2id hashing and non-echoing terminal inputs.
+- **Concurrency & Concurrency Invariant**:
+  - Atomic seat updates via `UPDATE events SET seats_held = seats_held + n WHERE id = $1 AND seats_held + n <= capacity`.
+  - Single-transaction payment processing (`ProcessPaymentResult`) with `FOR UPDATE` row locking.
+  - Partial unique index `payments_one_live_per_booking` prevents duplicate concurrent STK pushes.
+  - Strict database invariant `paid_kes = SUM(succeeded payments)` enforced in transactions and verified by scheduled invariant audits.
+  - Constant-time secret path validation (`subtle.ConstantTimeCompare`) and raw M-Pesa payload storage.

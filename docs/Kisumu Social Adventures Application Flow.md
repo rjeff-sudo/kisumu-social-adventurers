@@ -395,3 +395,85 @@ or `{ "valid": false, "message_code": "not_valid_for_event" }`. This call only p
 **`GET /staff/search?event_id=...&q=...`** returns up to 20 tickets with `ticket_id`, `holder`, `phone_last3`, `reference`, `seat` and `checked_in_at`.
 
 Errors use the same envelope everywhere: `{ "error": { "code": "rate_limited", "message": "Too many tries", "request_id": "7F3K2" } }` with the matching HTTP status (400, 401, 403, 404, 409, 422, 429, 500).
+
+---
+
+## 7. Instalment, Credit & Policy Flows (Implemented)
+
+### 7.1 Lipa Mdogo Mdogo (Instalments) Flow
+```
+User chooses 'Pay in instalments' on /events/{slug}/book
+  │
+  ├─ Validates age (20+) and accepts T&Cs
+  ├─ Calculates min deposit: 50% of total price
+  └─ POST /book/{slug}/hold -> Booking created with plan='instalment', status='pending_payment'
+       │
+       ▼
+  Payment Screen (/book/{ref}/pay)
+  Member enters phone, initiates STK push for deposit (or higher)
+       │
+       ▼
+  M-Pesa STK Callback / Reconciliation Query
+       │
+       ├─ If amount >= deposit:
+       │    Booking.status -> 'reserved'
+       │    Booking.paid_kes += amount
+       │    Seats stay held (events.seats_held)
+       │    NO tickets/QR issued
+       │    Poll endpoint returns redirect: '/account' (shows Reserved badge & remaining balance)
+       │
+       └─ Member pays subsequent instalments via /account/bookings/{ref}/pay
+            │
+            ├─ Enforces min instalment (KES 500 or full remaining balance)
+            │
+            └─ When paid_kes == total_kes:
+                 Booking.status -> 'confirmed'
+                 Official QR tickets generated in the same transaction
+                 Poll endpoint returns redirect: '/tickets/{ref}'
+```
+
+### 7.2 Forfeiture to Credit Flow
+```
+Background Job runs every 5 minutes (Advisory Lock protected)
+  │
+  ▼
+Queries reserved bookings WHERE balance_due_at + grace_hours < now()
+  AND no live (initiated/pending) payment exists (FOR UPDATE SKIP LOCKED)
+  │
+  ▼
+For each expired reserved booking:
+  1. Booking.status -> 'forfeited'
+  2. Release seats held (events.seats_held -= seats)
+  3. Release promo usage if applied
+  4. Create carry-forward credit for paid_kes (expires in 90 days)
+  5. Insert audit_log event
+  6. Dispatch SMS/email notification to member informing them of forfeiture and credit
+```
+
+### 7.3 Cancellation Flow (Section 5 Policy Engine)
+```
+Member clicks 'Cancel Booking' on /account
+  │
+  ▼
+POST /account/bookings/{ref}/cancel
+  │
+  ├─ Verify booking belongs to member and is in ('confirmed', 'reserved', 'pending_payment')
+  ├─ Lock booking FOR UPDATE
+  │
+  ├─ Notice Window Check:
+  │    ├─ Notice >= 48 Hours:
+  │    │    Eligible for Carry-Forward Credit per Section 5
+  │    │    Create credit in `credits` table for paid_kes (valid 90 days)
+  │    │    Booking.refund_tier = 'tier_transfer_carryforward'
+  │    │
+  │    └─ Notice < 48 Hours:
+  │         Late cancellation: non-transferable and forfeited per Section 5
+  │         No credit created, no cash refund
+  │         Booking.refund_tier = 'tier_late_forfeited'
+  │
+  ├─ Update Booking.status -> 'cancelled'
+  ├─ Release seats held (events.seats_held -= seats)
+  ├─ Void tickets in `tickets` table (voided_at = now())
+  ├─ Record audit_log row
+  └─ Send cancellation notification with credit amount (if applicable)
+```

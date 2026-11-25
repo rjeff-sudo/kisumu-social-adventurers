@@ -863,3 +863,109 @@ If the member has a future confirmed booking, the request is refused until it is
 - Money is always `int32` (whole shillings). There are no floats anywhere near money.
 - `sqlc generate` and `sqlc vet` run in CI. A change to a query that does not match the schema fails the build.
 - Anything that must lock rows (6.1 to 6.6) is written as a named query and called inside a `pgx.Tx`; no handler builds SQL strings.
+
+---
+
+## 7. Migration 0009: Instalments, Credits, Countdown & Versioned Terms (Implemented)
+
+### 7.1 Schema Changes
+
+#### 1. Events Table Updates
+```sql
+ALTER TABLE events
+  ADD COLUMN allow_instalments boolean NOT NULL DEFAULT false,
+  ADD COLUMN balance_due_at timestamptz NULL,
+  ADD COLUMN show_countdown boolean NOT NULL DEFAULT true;
+```
+
+#### 2. Bookings Table Updates
+```sql
+-- Status domain expanded to include 'reserved' and 'forfeited'
+ALTER TABLE bookings DROP CONSTRAINT IF EXISTS bookings_status_check;
+ALTER TABLE bookings ADD CONSTRAINT bookings_status_check
+  CHECK (status IN ('pending_payment', 'reserved', 'confirmed', 'cancelled', 'forfeited', 'expired', 'refunded', 'needs_refund'));
+
+-- Add instalment plan tracking, paid KES amount, balance deadline, and versioned terms acceptance
+ALTER TABLE bookings
+  ADD COLUMN plan text NOT NULL DEFAULT 'full' CHECK (plan IN ('full', 'instalment')),
+  ADD COLUMN paid_kes integer NOT NULL DEFAULT 0 CHECK (paid_kes >= 0 AND paid_kes <= total_kes),
+  ADD COLUMN balance_due_at timestamptz NULL,
+  ADD COLUMN terms_version text REFERENCES terms_versions(version),
+  ADD COLUMN terms_accepted_at timestamptz NULL;
+```
+
+#### 3. Users Table Updates
+```sql
+ALTER TABLE users
+  ADD COLUMN terms_version text REFERENCES terms_versions(version),
+  ADD COLUMN terms_accepted_at timestamptz NOT NULL DEFAULT now();
+```
+
+#### 4. Credits & Credit Uses Ledger Tables
+```sql
+CREATE TABLE credits (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id uuid NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+  source_booking_id uuid REFERENCES bookings(id) ON DELETE SET NULL,
+  amount_kes integer NOT NULL CHECK (amount_kes > 0),
+  remaining_kes integer NOT NULL CHECK (remaining_kes >= 0 AND remaining_kes <= amount_kes),
+  status text NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'used', 'expired', 'void')),
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_credits_user_active ON credits(user_id, expires_at) WHERE status = 'active';
+
+CREATE TABLE credit_uses (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  credit_id uuid NOT NULL REFERENCES credits(id) ON DELETE RESTRICT,
+  booking_id uuid NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  amount_kes integer NOT NULL CHECK (amount_kes > 0),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX idx_credit_uses_booking ON credit_uses(booking_id);
+```
+
+#### 5. Terms Versions Table
+```sql
+CREATE TABLE terms_versions (
+  version text PRIMARY KEY,
+  content_markdown text NOT NULL,
+  published_at timestamptz NOT NULL DEFAULT now(),
+  created_by uuid REFERENCES users(id)
+);
+```
+
+### 7.2 Database Invariants & Concurrency Guards
+1. **Paid Amount Invariant**:
+   `paid_kes = SUM(payments.amount_kes FILTER (WHERE status = 'succeeded'))`
+   Enforced in `ProcessPaymentResult` transaction and audited by scheduled check:
+   ```sql
+   SELECT b.id, b.reference, b.status, b.paid_kes,
+          COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0)::integer AS expected_paid_kes
+     FROM bookings b
+     LEFT JOIN payments p ON p.booking_id = b.id
+    WHERE b.status IN ('reserved', 'confirmed')
+    GROUP BY b.id
+   HAVING b.paid_kes <> COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0);
+   ```
+2. **Partial Unique Index on Live Payments**:
+   ```sql
+   CREATE UNIQUE INDEX payments_one_live_per_booking
+       ON payments (booking_id)
+    WHERE status IN ('initiated', 'pending');
+   ```
+   Prevents concurrent double-taps on STK push initiation.
+3. **Check-In Ticket Predicate**:
+   ```sql
+   UPDATE tickets t
+      SET checked_in_at = now(), checked_in_by = $2
+     FROM bookings b, events e
+    WHERE t.code = $1
+      AND t.voided_at IS NULL
+      AND t.checked_in_at IS NULL
+      AND b.id = t.booking_id AND b.status = 'confirmed'
+      AND e.id = b.event_id;
+   ```
+   Strictly prevents check-in on tickets belonging to non-confirmed (`reserved`, `cancelled`, `forfeited`) bookings.

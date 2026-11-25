@@ -494,3 +494,44 @@ Page elements fade in over 150 ms, the accordion and lightbox animate over 200 m
 | Interaction delay | Under 200 ms |
 
 These are targets set from common web performance guidance, not measured results. They are checked with Lighthouse and a real phone before launch (Implementation Plan, section 3).
+
+---
+
+## 6. Lipa Mdogo Mdogo, Credits & Countdown UI Specifications (Implemented)
+
+### 6.1 Status Badges
+| Status | Badge Color | Label | Context |
+| --- | --- | --- | --- |
+| `confirmed` | Green (`bg-emerald-50 text-emerald-700 border-emerald-200`) | Confirmed | Fully paid; valid tickets and QR codes issued |
+| `reserved` | Amber (`bg-amber-50 text-amber-700 border-amber-200`) | Reserved (Deposit Paid) | Seat held; awaiting full balance payment; NO QR code |
+| `pending_payment` | Yellow (`bg-yellow-50 text-yellow-700 border-yellow-200`) | Pending Payment | 10-minute hold active |
+| `forfeited` | Slate (`bg-slate-100 text-slate-700 border-slate-300`) | Forfeited (Credit Issued) | Deadline passed; converted to carry-forward credit |
+| `cancelled` | Red (`bg-red-50 text-red-700 border-red-200`) | Cancelled | Cancelled by member or admin |
+| `needs_refund` | Orange (`bg-orange-50 text-orange-700 border-orange-200`) | Needs Refund | Late payment oversell; queued for admin refund |
+
+### 6.2 Booking Form (Lipa Mdogo Mdogo Selection)
+- **Plan Selector**: Radio button cards comparing "Pay in full" vs "Pay in instalments (Lipa Mdogo Mdogo)".
+- **Deposit Breakdown**: Displays required 50% deposit (`KES X`), remaining balance (`KES Y`), and balance due deadline date.
+- **Credit Application**: When user has active credits, displays a toggle with available credit balance; deducting credit updates the payable balance in real-time.
+- **Age Confirmation & Terms**: Checkbox confirming age 20+ and acceptance of Membership Terms & Conditions with direct link to `/terms`.
+
+### 6.3 Account Dashboard & Credit Wallet
+- **Credit Balance Banner**: Prominently displays the total active carry-forward credit balance in KES with an explanatory tooltip ("Usable on any upcoming adventure within 90 days of issue").
+- **Reserved Booking Card**: Displays a progress bar showing paid amount vs total price, days/hours remaining until balance deadline, and a primary action button "Pay Balance (KES X)".
+- **Cancellation Action**:
+  - Events > 48 hours away: "Cancel Booking (Eligible for 90-day Carry-Forward Credit)".
+  - Events < 48 hours away: "Cancel Booking (Non-refundable per Section 5)".
+
+### 6.4 Event Departure Countdown Component
+- **Visual Design**: Amber/emerald pill badge with clock icon placed prominently on event cards and event detail hero sections.
+- **Time Display**: Formats remaining time as `Xd Xh Xm Xs` in East Africa Time (`Africa/Nairobi`).
+- **State Transition**: When countdown reaches 0 seconds while the event is ongoing, the element transitions to an emerald badge reading `Happening now` with a pulsing live indicator.
+- **Server-Side Render**: Default server-rendered values prevent layout shift while JavaScript hydration starts the interval timer.
+
+### 6.5 Admin Management Screens
+- **Reserved Bookings Queue (`/admin/reserved`)**: Displays all bookings currently in `reserved` status, showing user details, paid amount, remaining balance, and deadline countdown.
+- **Attention Exceptions Queue (`/admin/attention`)**: Surfaces flagged payments, amount mismatches, payments received on forfeited bookings, and `needs_refund` items with one-click actions:
+  - Reinstate Booking (re-holds seat if available)
+  - Issue Carry-Forward Credit
+  - Process Cash Refund
+- **Event Controls**: Checkboxes for "Allow Lipa Mdogo Mdogo", "Show Departure Countdown", and custom "Balance Due Deadline".
