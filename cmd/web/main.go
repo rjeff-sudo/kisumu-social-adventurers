@@ -165,6 +165,7 @@ func main() {
 	mux.HandleFunc("POST /admin/bookings/{id}/reinstate", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ReinstateBooking)).ServeHTTP)
 	mux.HandleFunc("POST /admin/bookings/{id}/transfer", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.TransferBooking)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/countdown", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleCountdown)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/status", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateEventStatus)).ServeHTTP)
 	mux.HandleFunc("GET /admin/payments", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListPayments)).ServeHTTP)
 
 	// Global Middlewares

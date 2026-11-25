@@ -453,3 +453,61 @@ func (h *Handler) ToggleCountdown(w http.ResponseWriter, r *http.Request) {
 
 	http.Redirect(w, r, "/admin/events", http.StatusSeeOther)
 }
+
+func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/status")
+
+	eventID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Bad request", http.StatusBadRequest)
+		return
+	}
+
+	newStatus := r.FormValue("status")
+	cancelReason := strings.TrimSpace(r.FormValue("cancel_reason"))
+
+	if newStatus != "draft" && newStatus != "published" && newStatus != "cancelled" && newStatus != "completed" {
+		http.Error(w, "Invalid status", http.StatusBadRequest)
+		return
+	}
+
+	if newStatus == "cancelled" && cancelReason == "" {
+		cancelReason = "Cancelled by administrator"
+	}
+
+	var cancelReasonPtr *string
+	if cancelReason != "" {
+		cancelReasonPtr = &cancelReason
+	}
+
+	updated, err := h.db.Queries.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
+		ID:           eventID,
+		Status:       newStatus,
+		CancelReason: cancelReasonPtr,
+	})
+	if err != nil {
+		http.Error(w, "Failed to update event status: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	if h.audit != nil {
+		_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_status_updated", "event", updated.Slug, nil, map[string]any{
+			"new_status": newStatus,
+			"reason":     cancelReason,
+		}, httpx.ClientIP(r))
+	}
+
+	http.Redirect(w, r, "/admin/events", http.StatusSeeOther)
+}

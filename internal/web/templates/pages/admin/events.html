@@ -33,9 +33,34 @@
               <td class="p-4 font-semibold text-primary-700">KES {{formatMoney .PriceKes}}</td>
               <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} seats</td>
               <td class="p-4">{{template "status_badge" .Status}}</td>
-              <td class="p-4 text-right space-x-3">
+              <td class="p-4 text-right space-x-2 whitespace-nowrap">
                 <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>
                 <a href="/events/{{.Slug}}" target="_blank" class="text-muted hover:text-ink font-semibold">View</a>
+                
+                {{if eq .Status "published"}}
+                  <!-- Soft-Delete / Archive past event as completed -->
+                  <form method="POST" action="/admin/events/{{.ID}}/status" class="inline" onsubmit="return confirm('Archive this event as Completed?');">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="status" value="completed">
+                    <button type="submit" class="text-slate-600 hover:text-slate-900 font-semibold underline text-[11px]">Archive</button>
+                  </form>
+                  <!-- Cancel event with reason -->
+                  <button type="button" onclick="promptCancelEvent('{{.ID}}', '{{.Title}}')" class="text-red-600 hover:text-red-800 font-semibold underline text-[11px]">Cancel</button>
+                {{else if or (eq .Status "completed") (eq .Status "cancelled")}}
+                  <!-- Restore / Republish -->
+                  <form method="POST" action="/admin/events/{{.ID}}/status" class="inline" onsubmit="return confirm('Republish this event?');">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="status" value="published">
+                    <button type="submit" class="text-emerald-700 hover:text-emerald-900 font-semibold underline text-[11px]">Republish</button>
+                  </form>
+                {{else if eq .Status "draft"}}
+                  <!-- Publish draft -->
+                  <form method="POST" action="/admin/events/{{.ID}}/status" class="inline">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="status" value="published">
+                    <button type="submit" class="text-emerald-700 hover:text-emerald-900 font-semibold underline text-[11px]">Publish</button>
+                  </form>
+                {{end}}
               </td>
             </tr>
           {{else}}
@@ -48,4 +73,23 @@
     </div>
   </div>
 </div>
+
+<!-- Modal / Prompt Form for Event Cancellation -->
+<form id="cancelEventForm" method="POST" action="" class="hidden">
+  <input type="hidden" name="csrf_token" value="{{.CSRFToken}}">
+  <input type="hidden" name="status" value="cancelled">
+  <input type="hidden" id="cancelReasonInput" name="cancel_reason" value="">
+</form>
+
+<script>
+function promptCancelEvent(id, title) {
+  const reason = prompt("Enter cancellation reason for \"" + title + "\":", "Event cancelled by management due to schedule conflict");
+  if (reason !== null && reason.trim() !== "") {
+    const form = document.getElementById("cancelEventForm");
+    form.action = "/admin/events/" + id + "/status";
+    document.getElementById("cancelReasonInput").value = reason.trim();
+    form.submit();
+  }
+}
+</script>
 {{end}}
