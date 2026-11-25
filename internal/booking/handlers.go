@@ -455,13 +455,16 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 
 		// Log initiated event
 		initMsg := fmt.Sprintf("Initiated payment of KES %d", amountToPay)
-		_, _ = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+		_, err = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 			PaymentID:  p.ID,
 			FromStatus: nil,
 			ToStatus:   "initiated",
-			Source:     "start_payment",
+			Source:     "request",
 			Detail:     jsonDetail(initMsg),
 		})
+		if err != nil {
+			return fmt.Errorf("log initiated payment event: %w", err)
+		}
 
 		return nil
 	})
@@ -493,7 +496,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			PaymentID:  payment.ID,
 			FromStatus: &payment.Status,
 			ToStatus:   "failed",
-			Source:     "start_payment",
+			Source:     "request",
 			Detail:     jsonDetail(failDesc),
 		})
 
@@ -518,7 +521,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		PaymentID:  payment.ID,
 		FromStatus: &fromStatus,
 		ToStatus:   "pending",
-		Source:     "start_payment",
+		Source:     "request",
 		Detail:     jsonDetail(pendMsg),
 	})
 

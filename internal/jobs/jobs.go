@@ -178,7 +178,7 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 				PaymentID:  p.ID,
 				FromStatus: &p.Status,
 				ToStatus:   "timeout",
-				Source:     "reconciliation_worker",
+				Source:     "worker",
 				Detail:     jsonDetail(detailMsg),
 			})
 		}
@@ -237,7 +237,7 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 			AmountPaid:        pRow.AmountKes,
 			PhonePaid:         pRow.Phone,
 			TransactionAt:     time.Now(),
-			Source:            "reconciliation_worker",
+			Source:            "query",
 			ClientIP:          "127.0.0.1",
 		})
 		if procErr != nil {

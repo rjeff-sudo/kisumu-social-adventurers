@@ -143,16 +143,20 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				return fmt.Errorf("update payment flagged: %w", err)
 			}
 
-			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 				PaymentID:  payment.ID,
 				FromStatus: &payment.Status,
 				ToStatus:   toStatus,
 				Source:     input.Source,
 				Detail:     jsonDetail(flagReason),
 			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("log payment event flagged: %w", err)
+			}
 
 			finalResult = ResultAmountMismatch
-			return ErrAmountMismatch
+			return nil
 		}
 
 		// 5. Lock booking FOR UPDATE
@@ -181,13 +185,17 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				return fmt.Errorf("update payment flagged (forfeited): %w", err)
 			}
 
-			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 				PaymentID:  payment.ID,
 				FromStatus: &payment.Status,
 				ToStatus:   toStatus,
 				Source:     input.Source,
 				Detail:     jsonDetail(flagReason),
 			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("log payment event flagged: %w", err)
+			}
 
 			finalResult = ResultApplied
 			return nil
@@ -253,13 +261,17 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				}
 
 				detailMsg := "Payment succeeded but seats were sold out; refund queued"
-				_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 					PaymentID:  payment.ID,
 					FromStatus: &payment.Status,
 					ToStatus:   "succeeded",
 					Source:     input.Source,
 					Detail:     jsonDetail(detailMsg),
 				})
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("log payment event refund: %w", err)
+				}
 
 				finalResult = ResultApplied
 				return nil
@@ -294,13 +306,17 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 
 		// Log payment status event
 		detailMsg := fmt.Sprintf("M-Pesa payment confirmed (Receipt: %s)", input.MpesaReceipt)
-		_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+		_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 			PaymentID:  payment.ID,
 			FromStatus: &payment.Status,
 			ToStatus:   "succeeded",
 			Source:     input.Source,
 			Detail:     jsonDetail(detailMsg),
 		})
+		if err != nil {
+			finalResult = ResultError
+			return fmt.Errorf("log payment event succeeded: %w", err)
+		}
 
 		// 9. Update paid_kes on booking inside the SAME transaction
 		newPaidKes := booking.PaidKes + input.AmountPaid
@@ -392,5 +408,11 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 		return nil
 	})
 
-	return finalResult, err
+	if err != nil {
+		return finalResult, err
+	}
+	if finalResult == ResultAmountMismatch {
+		return finalResult, ErrAmountMismatch
+	}
+	return finalResult, nil
 }

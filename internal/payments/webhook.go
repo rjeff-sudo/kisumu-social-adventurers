@@ -152,7 +152,7 @@ func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) 
 		AmountPaid:        amountPaid,
 		PhonePaid:         phonePaid,
 		TransactionAt:     txnTime,
-		Source:            "mpesa_callback",
+		Source:            "callback",
 		ClientIP:          ipStr,
 	})
 
