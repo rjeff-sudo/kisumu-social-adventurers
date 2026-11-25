@@ -1,0 +1,74 @@
+{{define "content"}}
+<div class="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Administration</span>
+      <h1 class="text-3xl font-outfit font-bold text-ink mt-0.5">Reserved Bookings (Lipa Mdogo Mdogo)</h1>
+      <p class="text-xs text-muted mt-1">Bookings holding seats with initial deposit where the remaining balance is pending.</p>
+    </div>
+    <div class="flex items-center gap-3">
+      <a href="/admin/bookings" class="px-4 py-2 rounded-xl border border-cardborder text-xs font-semibold text-muted hover:text-ink">
+        All Bookings
+      </a>
+      <a href="/admin/attention" class="px-4 py-2 rounded-xl bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold hover:bg-rose-100">
+        Attention Queue
+      </a>
+    </div>
+  </div>
+
+  <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-muted border-b border-slate-200">
+          <tr>
+            <th class="p-4 font-semibold">Ref</th>
+            <th class="p-4 font-semibold">Member</th>
+            <th class="p-4 font-semibold">Event</th>
+            <th class="p-4 font-semibold">Seats</th>
+            <th class="p-4 font-semibold">Paid / Total</th>
+            <th class="p-4 font-semibold">Balance Due</th>
+            <th class="p-4 font-semibold">Deadline</th>
+            <th class="p-4 font-semibold">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {{range .Data.Bookings}}
+            <tr class="hover:bg-slate-50 transition">
+              <td class="p-4 font-mono font-bold text-ink">{{.Reference}}</td>
+              <td class="p-4">
+                <span class="font-bold text-ink block">{{.UserName}}</span>
+                <span class="text-[11px] text-muted">{{.UserEmail}} &bull; {{if .UserPhone}}{{.UserPhone}}{{end}}</span>
+              </td>
+              <td class="p-4 text-ink">{{.EventTitle}}</td>
+              <td class="p-4 font-semibold">{{.Seats}}</td>
+              <td class="p-4">
+                <span class="text-emerald-700 font-bold">KES {{formatMoney .PaidKes}}</span>
+                <span class="text-muted"> / KES {{formatMoney .TotalKes}}</span>
+              </td>
+              <td class="p-4 font-bold text-primary-700">
+                KES {{formatMoney (sub .TotalKes .PaidKes)}}
+              </td>
+              <td class="p-4 text-muted">
+                {{if .BalanceDueAt.Valid}}{{formatDate .BalanceDueAt.Time}}{{else}}Departure - 72h{{end}}
+              </td>
+              <td class="p-4">
+                <form method="POST" action="/admin/bookings/{{.ID}}/transfer" class="inline-flex gap-1" onsubmit="const to = prompt('Enter recipient user email to transfer this booking:'); if (!to) return false; this.to_email.value = to; return true;">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                  <input type="hidden" name="to_email" value="">
+                  <button type="submit" class="px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-100 text-slate-700 text-[11px] font-semibold">
+                    Transfer
+                  </button>
+                </form>
+              </td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="8" class="p-8 text-center text-muted">No active reserved instalment bookings.</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{{end}}

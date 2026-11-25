@@ -4,7 +4,11 @@
     <!-- Countdown Pill -->
     <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
       <svg class="w-4 h-4 text-amber-600 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-      <span>Seats held for <strong id="countdown-timer">10:00</strong></span>
+      {{if .Data.IsInstalment}}
+        <span>{{if eq .Data.Booking.Status "reserved"}}Seat reserved &bull; Pay balance before departure{{else}}Seats held for <strong id="countdown-timer">10:00</strong>{{end}}</span>
+      {{else}}
+        <span>Seats held for <strong id="countdown-timer">10:00</strong></span>
+      {{end}}
     </div>
 
     <!-- Phone STK Animation Graphic -->
@@ -16,9 +20,23 @@
 
     <!-- Status Messages -->
     <div class="space-y-2">
-      <h1 class="text-2xl font-outfit font-bold text-ink" id="pay-title">Check Your Phone</h1>
+      <h1 class="text-2xl font-outfit font-bold text-ink" id="pay-title">
+        {{if .Data.IsInstalment}}
+          {{if eq .Data.Booking.Status "reserved"}}Pay Remaining Balance{{else}}Pay Deposit to Reserve{{end}}
+        {{else}}
+          Check Your Phone
+        {{end}}
+      </h1>
       <p class="text-xs text-muted max-w-sm mx-auto" id="pay-desc">
-        Enter your M-Pesa PIN on your phone to complete your payment of <strong class="text-primary-700">KES {{formatMoney .Data.Booking.TotalKes}}</strong> for {{.Data.Booking.EventTitle}}.
+        {{if .Data.IsInstalment}}
+          {{if eq .Data.Booking.PaidKes 0}}
+            Pay at least <strong>KES {{formatMoney .Data.MinPayAmount}}</strong> (50% deposit) to reserve your seat for {{.Data.Booking.EventTitle}}.
+          {{else}}
+            You have paid <strong class="text-emerald-700">KES {{formatMoney .Data.Booking.PaidKes}}</strong>. Remaining balance: <strong class="text-primary-700">KES {{formatMoney .Data.RemainingBalance}}</strong>.
+          {{end}}
+        {{else}}
+          Enter your M-Pesa PIN on your phone to complete your payment of <strong class="text-primary-700">KES {{formatMoney .Data.Booking.TotalKes}}</strong> for {{.Data.Booking.EventTitle}}.
+        {{end}}
       </p>
     </div>
 
@@ -33,28 +51,67 @@
         <span class="font-semibold text-ink">{{.Data.Booking.Seats}} seats</span>
       </div>
       <div class="flex justify-between text-muted">
-        <span>Total Amount:</span>
-        <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.Booking.TotalKes}}</span>
+        <span>Total Price:</span>
+        <span class="font-bold text-ink">KES {{formatMoney .Data.Booking.TotalKes}}</span>
       </div>
+      {{if .Data.IsInstalment}}
+        <div class="flex justify-between text-muted border-t border-cardborder pt-1.5">
+          <span>Paid So Far:</span>
+          <span class="font-bold text-emerald-700">KES {{formatMoney .Data.Booking.PaidKes}}</span>
+        </div>
+        <div class="flex justify-between text-muted">
+          <span>Remaining Balance:</span>
+          <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.RemainingBalance}}</span>
+        </div>
+      {{else}}
+        <div class="flex justify-between text-muted border-t border-cardborder pt-1.5">
+          <span>Total Due:</span>
+          <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.Booking.TotalKes}}</span>
+        </div>
+      {{end}}
     </div>
 
-    <!-- Actions / Change Phone Form -->
+    <!-- Instalment Notice -->
+    {{if .Data.IsInstalment}}
+      <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 text-left space-y-1">
+        <p><strong>Lipa Mdogo Mdogo Policy:</strong> Your seat is held once the deposit is paid. Official tickets & check-in QR codes are issued <em>only upon full payment</em>. Incomplete bookings forfeit after the balance deadline and convert to 90-day carry-forward credit (no cash refunds).</p>
+      </div>
+    {{end}}
+
+    <!-- Actions / Amount & Phone Form -->
     <div class="space-y-4 pt-2">
       <div id="status-alert" class="hidden p-3 rounded-xl text-xs font-semibold"></div>
 
-      <div class="space-y-2" id="resend-section">
-        <div class="flex gap-2">
-          <input type="tel" id="paying-phone" placeholder="0712 345 678" value="{{if .Data.Booking.UserPhone}}{{.Data.Booking.UserPhone}}{{end}}" class="w-full text-xs px-3 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
-          <button type="button" onclick="startSTK()" id="btn-start-stk" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition shrink-0">
-            Send Prompt
-          </button>
+      <div class="space-y-3" id="resend-section">
+        {{if .Data.IsInstalment}}
+          <div class="space-y-1 text-left">
+            <label class="block text-xs font-semibold text-ink">Amount to Pay Now (KES)</label>
+            <div class="flex gap-2">
+              <input type="number" id="pay-amount" min="{{.Data.MinPayAmount}}" max="{{.Data.RemainingBalance}}" value="{{.Data.MinPayAmount}}" class="w-full text-xs font-bold px-3 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
+              <button type="button" onclick="setPayAmount({{.Data.RemainingBalance}})" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-ink text-[11px] font-semibold whitespace-nowrap">
+                Pay Full (KES {{formatMoney .Data.RemainingBalance}})
+              </button>
+            </div>
+            <p class="text-[11px] text-muted">Minimum this payment: KES {{formatMoney .Data.MinPayAmount}} &bull; Maximum: KES {{formatMoney .Data.RemainingBalance}}</p>
+          </div>
+        {{end}}
+
+        <div class="space-y-1 text-left">
+          <label class="block text-xs font-semibold text-ink">M-Pesa Phone Number</label>
+          <div class="flex gap-2">
+            <input type="tel" id="paying-phone" placeholder="0712 345 678" value="{{if .Data.Booking.UserPhone}}{{.Data.Booking.UserPhone}}{{end}}" class="w-full text-xs px-3 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
+            <button type="button" onclick="startSTK()" id="btn-start-stk" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition shrink-0">
+              Send Prompt
+            </button>
+          </div>
+          <p class="text-[11px] text-muted">You can pay with any Safaricom phone number.</p>
         </div>
-        <p class="text-[11px] text-muted">You can pay with any Safaricom phone number.</p>
       </div>
     </div>
 
-    <div class="pt-4 border-t border-slate-100 text-xs text-muted">
-      <a href="/support" class="hover:text-primary-700 underline">Having trouble paying? Report an issue</a>
+    <div class="pt-4 border-t border-slate-100 text-xs text-muted flex items-center justify-between">
+      <a href="/account" class="text-slate-600 hover:text-ink underline">&larr; Back to My Bookings</a>
+      <a href="/support" class="hover:text-primary-700 underline">Having trouble paying?</a>
     </div>
   </div>
 </div>
@@ -63,6 +120,8 @@
 let secondsLeft = {{.Data.SecondsLeft}};
 const ref = "{{.Data.Booking.Reference}}";
 const csrf = "{{$.CSRFToken}}";
+const isInstalment = {{.Data.IsInstalment}};
+const bookingStatus = "{{.Data.Booking.Status}}";
 
 function formatTime(s) {
   const m = Math.floor(s / 60);
@@ -71,21 +130,34 @@ function formatTime(s) {
 }
 
 const timerEl = document.getElementById('countdown-timer');
-const interval = setInterval(() => {
-  if (secondsLeft > 0) {
-    secondsLeft--;
-    timerEl.innerText = formatTime(secondsLeft);
-  } else {
-    clearInterval(interval);
-    document.getElementById('pay-title').innerText = "Seat Hold Expired";
-    document.getElementById('pay-desc').innerText = "Your 10-minute seat hold ended. Please re-book your seats.";
-  }
-}, 1000);
+if (timerEl && bookingStatus !== 'reserved') {
+  const interval = setInterval(() => {
+    if (secondsLeft > 0) {
+      secondsLeft--;
+      timerEl.innerText = formatTime(secondsLeft);
+    } else {
+      clearInterval(interval);
+      document.getElementById('pay-title').innerText = "Seat Hold Expired";
+      document.getElementById('pay-desc').innerText = "Your seat hold ended. Please re-book your seats.";
+    }
+  }, 1000);
+}
+
+function setPayAmount(amt) {
+  const input = document.getElementById('pay-amount');
+  if (input) input.value = amt;
+}
 
 async function startSTK() {
   const phone = document.getElementById('paying-phone').value.trim();
   const btn = document.getElementById('btn-start-stk');
   const alertBox = document.getElementById('status-alert');
+
+  let amount = "";
+  const amtInput = document.getElementById('pay-amount');
+  if (amtInput) {
+    amount = amtInput.value.trim();
+  }
 
   btn.disabled = true;
   btn.innerText = "Sending...";
@@ -93,6 +165,9 @@ async function startSTK() {
   const fd = new FormData();
   fd.append('csrf_token', csrf);
   fd.append('phone', phone);
+  if (amount) {
+    fd.append('amount', amount);
+  }
 
   try {
     const res = await fetch('/pay/' + ref + '/start', {
@@ -116,9 +191,11 @@ async function startSTK() {
   }
 }
 
-// Auto-trigger STK push on page load
+// Auto-trigger STK push on page load if pending_payment
 window.addEventListener('load', () => {
-  startSTK();
+  if (bookingStatus === 'pending_payment') {
+    startSTK();
+  }
 });
 
 // Poll status every 3 seconds
@@ -129,13 +206,18 @@ const pollInterval = setInterval(async () => {
 
     if (data.redirect) {
       clearInterval(pollInterval);
-      clearInterval(interval);
       window.location.href = data.redirect;
       return;
     }
 
     if (data.booking_status === 'confirmed') {
       window.location.href = '/tickets/' + ref;
+      return;
+    }
+
+    if (data.booking_status === 'reserved' && bookingStatus === 'pending_payment') {
+      clearInterval(pollInterval);
+      window.location.reload();
       return;
     }
 

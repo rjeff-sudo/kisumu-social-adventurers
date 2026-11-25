@@ -25,7 +25,7 @@
           </span>
           {{if .Data.Event.IsAdultOnly}}
             <span class="bg-red-700 text-white text-xs font-bold px-3 py-1 rounded-full uppercase shadow">
-              18+
+              20+
             </span>
           {{end}}
         </div>
@@ -33,6 +33,40 @@
 
       <!-- Title & Key Facts -->
       <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder space-y-6">
+        <!-- Live Countdown Banner (Nairobi Time) -->
+        {{if and .Data.Event.ShowCountdown .Data.CountdownEnabled (ne .Data.Event.Status "cancelled") (ne .Data.Event.Status "postponed")}}
+          <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-transparent border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4 event-countdown-banner" data-starts="{{.Data.Event.StartsAt.Format "2006-01-02T15:04:05Z07:00"}}">
+            <div class="space-y-0.5">
+              <span class="text-[10px] font-bold uppercase tracking-wider text-amber-900 block flex items-center gap-1.5">
+                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
+                <span>Live Departure Countdown &bull; Nairobi Time</span>
+              </span>
+              <span class="text-sm font-outfit font-bold text-ink">Departing In:</span>
+            </div>
+            <div class="flex items-center gap-2 font-mono text-center" id="countdown-display">
+              <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
+                <span class="block text-lg font-bold text-ink" id="cd-days">--</span>
+                <span class="text-[9px] uppercase tracking-wider text-muted font-sans font-semibold">Days</span>
+              </div>
+              <span class="text-muted font-bold">:</span>
+              <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
+                <span class="block text-lg font-bold text-ink" id="cd-hours">--</span>
+                <span class="text-[9px] uppercase tracking-wider text-muted font-sans font-semibold">Hours</span>
+              </div>
+              <span class="text-muted font-bold">:</span>
+              <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
+                <span class="block text-lg font-bold text-ink" id="cd-mins">--</span>
+                <span class="text-[9px] uppercase tracking-wider text-muted font-sans font-semibold">Mins</span>
+              </div>
+              <span class="text-muted font-bold">:</span>
+              <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
+                <span class="block text-lg font-bold text-accent-700" id="cd-secs">--</span>
+                <span class="text-[9px] uppercase tracking-wider text-muted font-sans font-semibold">Secs</span>
+              </div>
+            </div>
+          </div>
+        {{end}}
+
         <h1 class="text-2xl sm:text-4xl font-outfit font-bold text-ink leading-tight">
           {{.Data.Event.Title}}
         </h1>
@@ -120,19 +154,26 @@
 
         <!-- Cancellation & Refunds -->
         <div class="space-y-3 pt-4 border-t border-slate-100 text-xs">
-          <h2 class="text-lg font-outfit font-bold text-ink">Cancellation & Refund Policy</h2>
+          <div class="flex items-center justify-between">
+            <h2 class="text-lg font-outfit font-bold text-ink">Booking & Cancellation Policy</h2>
+            <a href="/terms" class="text-primary-700 hover:underline font-semibold text-xs">View Full Terms &rarr;</a>
+          </div>
           <div class="bg-cream rounded-xl p-4 border border-cardborder space-y-2 text-muted">
             <div class="flex justify-between">
-              <span>7 or more days before:</span>
-              <span class="font-semibold text-ink">100% refund to M-Pesa</span>
+              <span>Notice given 48+ hours before event:</span>
+              <span class="font-semibold text-emerald-800">Transfer or Carry-Forward Credit</span>
             </div>
             <div class="flex justify-between">
-              <span>48 hours to 7 days before:</span>
-              <span class="font-semibold text-ink">50% refund</span>
+              <span>Notice given less than 48 hours before:</span>
+              <span class="font-semibold text-red-700">Non-refundable / Forfeited</span>
             </div>
             <div class="flex justify-between">
-              <span>Less than 48 hours before:</span>
-              <span class="font-semibold text-ink">50% voucher credit</span>
+              <span>Late arrival for departure or no-show:</span>
+              <span class="font-semibold text-red-700">No refund / Forfeited</span>
+            </div>
+            <div class="flex justify-between border-t border-cardborder pt-1.5">
+              <span>Event cancelled by KSA:</span>
+              <span class="font-semibold text-emerald-700">Full 100% Refund</span>
             </div>
           </div>
         </div>
@@ -149,6 +190,16 @@
             <span class="text-xs text-muted">/ person</span>
           </div>
         </div>
+
+        {{if .Data.Event.AllowInstalments}}
+          <div class="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1">
+            <div class="flex items-center gap-1.5 font-bold">
+              <span class="bg-amber-600 text-white text-[9px] px-1.5 py-0.5 rounded uppercase">Lipa Mdogo Mdogo</span>
+              <span>Instalments Available</span>
+            </div>
+            <p class="text-[11px] text-amber-800">Reserve your seats with a 50% deposit. Pay the balance in flexible instalments before departure.</p>
+          </div>
+        {{end}}
 
         {{$seatsLeft := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
         {{if le $seatsLeft 0}}
@@ -183,4 +234,42 @@
     </div>
   </div>
 </div>
+
+<script>
+(function() {
+  const banner = document.querySelector('.event-countdown-banner');
+  if (!banner) return;
+  const startsStr = banner.getAttribute('data-starts');
+  if (!startsStr) return;
+  const targetTime = new Date(startsStr).getTime();
+
+  function update() {
+    const now = Date.now();
+    const diff = targetTime - now;
+    if (diff <= 0) {
+      const display = document.getElementById('countdown-display');
+      if (display) {
+        display.innerHTML = '<span class="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 font-bold text-sm">Happening now!</span>';
+      }
+      return;
+    }
+    const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+    const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+    const mins = Math.floor((diff / 1000 / 60) % 60);
+    const secs = Math.floor((diff / 1000) % 60);
+
+    const dEl = document.getElementById('cd-days');
+    const hEl = document.getElementById('cd-hours');
+    const mEl = document.getElementById('cd-mins');
+    const sEl = document.getElementById('cd-secs');
+
+    if (dEl) dEl.innerText = days;
+    if (hEl) hEl.innerText = (hours < 10 ? '0' : '') + hours;
+    if (mEl) mEl.innerText = (mins < 10 ? '0' : '') + mins;
+    if (sEl) sEl.innerText = (secs < 10 ? '0' : '') + secs;
+  }
+  update();
+  setInterval(update, 1000);
+})();
+</script>
 {{end}}

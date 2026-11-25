@@ -169,6 +169,40 @@
     </svg>
   </a>
 
+  <!-- Card Countdown Runner -->
+  <script>
+  document.addEventListener('DOMContentLoaded', () => {
+    const cards = document.querySelectorAll('.event-card-countdown');
+    if (!cards || cards.length === 0) return;
+    function updateCards() {
+      const now = Date.now();
+      cards.forEach(el => {
+        const startsStr = el.getAttribute('data-starts');
+        if (!startsStr) return;
+        const starts = new Date(startsStr).getTime();
+        const diff = starts - now;
+        const textEl = el.querySelector('.card-cd-text');
+        if (diff <= 0) {
+          el.className = "mt-2 text-[11px] font-bold text-emerald-800 bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-300 inline-flex items-center gap-1.5";
+          if (textEl) textEl.innerText = "Happening now";
+          return;
+        }
+        const days = Math.floor(diff / (1000 * 60 * 60 * 24));
+        const hours = Math.floor((diff / (1000 * 60 * 60)) % 24);
+        const mins = Math.floor((diff / 1000 / 60) % 60);
+        if (textEl) {
+          if (days > 0) {
+            textEl.innerText = "Starts in " + days + "d " + hours + "h";
+          } else {
+            textEl.innerText = "Starts in " + hours + "h " + mins + "m";
+          }
+        }
+      });
+    }
+    updateCards();
+    setInterval(updateCards, 30000);
+  });
+  </script>
 </body>
 </html>
 {{end}}

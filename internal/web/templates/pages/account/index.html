@@ -13,6 +13,58 @@
     </div>
   </div>
 
+  <!-- Carry-Forward Credit Wallet -->
+  <section class="bg-gradient-to-br from-emerald-50 to-teal-50 rounded-3xl p-6 border border-emerald-200 shadow-sm space-y-4">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-emerald-800">KSA Carry-Forward Wallet</span>
+        <h2 class="text-2xl font-outfit font-extrabold text-emerald-950 mt-0.5">
+          KES {{formatMoney .Data.TotalCreditBalance}}
+        </h2>
+        <p class="text-xs text-emerald-800 mt-1">
+          Available carry-forward credits can be applied automatically at checkout to any future event.
+        </p>
+      </div>
+      <a href="/events" class="px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-semibold text-xs transition shrink-0 text-center">
+        Use Credit on an Adventure
+      </a>
+    </div>
+
+    {{if .Data.Credits}}
+      <div class="pt-3 border-t border-emerald-200/60 overflow-x-auto">
+        <table class="w-full text-xs text-left text-emerald-950">
+          <thead class="text-[11px] font-bold uppercase tracking-wider text-emerald-800">
+            <tr>
+              <th class="pb-2">Original Amount</th>
+              <th class="pb-2">Remaining Balance</th>
+              <th class="pb-2">Expiry Date</th>
+              <th class="pb-2">Status</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-emerald-200/40">
+            {{range .Data.Credits}}
+              <tr>
+                <td class="py-2 font-semibold">KES {{formatMoney .AmountKes}}</td>
+                <td class="py-2 font-bold text-emerald-700">KES {{formatMoney .RemainingKes}}</td>
+                <td class="py-2">{{formatDate .ExpiresAt}}</td>
+                <td class="py-2">
+                  {{if eq .Status "active"}}
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">Active</span>
+                  {{else if eq .Status "used"}}
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">Fully Used</span>
+                  {{else}}
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-red-100 text-red-800">Expired</span>
+                  {{end}}
+                </td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    {{end}}
+  </section>
+
+  <!-- My Bookings -->
   <section class="space-y-6">
     <h2 class="text-xl font-outfit font-bold text-ink">My Bookings</h2>
 
@@ -34,14 +86,34 @@
                 <div class="flex items-center gap-2">
                   {{template "status_badge" .Status}}
                   <span class="font-mono text-xs text-muted">Ref: {{.Reference}}</span>
+                  {{if eq .Plan "instalment"}}
+                    <span class="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200">
+                      Lipa Mdogo Mdogo
+                    </span>
+                  {{end}}
                 </div>
                 <h3 class="font-outfit font-bold text-lg text-ink">{{.EventTitle}}</h3>
                 <p class="text-xs text-muted">
                   📅 {{formatDate .EventStartsAt}} &bull; 📍 {{.EventLocation}}
                 </p>
                 <p class="text-xs text-muted">
-                  <strong>{{.Seats}} seats</strong> &bull; Total: <strong class="text-primary-700 font-bold">KES {{formatMoney .TotalKes}}</strong>
+                  <strong>{{.Seats}} seats</strong> &bull; Total: <strong class="text-ink font-bold">KES {{formatMoney .TotalKes}}</strong>
+                  {{if eq .Plan "instalment"}}
+                    &bull; Paid: <strong class="text-emerald-700 font-bold">KES {{formatMoney .PaidKes}}</strong>
+                    {{if lt .PaidKes .TotalKes}}
+                      &bull; Balance: <strong class="text-primary-700 font-bold">KES {{formatMoney (sub .TotalKes .PaidKes)}}</strong>
+                    {{end}}
+                  {{end}}
                 </p>
+                {{if eq .Status "reserved"}}
+                  <p class="text-[11px] text-amber-800 font-medium">
+                    ⚠️ Seat reserved. Balance must be completed before departure to generate entry tickets.
+                  </p>
+                {{else if eq .Status "forfeited"}}
+                  <p class="text-[11px] text-purple-800 font-medium">
+                    ℹ️ Booking forfeited past balance deadline. KES {{formatMoney .PaidKes}} converted to carry-forward credit.
+                  </p>
+                {{end}}
               </div>
             </div>
 
@@ -51,6 +123,16 @@
                   View Tickets &rarr;
                 </a>
                 <form method="POST" action="/account/bookings/{{.Reference}}/cancel" onsubmit="return confirm('Cancel this booking? Per KSA Terms, you must notify management at least 48 hours before the event to transfer or carry forward your booking. Late cancellations within 48 hours are non-refundable and cannot be transferred.');">
+                  <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                  <button type="submit" class="px-3 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition">
+                    Cancel
+                  </button>
+                </form>
+              {{else if eq .Status "reserved"}}
+                <a href="/pay/{{.Reference}}" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white text-xs font-semibold transition">
+                  Pay Balance &rarr;
+                </a>
+                <form method="POST" action="/account/bookings/{{.Reference}}/cancel" onsubmit="return confirm('Cancel this reserved booking? Per KSA Terms, you must notify management at least 48 hours before the event to receive a carry-forward credit for funds paid. Late cancellations within 48 hours are non-refundable.');">
                   <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                   <button type="submit" class="px-3 py-2.5 rounded-xl border border-red-200 text-red-600 hover:bg-red-50 text-xs font-semibold transition">
                     Cancel

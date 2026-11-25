@@ -89,7 +89,25 @@
         <textarea name="description" rows="4" placeholder="Detail the itinerary, schedule, and experience..." class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700"></textarea>
       </div>
 
-      <div class="flex items-center gap-6 pt-2">
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Balance Due Deadline (Optional Override)</label>
+          <input type="datetime-local" name="balance_due_at" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <span class="text-[11px] text-muted">Defaults to 72 hours before departure if left empty.</span>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+        <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
+          <input type="checkbox" name="allow_instalments" class="rounded text-primary-700">
+          <span><strong>Allow Lipa Mdogo Mdogo (Instalments)</strong></span>
+        </label>
+
+        <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
+          <input type="checkbox" name="show_countdown" checked class="rounded text-primary-700">
+          <span><strong>Show Departure Countdown Timer</strong></span>
+        </label>
+
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
           <input type="checkbox" name="is_trip" class="rounded text-primary-700">
           <span>Flag as Multi-day Trip</span>
@@ -97,7 +115,7 @@
 
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
           <input type="checkbox" name="is_adult_only" class="rounded text-red-700">
-          <span>Requires 18+ ID Check</span>
+          <span>Requires 20+ Age Check</span>
         </label>
       </div>
 

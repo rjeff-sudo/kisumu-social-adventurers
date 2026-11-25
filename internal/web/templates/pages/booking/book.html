@@ -54,6 +54,53 @@
           </div>
         </div>
 
+        <!-- Payment Plan Selection (if event allows instalments) -->
+        {{if .Data.Event.AllowInstalments}}
+          <div class="space-y-3 p-4 rounded-2xl bg-amber-50/70 border border-amber-200">
+            <span class="block text-xs font-bold uppercase tracking-wider text-amber-900">Choose Payment Plan</span>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label class="flex items-start gap-3 p-3 rounded-xl bg-white border border-amber-200 cursor-pointer hover:border-primary-700 transition">
+                <input type="radio" name="plan" value="full" checked onchange="togglePlan()" class="mt-1 text-primary-700 focus:ring-primary-700">
+                <div>
+                  <span class="block text-xs font-bold text-ink">Pay in Full</span>
+                  <span class="block text-[11px] text-muted">Pay 100% now. Confirmed tickets and QR code issued immediately.</span>
+                </div>
+              </label>
+
+              <label class="flex items-start gap-3 p-3 rounded-xl bg-white border border-amber-200 cursor-pointer hover:border-primary-700 transition">
+                <input type="radio" name="plan" value="instalment" onchange="togglePlan()" class="mt-1 text-primary-700 focus:ring-primary-700">
+                <div>
+                  <span class="block text-xs font-bold text-amber-900 flex items-center gap-1.5">
+                    <span>Lipa Mdogo Mdogo</span>
+                    <span class="bg-amber-100 text-amber-800 text-[9px] px-1.5 py-0.5 rounded font-extrabold uppercase">50% Deposit</span>
+                  </span>
+                  <span class="block text-[11px] text-muted">Pay at least 50% deposit now to reserve seats. Pay remaining balance before departure.</span>
+                </div>
+              </label>
+            </div>
+
+            <div id="instalment-info-box" class="hidden text-[11px] text-amber-900 bg-amber-100/60 p-3 rounded-xl border border-amber-200 space-y-1">
+              <p><strong>Reservation Policy:</strong> A 50% deposit holds your seat. Your ticket QR code will only be issued once the balance is completed. If unpaid by the deadline (72h before event), your seat is forfeited and all paid funds convert to a 90-day carry-forward credit (no cash refunds).</p>
+            </div>
+          </div>
+        {{else}}
+          <input type="hidden" name="plan" value="full">
+        {{end}}
+
+        <!-- Available Carry-Forward Credit -->
+        {{if gt .Data.ActiveCreditKes 0}}
+          <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-bold text-emerald-900">Carry-Forward Credit Available</span>
+              <span class="font-outfit font-bold text-emerald-700 text-sm">KES {{formatMoney .Data.ActiveCreditKes}}</span>
+            </div>
+            <label class="flex items-start gap-2.5 cursor-pointer text-xs text-emerald-900">
+              <input type="checkbox" name="apply_credits" id="apply-credits-cb" onchange="updateTotals()" checked class="mt-0.5 rounded text-emerald-700 focus:ring-emerald-700">
+              <span>Apply available credit towards this booking (oldest expiring credit used first).</span>
+            </label>
+          </div>
+        {{end}}
+
         <!-- Promo Code -->
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Promo Code (Optional)</label>
@@ -66,15 +113,18 @@
           <div id="promo-msg" class="text-xs mt-1.5 hidden"></div>
         </div>
 
-        <!-- Age 20+ Checkbox if required -->
-        {{if .Data.Event.IsAdultOnly}}
-          <div class="p-4 rounded-xl bg-amber-50 border border-amber-200">
-            <label class="flex items-start gap-2.5 cursor-pointer text-xs text-amber-900">
-              <input type="checkbox" name="adult_confirmed" required class="mt-0.5 rounded text-primary-700 focus:ring-primary-700">
-              <span><strong>Age Eligibility (20+ Years):</strong> I confirm that everyone in my party is aged 20 years or above and will carry valid government ID at check-in.</span>
-            </label>
-          </div>
-        {{end}}
+        <!-- Terms & 20+ Age Agreement -->
+        <input type="hidden" name="terms_version" value="{{.Data.LatestTermsVersion}}">
+        <div class="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3 text-xs text-slate-700">
+          <label class="flex items-start gap-2.5 cursor-pointer">
+            <input type="checkbox" name="terms_agreed" required class="mt-0.5 rounded text-primary-700 focus:ring-primary-700">
+            <span>
+              I confirm that I am <strong>at least 20 years old</strong>, have provided accurate information, and agree to the 
+              <a href="/terms" target="_blank" class="text-primary-700 underline font-semibold">KSA Membership Terms & Conditions ({{.Data.LatestTermsVersion}})</a>. 
+              I understand that cancellations require at least 48 hours notice for a carry-forward credit, and late cancellations within 48 hours are non-refundable.
+            </span>
+          </label>
+        </div>
 
         <!-- Cost Breakdown -->
         <div class="bg-cream rounded-2xl p-4 border border-cardborder space-y-2 text-xs">
@@ -86,9 +136,17 @@
             <span>Discount:</span>
             <span class="font-semibold" id="summary-discount">- KES 0</span>
           </div>
+          <div class="flex justify-between text-emerald-700 hidden" id="credit-row">
+            <span>Credit Applied:</span>
+            <span class="font-semibold" id="summary-credit">- KES 0</span>
+          </div>
           <div class="pt-2 border-t border-cardborder flex justify-between items-baseline">
             <span class="font-bold text-ink text-sm">Total Due:</span>
             <span class="font-outfit font-extrabold text-2xl text-primary-700" id="summary-total">KES {{formatMoney .Data.Event.PriceKes}}</span>
+          </div>
+          <div id="summary-deposit-row" class="hidden pt-1 border-t border-dashed border-amber-200 flex justify-between items-baseline text-amber-900 font-semibold">
+            <span>Minimum Deposit Due Today (50%):</span>
+            <span class="font-bold text-base text-amber-800" id="summary-deposit">KES 0</span>
           </div>
         </div>
 
@@ -108,6 +166,8 @@
 <script>
 const unitPrice = {{.Data.Event.PriceKes}};
 const maxSeats = Math.min(5, {{sub .Data.Event.Capacity .Data.Event.SeatsHeld}});
+const activeCreditKes = {{if .Data.ActiveCreditKes}}{{.Data.ActiveCreditKes}}{{else}}0{{end}};
+const depositPercent = {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}};
 let currentDiscount = 0;
 
 function changeSeats(delta) {
@@ -119,14 +179,64 @@ function changeSeats(delta) {
   updateTotals();
 }
 
+function togglePlan() {
+  const planEl = document.querySelector('input[name="plan"]:checked');
+  const isInstalment = planEl && planEl.value === 'instalment';
+  const infoBox = document.getElementById('instalment-info-box');
+  const depositRow = document.getElementById('summary-deposit-row');
+  if (infoBox) {
+    if (isInstalment) {
+      infoBox.classList.remove('hidden');
+    } else {
+      infoBox.classList.add('hidden');
+    }
+  }
+  if (depositRow) {
+    if (isInstalment) {
+      depositRow.classList.remove('hidden');
+    } else {
+      depositRow.classList.add('hidden');
+    }
+  }
+  updateTotals();
+}
+
 function updateTotals() {
   const seats = parseInt(document.getElementById('seats-input').value);
   const subtotal = seats * unitPrice;
   document.getElementById('summary-seat-count').innerText = seats;
   document.getElementById('summary-subtotal').innerText = 'KES ' + subtotal.toLocaleString();
 
-  const total = Math.max(0, subtotal - currentDiscount);
-  document.getElementById('summary-total').innerText = 'KES ' + total.toLocaleString();
+  let afterDiscount = Math.max(0, subtotal - currentDiscount);
+
+  // Credit calculation
+  const applyCreditsCb = document.getElementById('apply-credits-cb');
+  let creditDeducted = 0;
+  if (applyCreditsCb && applyCreditsCb.checked && activeCreditKes > 0) {
+    creditDeducted = Math.min(activeCreditKes, afterDiscount);
+    const creditRow = document.getElementById('credit-row');
+    if (creditRow) {
+      creditRow.classList.remove('hidden');
+      document.getElementById('summary-credit').innerText = '- KES ' + creditDeducted.toLocaleString();
+    }
+  } else {
+    const creditRow = document.getElementById('credit-row');
+    if (creditRow) {
+      creditRow.classList.add('hidden');
+    }
+  }
+
+  const finalTotal = Math.max(0, afterDiscount - creditDeducted);
+  document.getElementById('summary-total').innerText = 'KES ' + finalTotal.toLocaleString();
+
+  // Deposit calculation for Lipa Mdogo Mdogo
+  const planEl = document.querySelector('input[name="plan"]:checked');
+  const isInstalment = planEl && planEl.value === 'instalment';
+  const depositRow = document.getElementById('summary-deposit-row');
+  if (depositRow && isInstalment) {
+    const minDeposit = Math.ceil(finalTotal * (depositPercent / 100));
+    document.getElementById('summary-deposit').innerText = 'KES ' + minDeposit.toLocaleString();
+  }
 }
 
 async function applyPromo() {

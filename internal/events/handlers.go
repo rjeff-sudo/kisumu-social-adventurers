@@ -1,6 +1,7 @@
 package events
 
 import (
+	"encoding/json"
 	"net/http"
 	"strings"
 
@@ -18,6 +19,16 @@ func NewHandler(q *gen.Queries, engine *web.Engine) *Handler {
 		q:      q,
 		engine: engine,
 	}
+}
+
+func (h *Handler) isCountdownEnabled(r *http.Request) bool {
+	if sVal, err := h.q.GetSetting(r.Context(), "countdown_enabled"); err == nil {
+		var b bool
+		if err := json.Unmarshal(sVal, &b); err == nil {
+			return b
+		}
+	}
+	return true
 }
 
 func (h *Handler) Home(w http.ResponseWriter, r *http.Request) {
@@ -48,8 +59,9 @@ func (h *Handler) Home(w http.ResponseWriter, r *http.Request) {
 		Title:     "Kisumu Social Adventures | Outings, Trips and Nights Out in Kisumu",
 		ActiveNav: "home",
 		Data: map[string]any{
-			"NextEvent":      nextEvent,
-			"FeaturedEvents": featured,
+			"NextEvent":        nextEvent,
+			"FeaturedEvents":   featured,
+			"CountdownEnabled": h.isCountdownEnabled(r),
 		},
 	})
 }
@@ -92,10 +104,11 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		Title:     "Events & Social Trips | Kisumu Social Adventures",
 		ActiveNav: "events",
 		Data: map[string]any{
-			"Events":   filtered,
-			"ShowPast": showPast,
-			"Category": category,
-			"Query":    query,
+			"Events":           filtered,
+			"ShowPast":         showPast,
+			"Category":         category,
+			"Query":            query,
+			"CountdownEnabled": h.isCountdownEnabled(r),
 		},
 	})
 }
@@ -117,7 +130,8 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 		Title:     event.Title + " | Kisumu Social Adventures",
 		ActiveNav: "events",
 		Data: map[string]any{
-			"Event": event,
+			"Event":            event,
+			"CountdownEnabled": h.isCountdownEnabled(r),
 		},
 	})
 }
