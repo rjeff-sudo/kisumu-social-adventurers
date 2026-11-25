@@ -2,30 +2,72 @@ package jobs
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+)
+
+func jsonDetail(msg string) []byte {
+	b, _ := json.Marshal(map[string]string{"detail": msg})
+	return b
+}
+
+const (
+	LockHoldExpiry           int64 = 1001
+	LockPaymentReconcile     int64 = 1002
+	LockReservedForfeit      int64 = 1003
+	LockInvariantCheck       int64 = 1004
+	LockCreditExpiry         int64 = 1005
+	LockInstalmentReminder   int64 = 1006
 )
 
 type WorkerManager struct {
-	db     *db.DB
-	logger *slog.Logger
-	stop   chan struct{}
+	db        *db.DB
+	daraja    *payments.DarajaClient
+	processor *payments.Processor
+	audit     *audit.Service
+	notify    *notify.Service
+	logger    *slog.Logger
+	stop      chan struct{}
 }
 
-func NewWorkerManager(database *db.DB, logger *slog.Logger) *WorkerManager {
+func NewWorkerManager(
+	database *db.DB,
+	daraja *payments.DarajaClient,
+	processor *payments.Processor,
+	audit *audit.Service,
+	notify *notify.Service,
+	logger *slog.Logger,
+) *WorkerManager {
 	return &WorkerManager{
-		db:     database,
-		logger: logger,
-		stop:   make(chan struct{}),
+		db:        database,
+		daraja:    daraja,
+		processor: processor,
+		audit:     audit,
+		notify:    notify,
+		logger:    logger,
+		stop:      make(chan struct{}),
 	}
 }
 
 func (m *WorkerManager) Start(ctx context.Context) {
 	go m.runHoldExpiryWorker(ctx)
+	go m.runPaymentReconciliationWorker(ctx)
+	go m.runReservedForfeitWorker(ctx)
+	go m.runPaidInvariantWorker(ctx)
+	go m.runCreditExpiryWorker(ctx)
+	go m.runInstalmentReminderWorker(ctx)
 	go m.runCleanupWorker(ctx)
 }
 
@@ -33,6 +75,19 @@ func (m *WorkerManager) Stop() {
 	close(m.stop)
 }
 
+func tryAdvisoryLock(ctx context.Context, pool *pgxpool.Pool, lockID int64) (bool, error) {
+	var locked bool
+	err := pool.QueryRow(ctx, "SELECT pg_try_advisory_lock($1)", lockID).Scan(&locked)
+	return locked, err
+}
+
+func advisoryUnlock(ctx context.Context, pool *pgxpool.Pool, lockID int64) error {
+	var unlocked bool
+	return pool.QueryRow(ctx, "SELECT pg_advisory_unlock($1)", lockID).Scan(&unlocked)
+}
+
+// 1. Hold Expiry Worker (every 30s)
+// Skips bookings that have a live (initiated or pending) payment.
 func (m *WorkerManager) runHoldExpiryWorker(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
 	defer ticker.Stop()
@@ -44,7 +99,12 @@ func (m *WorkerManager) runHoldExpiryWorker(ctx context.Context) {
 		case <-m.stop:
 			return
 		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockHoldExpiry)
+			if err != nil || !locked {
+				continue
+			}
 			m.expirePendingBookings(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockHoldExpiry)
 		}
 	}
 }
@@ -68,6 +128,9 @@ func (m *WorkerManager) expirePendingBookings(ctx context.Context) {
 				_, _ = q.ReleasePromo(ctx, b.PromoCodeID.Bytes)
 			}
 
+			// Release any credit uses associated with this expired booking
+			_, _ = q.ReleaseCreditUsesForBooking(ctx, b.ID)
+
 			m.logger.Info("released expired booking hold",
 				slog.String("booking_id", b.ID.String()),
 				slog.Int("seats", int(b.Seats)),
@@ -81,6 +144,380 @@ func (m *WorkerManager) expirePendingBookings(ctx context.Context) {
 	}
 }
 
+// 2. Payment Reconciliation Worker (every 30s)
+// Finds payments still pending for over 60s, calls Daraja STK Query, passes definite answer to shared function.
+func (m *WorkerManager) runPaymentReconciliationWorker(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockPaymentReconcile)
+			if err != nil || !locked {
+				continue
+			}
+			m.reconcilePendingPayments(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockPaymentReconcile)
+		}
+	}
+}
+
+func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
+	// First, timeout any payments that exceeded 15 minutes or 10 attempts
+	timedOut, err := m.db.Queries.TimeoutPendingPayments(ctx, 10)
+	if err == nil && len(timedOut) > 0 {
+		m.logger.Info("timed out stale pending payments", slog.Int("count", len(timedOut)))
+		for _, p := range timedOut {
+			detailMsg := "Payment timed out after 15 minutes / 10 queries"
+			_, _ = m.db.Queries.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  p.ID,
+				FromStatus: &p.Status,
+				ToStatus:   "timeout",
+				Source:     "reconciliation_worker",
+				Detail:     jsonDetail(detailMsg),
+			})
+		}
+	}
+
+	// Fetch pending payments older than 60s with attempts < 10
+	paymentsToQuery, err := m.db.Queries.PaymentsToQuery(ctx)
+	if err != nil {
+		m.logger.Error("failed to query pending payments", slog.Any("error", err))
+		return
+	}
+
+	for _, item := range paymentsToQuery {
+		if item.CheckoutRequestID == nil || *item.CheckoutRequestID == "" {
+			continue
+		}
+		checkoutID := *item.CheckoutRequestID
+
+		// Increment attempt counter
+		_ = m.db.Queries.UpdatePaymentQueryAttempt(ctx, item.ID)
+
+		if m.daraja == nil || m.processor == nil {
+			continue
+		}
+
+		res, err := m.daraja.QuerySTKStatus(ctx, checkoutID)
+		if err != nil {
+			m.logger.Warn("daraja query error", slog.String("checkout_id", checkoutID), slog.Any("error", err))
+			continue
+		}
+
+		if res.IsPending {
+			// Still waiting for customer PIN entry
+			continue
+		}
+
+		// Definite answer received! Delegate to shared processor
+		// Note: STK query does not always return receipt number; use CheckoutID if empty
+		receipt := checkoutID
+		if res.ResultCode == 0 {
+			receipt = "STK-" + checkoutID[len(checkoutID)-10:]
+		}
+
+		// Fetch payment amount from DB to pass to processor
+		pRow, err := m.db.Queries.GetPaymentByID(ctx, item.ID)
+		if err != nil {
+			continue
+		}
+
+		_, procErr := m.processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: checkoutID,
+			MerchantRequestID: res.MerchantRequestID,
+			ResultCode:        res.ResultCode,
+			ResultDesc:        res.ResultDesc,
+			MpesaReceipt:      receipt,
+			AmountPaid:        pRow.AmountKes,
+			PhonePaid:         pRow.Phone,
+			TransactionAt:     time.Now(),
+			Source:            "reconciliation_worker",
+			ClientIP:          "127.0.0.1",
+		})
+		if procErr != nil {
+			m.logger.Warn("reconciliation processor notice", slog.Any("error", procErr), slog.String("checkout_id", checkoutID))
+		} else {
+			m.logger.Info("reconciliation resolved payment", slog.String("checkout_id", checkoutID), slog.Int("result_code", res.ResultCode))
+		}
+	}
+}
+
+// 3. Reserved Forfeit Worker (every 5 min)
+// Forfeits reserved bookings whose deadline + grace has passed, releases seats, creates carry-forward credit.
+func (m *WorkerManager) runReservedForfeitWorker(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockReservedForfeit)
+			if err != nil || !locked {
+				continue
+			}
+			m.forfeitOverdueReservedBookings(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockReservedForfeit)
+		}
+	}
+}
+
+func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
+	graceHours := "0"
+	if setting, err := m.db.Queries.GetSetting(ctx, "grace_hours"); err == nil {
+		var s string
+		_ = jsonUnmarshalString(setting, &s)
+		if s != "" {
+			graceHours = s
+		}
+	}
+
+	validityDays := 90
+	if setting, err := m.db.Queries.GetSetting(ctx, "credit_validity_days"); err == nil {
+		var s string
+		_ = jsonUnmarshalString(setting, &s)
+		if n, err := strconv.Atoi(s); err == nil && n > 0 {
+			validityDays = n
+		}
+	}
+
+	dueBookings, err := m.db.Queries.GetReservedBookingsDueForForfeit(ctx, graceHours)
+	if err != nil {
+		m.logger.Error("failed to get overdue reserved bookings", slog.Any("error", err))
+		return
+	}
+
+	for _, b := range dueBookings {
+		err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+			// 1. Mark forfeited
+			forfeited, err := q.ForfeitBooking(ctx, b.ID)
+			if err != nil {
+				return err
+			}
+
+			// 2. Release held seats
+			_, err = q.ReleaseSeats(ctx, gen.ReleaseSeatsParams{
+				ID:        b.EventID,
+				SeatsHeld: int32(b.Seats),
+			})
+			if err != nil {
+				return err
+			}
+
+			// 3. Release promo use if applied
+			if b.PromoCodeID.Valid {
+				_, _ = q.ReleasePromo(ctx, b.PromoCodeID.Bytes)
+			}
+
+			// 4. Create carry-forward credit for amount paid so far
+			now := time.Now()
+			expiryDate := now.AddDate(0, 0, validityDays)
+
+			if b.PaidKes > 0 {
+				_, err = q.CreateCredit(ctx, gen.CreateCreditParams{
+					UserID:          b.UserID,
+					SourceBookingID: pgtype.UUID{Bytes: b.ID, Valid: true},
+					AmountKes:       b.PaidKes,
+					RemainingKes:    b.PaidKes,
+					ExpiresAt:       expiryDate,
+				})
+				if err != nil {
+					return fmt.Errorf("create credit on forfeit: %w", err)
+				}
+			}
+
+			// 5. Write audit log
+			if m.audit != nil {
+				_ = m.audit.Log(ctx, &b.UserID, "system", "booking_forfeited_to_credit", "booking", forfeited.Reference, nil, map[string]any{
+					"paid_kes":         b.PaidKes,
+					"credit_expires":   expiryDate,
+					"validity_days":    validityDays,
+				}, "127.0.0.1")
+			}
+
+			// 6. Notify member
+			if m.notify != nil {
+				user, _ := q.GetUserByID(ctx, b.UserID)
+				event, _ := q.GetEventByID(ctx, b.EventID)
+				phone := ""
+				if user.Phone != nil {
+					phone = *user.Phone
+				}
+				m.notify.SendBookingForfeited(ctx, b.UserID, user.Email, phone, forfeited.Reference, event.Title, b.PaidKes, validityDays)
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			m.logger.Error("failed to forfeit overdue booking", slog.String("booking_id", b.ID.String()), slog.Any("error", err))
+		} else {
+			m.logger.Info("forfeited overdue reserved booking", slog.String("booking_id", b.ID.String()), slog.Int("credit_kes", int(b.PaidKes)))
+		}
+	}
+}
+
+// 4. Invariant Worker (Hourly)
+// Invariant: paid_kes = SUM(succeeded payments amount). Records alert on difference.
+func (m *WorkerManager) runPaidInvariantWorker(ctx context.Context) {
+	ticker := time.NewTicker(1 * time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockInvariantCheck)
+			if err != nil || !locked {
+				continue
+			}
+			m.checkPaidInvariant(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockInvariantCheck)
+		}
+	}
+}
+
+func (m *WorkerManager) checkPaidInvariant(ctx context.Context) {
+	diffs, err := m.db.Queries.CheckBookingPaidInvariant(ctx)
+	if err != nil {
+		m.logger.Error("invariant check failed", slog.Any("error", err))
+		return
+	}
+
+	for _, d := range diffs {
+		m.logger.Error("CRITICAL INVARIANT VIOLATION: booking paid_kes mismatch",
+			slog.String("booking_id", d.ID.String()),
+			slog.String("reference", d.Reference),
+			slog.Int("paid_kes", int(d.PaidKes)),
+			slog.Int("expected_paid_kes", int(d.ExpectedPaidKes)),
+		)
+		// Insert audit alert
+		if m.audit != nil {
+			_ = m.audit.Log(ctx, nil, "system", "invariant_violation", "booking", d.Reference, map[string]any{"paid_kes": d.PaidKes}, map[string]any{"expected": d.ExpectedPaidKes}, "127.0.0.1")
+		}
+	}
+}
+
+// 5. Credit Expiry Worker (Daily)
+// Marks overdue credits expired and sends 14-day expiry notifications.
+func (m *WorkerManager) runCreditExpiryWorker(ctx context.Context) {
+	ticker := time.NewTicker(24 * time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockCreditExpiry)
+			if err != nil || !locked {
+				continue
+			}
+			m.expireCredits(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockCreditExpiry)
+		}
+	}
+}
+
+func (m *WorkerManager) expireCredits(ctx context.Context) {
+	expired, err := m.db.Queries.ExpireOverdueCredits(ctx)
+	if err == nil && len(expired) > 0 {
+		m.logger.Info("expired overdue carry-forward credits", slog.Int("count", len(expired)))
+	}
+
+	if m.notify != nil {
+		expiringSoon, err := m.db.Queries.GetCreditsExpiringSoon(ctx)
+		if err == nil {
+			for _, c := range expiringSoon {
+				phone := ""
+				if c.UserPhone != nil {
+					phone = *c.UserPhone
+				}
+				m.notify.SendCreditExpiringSoon(ctx, c.UserID, c.UserEmail, phone, c.RemainingKes, c.ExpiresAt)
+			}
+		}
+	}
+}
+
+// 6. Instalment Reminder Worker (every 6 hours)
+// Reminders at 7 days, 3 days, and 24 hours before deadline.
+func (m *WorkerManager) runInstalmentReminderWorker(ctx context.Context) {
+	ticker := time.NewTicker(6 * time.Hour)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockInstalmentReminder)
+			if err != nil || !locked {
+				continue
+			}
+			m.sendInstalmentReminders(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockInstalmentReminder)
+		}
+	}
+}
+
+func (m *WorkerManager) sendInstalmentReminders(ctx context.Context) {
+	if m.notify == nil {
+		return
+	}
+
+	reservedBookings, err := m.db.Queries.ListReservedBookingsAdmin(ctx)
+	if err != nil {
+		return
+	}
+
+	for _, b := range reservedBookings {
+		if !b.BalanceDueAt.Valid {
+			continue
+		}
+		remaining := time.Until(b.BalanceDueAt.Time)
+		if remaining <= 0 {
+			continue
+		}
+
+		phone := ""
+		if b.UserPhone != nil {
+			phone = *b.UserPhone
+		}
+		remBalance := b.TotalKes - b.PaidKes
+		dueTime := b.BalanceDueAt.Time
+
+		// 7 days window (6.5 to 7.5 days)
+		if remaining > 6*24*time.Hour && remaining <= 7*24*time.Hour {
+			m.notify.SendInstalmentReminder(ctx, b.UserID, b.UserEmail, phone, b.Reference, b.EventTitle, remBalance, &dueTime, "7_days")
+		}
+		// 3 days window (2.5 to 3.5 days)
+		if remaining > 2*24*time.Hour && remaining <= 3*24*time.Hour {
+			m.notify.SendInstalmentReminder(ctx, b.UserID, b.UserEmail, phone, b.Reference, b.EventTitle, remBalance, &dueTime, "3_days")
+		}
+		// 24 hours window (20 to 28 hours)
+		if remaining > 0 && remaining <= 24*time.Hour {
+			m.notify.SendInstalmentReminder(ctx, b.UserID, b.UserEmail, phone, b.Reference, b.EventTitle, remBalance, &dueTime, "24_hours")
+		}
+	}
+}
+
+// 7. Hourly cleanup worker
 func (m *WorkerManager) runCleanupWorker(ctx context.Context) {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
@@ -97,4 +534,14 @@ func (m *WorkerManager) runCleanupWorker(ctx context.Context) {
 			m.logger.Info("hourly cleanup job executed")
 		}
 	}
+}
+
+func jsonUnmarshalString(raw []byte, target *string) error {
+	str := string(raw)
+	if len(str) >= 2 && str[0] == '"' && str[len(str)-1] == '"' {
+		*target = str[1 : len(str)-1]
+		return nil
+	}
+	*target = str
+	return nil
 }

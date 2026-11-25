@@ -206,10 +206,12 @@ func main() {
 			StartsAt:     startsAt,
 			PriceKes:     e.priceKes,
 			Capacity:     e.capacity,
-			Status:       "published",
-			CoverKey:     &cover,
-			CoverAlt:     e.title,
-			CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			Status:           "published",
+			CoverKey:         &cover,
+			CoverAlt:         e.title,
+			CreatedBy:        pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			AllowInstalments: e.isTrip || e.priceKes >= 2000,
+			ShowCountdown:    true,
 		})
 		if err != nil {
 			log.Printf("Create event '%s' (might exist): %v", e.title, err)

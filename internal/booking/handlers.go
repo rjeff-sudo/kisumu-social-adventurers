@@ -1,6 +1,10 @@
 package booking
 
 import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +21,19 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
+
+var (
+	ErrLivePaymentExists    = errors.New("live payment already in progress")
+	ErrBookingNotPayable    = errors.New("booking is not in a payable status")
+	ErrHoldExpired          = errors.New("seat reservation hold has expired")
+	ErrBalanceDeadlinePassed = errors.New("balance due deadline has passed")
+	ErrBookingNotCancellable = errors.New("booking cannot be cancelled from its current status")
+)
+
+func jsonDetail(msg string) []byte {
+	b, _ := json.Marshal(map[string]string{"detail": msg})
+	return b
+}
 
 type Handler struct {
 	svc    *Service
@@ -66,13 +83,40 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Calculate member's total active credit
+	var totalCreditKes int32 = 0
+	activeCredits, err := h.db.Queries.GetActiveCreditsForUser(r.Context(), user.ID)
+	if err == nil {
+		for _, c := range activeCredits {
+			totalCreditKes += c.RemainingKes
+		}
+	}
+
+	depositPercent := 50
+	if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_deposit_percent"); err == nil {
+		var sStr string
+		_ = json.Unmarshal(sVal, &sStr)
+		if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+			depositPercent = n
+		}
+	}
+
+	latestTerms, err := h.db.Queries.GetLatestTermsVersion(r.Context())
+	termsVer := "v1.0"
+	if err == nil {
+		termsVer = latestTerms.Version
+	}
+
 	h.engine.Render(w, r, "booking/book", web.PageData{
 		Title:     "Book Seats | " + event.Title,
 		ActiveNav: "events",
 		Data: map[string]any{
-			"Event":     event,
-			"SeatsLeft": seatsLeft,
-			"User":      user,
+			"Event":                  event,
+			"SeatsLeft":              seatsLeft,
+			"User":                   user,
+			"ActiveCreditKes":        totalCreditKes,
+			"InstalmentDepositPct":   depositPercent,
+			"LatestTermsVersion":     termsVer,
 		},
 	})
 }
@@ -135,6 +179,24 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 	seats, _ := strconv.Atoi(r.FormValue("seats"))
 	promoCode := strings.TrimSpace(r.FormValue("promo_code"))
 	adultConfirmed := r.FormValue("adult_confirmed") == "on" || r.FormValue("adult_confirmed") == "true"
+	termsAgreed := r.FormValue("terms_agreed") == "on" || r.FormValue("terms_agreed") == "true"
+	termsVersion := strings.TrimSpace(r.FormValue("terms_version"))
+	plan := strings.TrimSpace(r.FormValue("plan"))
+	applyCredits := r.FormValue("apply_credits") == "on" || r.FormValue("apply_credits") == "true"
+
+	if !termsAgreed {
+		event, _ := h.db.Queries.GetEventBySlug(r.Context(), slug)
+		h.engine.Render(w, r, "booking/book", web.PageData{
+			Title: "Book Seats",
+			Error: "You must agree to the Membership Terms & Conditions (confirming you are at least 20 years old) to proceed.",
+			Data: map[string]any{
+				"Event":     event,
+				"SeatsLeft": event.Capacity - event.SeatsHeld,
+				"User":      user,
+			},
+		})
+		return
+	}
 
 	res, err := h.svc.CreateHold(r.Context(), CreateBookingParams{
 		UserID:         user.ID,
@@ -143,6 +205,10 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		PromoCodeStr:   promoCode,
 		AdultConfirmed: adultConfirmed,
 		HoldMinutes:    10,
+		Plan:           plan,
+		ApplyCredits:   applyCredits,
+		TermsVersion:   termsVersion,
+		TermsAgreed:    termsAgreed,
 	})
 	if err != nil {
 		event, _ := h.db.Queries.GetEventBySlug(r.Context(), slug)
@@ -155,6 +221,12 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 				"User":      user,
 			},
 		})
+		return
+	}
+
+	// If credits covered 100% of the cost, booking is already confirmed!
+	if res.Booking.Status == "confirmed" {
+		http.Redirect(w, r, "/tickets/"+res.Booking.Reference, http.StatusSeeOther)
 		return
 	}
 
@@ -188,11 +260,49 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	remainingBalance := booking.TotalKes - booking.PaidKes
+
+	// Calculate deposit requirement or minimum instalment
+	var minPayAmount int32 = remainingBalance
+	depositPercent := 50
+	if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_deposit_percent"); err == nil {
+		var sStr string
+		_ = json.Unmarshal(sVal, &sStr)
+		if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+			depositPercent = n
+		}
+	}
+
+	minInstalmentKes := int32(500)
+	if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_min_kes"); err == nil {
+		var sStr string
+		_ = json.Unmarshal(sVal, &sStr)
+		if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+			minInstalmentKes = int32(n)
+		}
+	}
+
+	if booking.Plan == "instalment" {
+		if booking.PaidKes == 0 {
+			minPayAmount = int32(math.Ceil(float64(booking.TotalKes) * float64(depositPercent) / 100.0))
+		} else {
+			if minInstalmentKes < remainingBalance {
+				minPayAmount = minInstalmentKes
+			} else {
+				minPayAmount = remainingBalance
+			}
+		}
+	}
+
 	h.engine.Render(w, r, "booking/pay", web.PageData{
 		Title: "Pay for " + booking.EventTitle + " | Kisumu Social Adventures",
 		Data: map[string]any{
-			"Booking":     booking,
-			"SecondsLeft": secondsLeft,
+			"Booking":          booking,
+			"SecondsLeft":      secondsLeft,
+			"RemainingBalance": remainingBalance,
+			"MinPayAmount":     minPayAmount,
+			"DepositPercent":   depositPercent,
+			"IsInstalment":     booking.Plan == "instalment",
 		},
 	})
 }
@@ -213,6 +323,28 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 1. Check booking is payable & unexpired
+	now := time.Now()
+	if booking.Status != "pending_payment" && booking.Status != "reserved" {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "not_payable", "This booking is not in a payable status", httpx.GetRequestID(r))
+		return
+	}
+	if booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.Before(now) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Seat reservation hold has expired. Please select seats again.", httpx.GetRequestID(r))
+		return
+	}
+	if booking.Status == "reserved" && booking.BalanceDueAt.Valid && booking.BalanceDueAt.Time.Before(now) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "deadline_passed", "The balance deadline has passed for this booking.", httpx.GetRequestID(r))
+		return
+	}
+
+	remainingBalance := booking.TotalKes - booking.PaidKes
+	if remainingBalance <= 0 {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "already_paid", "This booking has already been paid in full", httpx.GetRequestID(r))
+		return
+	}
+
+	// 2. Validate phone number
 	phoneToUse := r.FormValue("phone")
 	if phoneToUse == "" && user.Phone != nil {
 		phoneToUse = *user.Phone
@@ -220,50 +352,180 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 
 	normPhone, err := auth.NormalizePhone(phoneToUse)
 	if err != nil {
-		httpx.ErrorJSON(w, http.StatusBadRequest, "invalid_phone", "Please provide a valid Safaricom phone number", httpx.GetRequestID(r))
+		httpx.ErrorJSON(w, http.StatusBadRequest, "invalid_phone", "Please provide a valid Safaricom phone number (07... or 01...)", httpx.GetRequestID(r))
 		return
 	}
 
-	// Check if already live payment
-	livePayment, err := h.db.Queries.GetLivePaymentForBooking(r.Context(), booking.ID)
-	if err == nil {
+	// 3. Rate limiting per user and per phone (max 5 per minute)
+	windowStart := now.Add(-1 * time.Minute)
+	userCount, _ := h.db.Queries.CountRateLimit(r.Context(), gen.CountRateLimitParams{
+		Bucket:    "start_payment:user",
+		Key:       user.ID.String(),
+		CreatedAt: windowStart,
+	})
+	phoneCount, _ := h.db.Queries.CountRateLimit(r.Context(), gen.CountRateLimitParams{
+		Bucket:    "start_payment:phone",
+		Key:       normPhone,
+		CreatedAt: windowStart,
+	})
+
+	if userCount >= 5 || phoneCount >= 5 {
+		httpx.ErrorJSON(w, http.StatusTooManyRequests, "rate_limited", "Too many payment requests. Please wait a minute before retrying.", httpx.GetRequestID(r))
+		return
+	}
+
+	_ = h.db.Queries.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{Bucket: "start_payment:user", Key: user.ID.String()})
+	_ = h.db.Queries.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{Bucket: "start_payment:phone", Key: normPhone})
+
+	// 4. Calculate amount to pay
+	amountToPay := remainingBalance
+	if booking.Plan == "instalment" {
+		reqAmtStr := strings.TrimSpace(r.FormValue("amount"))
+		if reqAmtStr != "" && reqAmtStr != "full" {
+			parsed, err := strconv.Atoi(reqAmtStr)
+			if err != nil || parsed <= 0 {
+				httpx.ErrorJSON(w, http.StatusBadRequest, "invalid_amount", "Invalid payment amount requested", httpx.GetRequestID(r))
+				return
+			}
+			reqAmt := int32(parsed)
+
+			depositPercent := 50
+			if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_deposit_percent"); err == nil {
+				var sStr string
+				_ = json.Unmarshal(sVal, &sStr)
+				if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+					depositPercent = n
+				}
+			}
+
+			minInstalmentKes := int32(500)
+			if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_min_kes"); err == nil {
+				var sStr string
+				_ = json.Unmarshal(sVal, &sStr)
+				if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+					minInstalmentKes = int32(n)
+				}
+			}
+
+			if booking.PaidKes == 0 {
+				// Initial deposit requirement
+				minDeposit := int32(math.Ceil(float64(booking.TotalKes) * float64(depositPercent) / 100.0))
+				if reqAmt < minDeposit {
+					httpx.ErrorJSON(w, http.StatusBadRequest, "min_deposit_required", fmt.Sprintf("Initial instalment must be at least %d%% (KES %d)", depositPercent, minDeposit), httpx.GetRequestID(r))
+					return
+				}
+			} else {
+				// Subsequent instalment rule: at least instalment_min_kes OR whole remaining balance, whichever is smaller
+				minAllowed := minInstalmentKes
+				if remainingBalance < minAllowed {
+					minAllowed = remainingBalance
+				}
+				if reqAmt < minAllowed {
+					httpx.ErrorJSON(w, http.StatusBadRequest, "min_instalment_required", fmt.Sprintf("Payment must be at least KES %d or the remaining balance (KES %d)", minAllowed, remainingBalance), httpx.GetRequestID(r))
+					return
+				}
+			}
+
+			if reqAmt > remainingBalance {
+				reqAmt = remainingBalance
+			}
+			amountToPay = reqAmt
+		}
+	}
+
+	// 5. Insert payments row FIRST inside a transaction
+	// The partial unique index `payments_one_live_per_booking` stops a concurrent second live attempt!
+	var payment gen.Payment
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		livePayment, err := q.GetLivePaymentForBooking(r.Context(), booking.ID)
+		if err == nil {
+			payment = livePayment
+			return ErrLivePaymentExists
+		}
+
+		p, err := q.CreatePayment(r.Context(), gen.CreatePaymentParams{
+			BookingID: booking.ID,
+			AmountKes: amountToPay,
+			Phone:     normPhone,
+		})
+		if err != nil {
+			return err
+		}
+		payment = p
+
+		// Log initiated event
+		initMsg := fmt.Sprintf("Initiated payment of KES %d", amountToPay)
+		_, _ = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+			PaymentID:  p.ID,
+			FromStatus: nil,
+			ToStatus:   "initiated",
+			Source:     "start_payment",
+			Detail:     jsonDetail(initMsg),
+		})
+
+		return nil
+	})
+
+	if errors.Is(err, ErrLivePaymentExists) {
 		httpx.JSON(w, http.StatusOK, map[string]any{
 			"status":              "live_payment_exists",
-			"checkout_request_id": livePayment.CheckoutRequestID,
+			"checkout_request_id": payment.CheckoutRequestID,
+			"message":             "A payment prompt is already active on your phone.",
 		})
 		return
 	}
-
-	// Initiate STK Push
-	stkResult, err := h.daraja.InitiateSTKPush(r.Context(), normPhone, booking.TotalKes, booking.Reference)
 	if err != nil {
+		httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error", "Failed to initialize payment", httpx.GetRequestID(r))
+		return
+	}
+
+	// 6. Call Daraja STK Push
+	stkResult, err := h.daraja.InitiateSTKPush(r.Context(), normPhone, amountToPay, booking.Reference)
+	if err != nil {
+		// Mark payment failed in DB so booking is not locked forever
+		failDesc := err.Error()
+		_, _ = h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+			ID:         payment.ID,
+			Status:     "failed",
+			ResultDesc: &failDesc,
+		})
+		_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+			PaymentID:  payment.ID,
+			FromStatus: &payment.Status,
+			ToStatus:   "failed",
+			Source:     "start_payment",
+			Detail:     jsonDetail(failDesc),
+		})
+
 		httpx.ErrorJSON(w, http.StatusInternalServerError, "stk_failed", err.Error(), httpx.GetRequestID(r))
 		return
 	}
 
-	// Create payment row in DB
-	payment, err := h.db.Queries.CreatePayment(r.Context(), gen.CreatePaymentParams{
-		BookingID:         booking.ID,
-		AmountKes:         booking.TotalKes,
-		Phone:             normPhone,
+	// 7. Update payment row with checkout IDs and status = pending
+	_, err = h.db.Queries.UpdatePaymentPending(r.Context(), gen.UpdatePaymentPendingParams{
+		ID:                payment.ID,
 		MerchantRequestID: &stkResult.MerchantRequestID,
 		CheckoutRequestID: &stkResult.CheckoutRequestID,
 	})
 	if err != nil {
-		httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error", "Failed to save payment state", httpx.GetRequestID(r))
+		httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error", "Failed to update payment status", httpx.GetRequestID(r))
 		return
 	}
 
-	// Update status to pending
-	_, _ = h.db.Queries.UpdatePaymentPending(r.Context(), gen.UpdatePaymentPendingParams{
-		ID:                payment.ID,
-		MerchantRequestID: &stkResult.MerchantRequestID,
-		CheckoutRequestID: &stkResult.CheckoutRequestID,
+	fromStatus := "initiated"
+	pendMsg := "M-Pesa STK push dispatched successfully"
+	_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+		PaymentID:  payment.ID,
+		FromStatus: &fromStatus,
+		ToStatus:   "pending",
+		Source:     "start_payment",
+		Detail:     jsonDetail(pendMsg),
 	})
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"status":              "prompt_sent",
 		"checkout_request_id": stkResult.CheckoutRequestID,
+		"amount_kes":          amountToPay,
 		"message":             "Prompt sent to your phone. Please enter your M-Pesa PIN.",
 	})
 }
@@ -284,63 +546,25 @@ func (h *Handler) PaymentStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	payment, _ := h.db.Queries.GetLatestPaymentForBooking(r.Context(), booking.ID)
-
-	var paymentStatus = "none"
-	var resultCode = ""
-	var resultDesc = ""
-	if payment.ID != (gen.Payment{}).ID {
-		paymentStatus = payment.Status
-		if payment.ResultCode != nil {
-			resultCode = *payment.ResultCode
-		}
-		if payment.ResultDesc != nil {
-			resultDesc = *payment.ResultDesc
-		}
-	}
-
-	var secondsLeft int64 = 0
-	if booking.ExpiresAt.Valid {
-		secondsLeft = int64(time.Until(booking.ExpiresAt.Time).Seconds())
-		if secondsLeft < 0 {
-			secondsLeft = 0
-		}
-	}
-
-	redirect := ""
-	if booking.Status == "confirmed" {
-		redirect = "/tickets/" + booking.Reference
+	payment, err := h.db.Queries.GetLatestPaymentForBooking(r.Context(), booking.ID)
+	if err != nil {
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"status":         booking.Status,
+			"paid_kes":       booking.PaidKes,
+			"total_kes":      booking.TotalKes,
+			"payment_status": "none",
+		})
+		return
 	}
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"booking_status": booking.Status,
-		"payment_status": paymentStatus,
-		"result_code":    resultCode,
-		"result_desc":    resultDesc,
-		"seconds_left":   secondsLeft,
-		"redirect":       redirect,
-	})
-}
-
-func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
-	user := auth.CurrentUser(r)
-	if user == nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
-		return
-	}
-
-	bookings, err := h.db.Queries.ListBookingsByUser(r.Context(), user.ID)
-	if err != nil {
-		bookings = []gen.ListBookingsByUserRow{}
-	}
-
-	h.engine.Render(w, r, "account/index", web.PageData{
-		Title:     "My Account | Kisumu Social Adventures",
-		ActiveNav: "account",
-		Data: map[string]any{
-			"Bookings": bookings,
-			"User":     user,
-		},
+		"paid_kes":       booking.PaidKes,
+		"total_kes":      booking.TotalKes,
+		"payment_status": payment.Status,
+		"result_code":    payment.ResultCode,
+		"result_desc":    payment.ResultDesc,
+		"mpesa_receipt":  payment.MpesaReceipt,
 	})
 }
 
@@ -348,82 +572,183 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimPrefix(r.URL.Path, "/account/bookings/")
 	ref = strings.TrimSuffix(ref, "/cancel")
 
-	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-
 	user := auth.CurrentUser(r)
-	if user == nil || user.ID != booking.UserID {
-		http.NotFound(w, r)
+	if user == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
 		return
 	}
 
-	if booking.EventStartsAt.Before(time.Now()) {
-		http.Error(w, "Cannot cancel an event that has already started", http.StatusBadRequest)
-		return
-	}
+	var creditCreatedKes int32 = 0
+	var eventTitle string
 
-	// Calculate cancellation & refund eligibility per KSA Terms Section 5
-	hoursBefore := time.Until(booking.EventStartsAt).Hours()
-	tier := "tier_late_forfeited"
-	var refundKes int32 = 0
-	reason := "Late cancellation within 48h: non-transferable and forfeited per Section 5"
-
-	if hoursBefore >= 48 { // Notified at least 48 hours before
-		tier = "tier_transfer_carryforward"
-		refundKes = booking.TotalKes // Full amount credited toward carry-forward or transfer
-		reason = "Cancelled with 48h+ notice: eligible for transfer or carry-forward to next event"
-	}
-	_ = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
-		// Update booking
-		_, err := q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
-			ID:           booking.ID,
-			Status:       "cancelled",
-			CancelledBy:  pgtype.UUID{Bytes: user.ID, Valid: true},
-			CancelReason: &reason,
-			RefundTier:   &tier,
-			RefundDueKes: refundKes,
-		})
+	err := h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Lock booking FOR UPDATE
+		bookingRef, err := q.GetBookingByRef(r.Context(), ref)
 		if err != nil {
 			return err
 		}
+		if bookingRef.UserID != user.ID {
+			return errors.New("unauthorized")
+		}
 
-		// Release seats held
-		_, _ = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
+		booking, err := q.GetBookingForUpdate(r.Context(), bookingRef.ID)
+		if err != nil {
+			return err
+		}
+		eventTitle = bookingRef.EventTitle
+
+		// 2. Allow cancelling ONLY from valid statuses
+		if booking.Status != "confirmed" && booking.Status != "reserved" && booking.Status != "pending_payment" {
+			return ErrBookingNotCancellable
+		}
+
+		if bookingRef.EventStartsAt.Before(time.Now()) {
+			return errors.New("cannot cancel an event that has already started")
+		}
+
+		// 3. Evaluate 48-hour cancellation terms per Section 5
+		hoursBefore := time.Until(bookingRef.EventStartsAt).Hours()
+		now := time.Now()
+
+		validityDays := 90
+		if sVal, err := q.GetSetting(r.Context(), "credit_validity_days"); err == nil {
+			var sStr string
+			_ = json.Unmarshal(sVal, &sStr)
+			if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+				validityDays = n
+			}
+		}
+
+		var tier string
+		var cancelReason string
+
+		if hoursBefore >= 48 {
+			// >= 48 hours notice: eligible for carry-forward credit per Section 5
+			tier = "tier_transfer_carryforward"
+			cancelReason = "Cancelled with 48h+ notice: carry-forward credit created per Section 5"
+
+			if booking.PaidKes > 0 {
+				expiryDate := now.AddDate(0, 0, validityDays)
+				_, err = q.CreateCredit(r.Context(), gen.CreateCreditParams{
+					UserID:          user.ID,
+					SourceBookingID: pgtype.UUID{Bytes: booking.ID, Valid: true},
+					AmountKes:       booking.PaidKes,
+					RemainingKes:    booking.PaidKes,
+					ExpiresAt:       expiryDate,
+				})
+				if err != nil {
+					return fmt.Errorf("create credit: %w", err)
+				}
+				creditCreatedKes = booking.PaidKes
+			}
+		} else {
+			// Late cancellation (< 48 hours): no credit and no cash refund per Section 5
+			tier = "tier_late_forfeited"
+			cancelReason = "Late cancellation within 48h: non-transferable and forfeited per Section 5"
+		}
+
+		// 4. Update booking status to cancelled (refund_due_kes is 0; credits are handled via the credits table)
+		_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+			ID:           booking.ID,
+			Status:       "cancelled",
+			CancelledBy:  pgtype.UUID{Bytes: user.ID, Valid: true},
+			CancelReason: &cancelReason,
+			RefundTier:   &tier,
+			RefundDueKes: 0,
+		})
+		if err != nil {
+			return fmt.Errorf("update booking status: %w", err)
+		}
+
+		// 5. Release seats held
+		_, err = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
 			ID:        booking.EventID,
 			SeatsHeld: int32(booking.Seats),
 		})
-
-		// Void tickets
-		_ = q.VoidTicketsForBooking(r.Context(), booking.ID)
-
-		// Create due refund row if refundable
-		if refundKes > 0 {
-			_, _ = q.CreateRefund(r.Context(), gen.CreateRefundParams{
-				BookingID: booking.ID,
-				AmountKes: refundKes,
-				Kind:      "cash",
-				Tier:      &tier,
-				Reason:    reason,
-			})
+		if err != nil {
+			return fmt.Errorf("release seats: %w", err)
 		}
 
-		// Audit trail and notification
+		// 6. Release promo code use if applied
+		if booking.PromoCodeID.Valid {
+			_, err = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
+			if err != nil {
+				return fmt.Errorf("release promo: %w", err)
+			}
+		}
+
+		// 7. Void any issued tickets
+		err = q.VoidTicketsForBooking(r.Context(), booking.ID)
+		if err != nil {
+			return fmt.Errorf("void tickets: %w", err)
+		}
+
+		// 8. Record audit log
 		if h.audit != nil {
-			_ = h.audit.Log(r.Context(), &user.ID, user.Role, "booking_cancelled", "booking", booking.Reference, map[string]any{"status": "confirmed"}, map[string]any{"status": "cancelled", "tier": tier, "refund": refundKes}, httpx.ClientIP(r))
+			err = h.audit.Log(r.Context(), &user.ID, user.Role, "booking_cancelled", "booking", booking.Reference, map[string]any{
+				"status":   booking.Status,
+				"paid_kes": booking.PaidKes,
+			}, map[string]any{
+				"status":         "cancelled",
+				"tier":           tier,
+				"credit_created": creditCreatedKes,
+			}, httpx.ClientIP(r))
+			if err != nil {
+				return fmt.Errorf("audit log: %w", err)
+			}
 		}
+
+		// 9. Send cancellation notification
 		if h.notify != nil {
 			phone := ""
 			if user.Phone != nil {
 				phone = *user.Phone
 			}
-			h.notify.SendBookingCancelled(r.Context(), user.ID, user.Email, phone, booking.Reference, booking.EventTitle, refundKes)
+			h.notify.SendBookingCancelled(r.Context(), user.ID, user.Email, phone, booking.Reference, eventTitle, creditCreatedKes)
 		}
 
 		return nil
 	})
 
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
 	http.Redirect(w, r, "/account", http.StatusSeeOther)
+}
+
+func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
+	user := auth.CurrentUser(r)
+	if user == nil {
+		http.Redirect(w, r, "/login?next=/account", http.StatusSeeOther)
+		return
+	}
+
+	bookings, err := h.db.Queries.ListBookingsByUser(r.Context(), user.ID)
+	if err != nil {
+		http.Error(w, "Failed to load bookings", http.StatusInternalServerError)
+		return
+	}
+
+	credits, err := h.db.Queries.ListUserCredits(r.Context(), user.ID)
+	if err != nil {
+		credits = nil
+	}
+
+	var totalCreditBalance int32 = 0
+	for _, c := range credits {
+		if c.Status == "active" {
+			totalCreditBalance += c.RemainingKes
+		}
+	}
+
+	h.engine.Render(w, r, "account/index", web.PageData{
+		Title: "My Account | Kisumu Social Adventures",
+		Data: map[string]any{
+			"Bookings":           bookings,
+			"Credits":            credits,
+			"TotalCreditBalance": totalCreditBalance,
+		},
+	})
 }

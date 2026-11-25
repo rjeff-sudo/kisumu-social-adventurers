@@ -192,3 +192,109 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 		CustomerMessage:   stkResp.CustomerMessage,
 	}, nil
 }
+
+
+type STKQueryResult struct {
+	ResponseCode        string
+	ResponseDescription string
+	MerchantRequestID   string
+	CheckoutRequestID   string
+	ResultCode          int
+	ResultDesc          string
+	IsPending           bool
+}
+
+func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID string) (*STKQueryResult, error) {
+	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
+		// Mock query response for testing
+		return &STKQueryResult{
+			ResponseCode:        "0",
+			ResponseDescription: "The service request has been accepted successfully",
+			CheckoutRequestID:   checkoutRequestID,
+			ResultCode:          0,
+			ResultDesc:          "The service request is processed successfully.",
+			IsPending:           false,
+		}, nil
+	}
+
+	token, err := c.getAccessToken(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("get access token: %w", err)
+	}
+
+	timestamp := time.Now().Format("20060102150405")
+	passString := c.cfg.MpesaShortcode + c.cfg.MpesaPasskey + timestamp
+	password := base64.StdEncoding.EncodeToString([]byte(passString))
+
+	shortcodeInt, _ := strconv.Atoi(c.cfg.MpesaShortcode)
+	if shortcodeInt == 0 {
+		shortcodeInt = 174379
+	}
+
+	payload := map[string]any{
+		"BusinessShortCode": shortcodeInt,
+		"Password":          password,
+		"Timestamp":         timestamp,
+		"CheckoutRequestID": checkoutRequestID,
+	}
+
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+
+	url := c.baseURL() + "/mpesa/stkpushquery/v1/query"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	var qResp struct {
+		ResponseCode        string `json:"ResponseCode"`
+		ResponseDescription string `json:"ResponseDescription"`
+		MerchantRequestID   string `json:"MerchantRequestID"`
+		CheckoutRequestID   string `json:"CheckoutRequestID"`
+		ResultCode          any    `json:"ResultCode"`
+		ResultDesc          string `json:"ResultDesc"`
+		ErrorCode           string `json:"errorCode"`
+		ErrorMessage         string `json:"errorMessage"`
+	}
+
+	if err := json.NewDecoder(resp.Body).Decode(&qResp); err != nil {
+		return nil, err
+	}
+
+	if qResp.ErrorCode == "500.001.1001" || strings.Contains(strings.ToLower(qResp.ErrorMessage), "being processed") {
+		return &STKQueryResult{
+			CheckoutRequestID: checkoutRequestID,
+			IsPending:         true,
+		}, nil
+	}
+
+	var resultCodeInt int
+	switch v := qResp.ResultCode.(type) {
+	case float64:
+		resultCodeInt = int(v)
+	case string:
+		resultCodeInt, _ = strconv.Atoi(v)
+	}
+
+	return &STKQueryResult{
+		ResponseCode:        qResp.ResponseCode,
+		ResponseDescription: qResp.ResponseDescription,
+		MerchantRequestID:   qResp.MerchantRequestID,
+		CheckoutRequestID:   checkoutRequestID,
+		ResultCode:          resultCodeInt,
+		ResultDesc:          qResp.ResultDesc,
+		IsPending:           false,
+	}, nil
+}

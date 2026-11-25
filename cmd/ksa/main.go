@@ -50,7 +50,7 @@ func main() {
 }
 
 func printUsage() {
-	fmt.Println(`Kisumu Social Adventures (KSA) CLI
+	fmt.Print(`Kisumu Social Adventures (KSA) CLI
 
 Usage:
   ksa <command> [subcommand] [flags]

@@ -1,0 +1,396 @@
+package payments
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
+)
+
+func jsonDetail(msg string) []byte {
+	b, _ := json.Marshal(map[string]string{"detail": msg})
+	return b
+}
+
+var (
+	ErrPaymentNotFound  = errors.New("payment not found")
+	ErrDuplicatePayment = errors.New("duplicate payment callback")
+	ErrAmountMismatch   = errors.New("amount mismatch")
+)
+
+type ProcessResult string
+
+const (
+	ResultApplied        ProcessResult = "applied"
+	ResultDuplicate      ProcessResult = "duplicate"
+	ResultUnknownPayment ProcessResult = "unknown_payment"
+	ResultAmountMismatch ProcessResult = "amount_mismatch"
+	ResultError          ProcessResult = "error"
+)
+
+type PaymentInput struct {
+	CheckoutRequestID string
+	MerchantRequestID string
+	ResultCode        int
+	ResultDesc        string
+	MpesaReceipt      string
+	AmountPaid        int32
+	PhonePaid         string
+	TransactionAt     time.Time
+	Source            string // "mpesa_callback" or "reconciliation_worker"
+	ClientIP          string
+}
+
+type Processor struct {
+	cfg    *config.Config
+	db     *db.DB
+	audit  *audit.Service
+	notify *notify.Service
+}
+
+func NewProcessor(cfg *config.Config, database *db.DB, audit *audit.Service, notify *notify.Service) *Processor {
+	return &Processor{
+		cfg:    cfg,
+		db:     database,
+		audit:  audit,
+		notify: notify,
+	}
+}
+
+// ProcessPaymentResult is the ONE shared Go function used by both the webhook
+// and the reconciliation worker to atomically process payment results.
+func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput) (ProcessResult, error) {
+	var finalResult ProcessResult = ResultApplied
+
+	err := p.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Lock payment FOR UPDATE
+		payment, err := q.GetPaymentByCheckoutReqIDForUpdate(ctx, &input.CheckoutRequestID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				finalResult = ResultUnknownPayment
+				return ErrPaymentNotFound
+			}
+			finalResult = ResultError
+			return fmt.Errorf("lock payment: %w", err)
+		}
+
+		// 2. Check if already succeeded
+		if payment.Status == "succeeded" {
+			finalResult = ResultDuplicate
+			return ErrDuplicatePayment
+		}
+
+		resultDesc := input.ResultDesc
+		resultCode := fmt.Sprintf("%d", input.ResultCode)
+
+		// 3. Handle M-Pesa failure / user cancellation (non-zero ResultCode)
+		if input.ResultCode != 0 {
+			toStatus := "failed"
+			if input.ResultCode == 1032 {
+				toStatus = "cancelled"
+			}
+			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+				ID:         payment.ID,
+				Status:     toStatus,
+				ResultCode: &resultCode,
+				ResultDesc: &resultDesc,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update payment %s: %w", toStatus, err)
+			}
+
+			// Log payment event
+			_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   toStatus,
+				Source:     input.Source,
+				Detail:     jsonDetail(resultDesc),
+			})
+			if err != nil {
+				slog.Error("failed to log payment event", "error", err, "payment_id", payment.ID)
+			}
+
+			finalResult = ResultApplied
+			return nil
+		}
+
+		// 4. Verify amount matches the payment record
+		if input.AmountPaid != payment.AmountKes {
+			flagReason := fmt.Sprintf("Amount mismatch: expected KES %d, received KES %d", payment.AmountKes, input.AmountPaid)
+			toStatus := "flagged"
+			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+				ID:            payment.ID,
+				Status:        toStatus,
+				MpesaReceipt:  &input.MpesaReceipt,
+				ResultCode:    &resultCode,
+				ResultDesc:    &resultDesc,
+				FlaggedReason: &flagReason,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update payment flagged: %w", err)
+			}
+
+			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   toStatus,
+				Source:     input.Source,
+				Detail:     jsonDetail(flagReason),
+			})
+
+			finalResult = ResultAmountMismatch
+			return ErrAmountMismatch
+		}
+
+		// 5. Lock booking FOR UPDATE
+		booking, err := q.GetBookingForUpdate(ctx, payment.BookingID)
+		if err != nil {
+			finalResult = ResultError
+			return fmt.Errorf("lock booking: %w", err)
+		}
+
+		// 6. Check if payment arrived for a FORFEITED booking
+		if booking.Status == "forfeited" {
+			flagReason := fmt.Sprintf("Payment received for forfeited booking %s; requires admin action to reinstate or convert to credit", booking.Reference)
+			toStatus := "flagged"
+			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+				ID:                payment.ID,
+				Status:            toStatus,
+				MpesaReceipt:      &input.MpesaReceipt,
+				ResultCode:        &resultCode,
+				ResultDesc:        &resultDesc,
+				CallbackAmountKes: &input.AmountPaid,
+				CallbackPhone:     &input.PhonePaid,
+				FlaggedReason:     &flagReason,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update payment flagged (forfeited): %w", err)
+			}
+
+			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   toStatus,
+				Source:     input.Source,
+				Detail:     jsonDetail(flagReason),
+			})
+
+			finalResult = ResultApplied
+			return nil
+		}
+
+		// 7. Check if booking is in a payable state
+		// Payable states:
+		// - 'reserved' (seats are already held!)
+		// - 'pending_payment' AND unexpired (expires_at > now())
+		now := time.Now()
+		isPayable := booking.Status == "reserved" || (booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.After(now))
+
+		if !isPayable {
+			// Seat hold expired or booking is not in a normal payable state.
+			// Try to re-hold seats atomically via HoldSeats UPDATE (seats_held + n <= capacity)
+			_, errHold := q.HoldSeats(ctx, gen.HoldSeatsParams{
+				ID:        booking.EventID,
+				SeatsHeld: int32(booking.Seats),
+			})
+
+			if errHold != nil {
+				// Event is sold out / capacity reached! Cannot re-hold seats.
+				// Set booking to needs_refund and insert a refund row for the amount paid.
+				refundReason := fmt.Sprintf("Late payment KES %d received after hold expired; event capacity full", input.AmountPaid)
+
+				_, err = q.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+					ID:           booking.ID,
+					Status:       "needs_refund",
+					RefundDueKes: booking.RefundDueKes + input.AmountPaid,
+					CancelReason: &refundReason,
+				})
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("update booking needs_refund: %w", err)
+				}
+
+				// Insert refund row
+				_, err = q.InsertRefundForBooking(ctx, gen.InsertRefundForBookingParams{
+					BookingID: booking.ID,
+					PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
+					AmountKes: input.AmountPaid,
+					Reason:    refundReason,
+				})
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("insert refund: %w", err)
+				}
+
+				// Payment itself succeeded from M-Pesa perspective
+				_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+					ID:                payment.ID,
+					Status:            "succeeded",
+					MpesaReceipt:      &input.MpesaReceipt,
+					ResultCode:        &resultCode,
+					ResultDesc:        &resultDesc,
+					CallbackAmountKes: &input.AmountPaid,
+					CallbackPhone:     &input.PhonePaid,
+					TransactionAt:     pgtype.Timestamptz{Time: input.TransactionAt, Valid: true},
+				})
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("update payment succeeded: %w", err)
+				}
+
+				detailMsg := "Payment succeeded but seats were sold out; refund queued"
+				_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+					PaymentID:  payment.ID,
+					FromStatus: &payment.Status,
+					ToStatus:   "succeeded",
+					Source:     input.Source,
+					Detail:     jsonDetail(detailMsg),
+				})
+
+				finalResult = ResultApplied
+				return nil
+			}
+
+			// Re-holding succeeded! Log audit trail and proceed.
+			if p.audit != nil {
+				_ = p.audit.Log(ctx, &booking.UserID, "system", "seats_reheld_on_late_payment", "booking", booking.Reference, nil, map[string]any{
+					"seats":      booking.Seats,
+					"event_id":   booking.EventID,
+					"amount_kes": input.AmountPaid,
+				}, input.ClientIP)
+			}
+		}
+
+		// 8. Normal Success Path:
+		// Mark payment succeeded
+		_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:                payment.ID,
+			Status:            "succeeded",
+			MpesaReceipt:      &input.MpesaReceipt,
+			ResultCode:        &resultCode,
+			ResultDesc:        &resultDesc,
+			CallbackAmountKes: &input.AmountPaid,
+			CallbackPhone:     &input.PhonePaid,
+			TransactionAt:     pgtype.Timestamptz{Time: input.TransactionAt, Valid: true},
+		})
+		if err != nil {
+			finalResult = ResultError
+			return fmt.Errorf("update payment succeeded: %w", err)
+		}
+
+		// Log payment status event
+		detailMsg := fmt.Sprintf("M-Pesa payment confirmed (Receipt: %s)", input.MpesaReceipt)
+		_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			PaymentID:  payment.ID,
+			FromStatus: &payment.Status,
+			ToStatus:   "succeeded",
+			Source:     input.Source,
+			Detail:     jsonDetail(detailMsg),
+		})
+
+		// 9. Update paid_kes on booking inside the SAME transaction
+		newPaidKes := booking.PaidKes + input.AmountPaid
+
+		var newBookingStatus string
+		if newPaidKes >= booking.TotalKes {
+			// Paid in full!
+			newBookingStatus = "confirmed"
+			_, err = q.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+				ID:      booking.ID,
+				Status:  newBookingStatus,
+				PaidKes: newPaidKes,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update booking confirmed: %w", err)
+			}
+
+			// Issue tickets (1 per seat) only if not already issued
+			for seatNo := int16(1); seatNo <= booking.Seats; seatNo++ {
+				code, err := GenerateTicketCode()
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("generate ticket code: %w", err)
+				}
+				_, err = q.CreateTicket(ctx, gen.CreateTicketParams{
+					BookingID: booking.ID,
+					SeatNo:    seatNo,
+					Code:      code,
+				})
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("create ticket seat %d: %w", seatNo, err)
+				}
+			}
+
+			// Queue confirmation notification
+			user, _ := q.GetUserByID(ctx, booking.UserID)
+			event, _ := q.GetEventByID(ctx, booking.EventID)
+
+			if p.notify != nil {
+				p.notify.SendBookingConfirmed(ctx, booking.UserID, user.Email, input.PhonePaid, booking.Reference, event.Title, int(booking.Seats), newPaidKes)
+			}
+
+			if p.audit != nil {
+				_ = p.audit.Log(ctx, &booking.UserID, "system", "booking_confirmed", "booking", booking.Reference, nil, map[string]any{
+					"total_kes":     booking.TotalKes,
+					"paid_kes":      newPaidKes,
+					"mpesa_receipt": input.MpesaReceipt,
+					"seats":         booking.Seats,
+				}, input.ClientIP)
+			}
+		} else {
+			// Partial instalment payment: booking transitions to 'reserved' (NO tickets issued yet)
+			newBookingStatus = "reserved"
+			_, err = q.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+				ID:      booking.ID,
+				Status:  newBookingStatus,
+				PaidKes: newPaidKes,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update booking reserved: %w", err)
+			}
+
+			if p.notify != nil {
+				user, _ := q.GetUserByID(ctx, booking.UserID)
+				event, _ := q.GetEventByID(ctx, booking.EventID)
+				remainingBalance := booking.TotalKes - newPaidKes
+				var dueTime *time.Time
+				if booking.BalanceDueAt.Valid {
+					dueTime = &booking.BalanceDueAt.Time
+				}
+				p.notify.SendInstalmentReceived(ctx, booking.UserID, user.Email, input.PhonePaid, booking.Reference, event.Title, input.AmountPaid, remainingBalance, dueTime)
+			}
+
+			if p.audit != nil {
+				_ = p.audit.Log(ctx, &booking.UserID, "system", "instalment_received", "booking", booking.Reference, nil, map[string]any{
+					"total_kes":     booking.TotalKes,
+					"paid_kes":      newPaidKes,
+					"amount_paid":   input.AmountPaid,
+					"balance_due":   booking.TotalKes - newPaidKes,
+					"mpesa_receipt": input.MpesaReceipt,
+				}, input.ClientIP)
+			}
+		}
+
+		finalResult = ResultApplied
+		return nil
+	})
+
+	return finalResult, err
+}

@@ -28,7 +28,8 @@ hero.mp4
 # Uploads
 uploads/
 
-migrate
-seed
-web
+/migrate
+/seed
+/web
+
 

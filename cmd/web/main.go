@@ -72,6 +72,7 @@ func main() {
 
 	eventsHandler := events.NewHandler(database.Queries, engine)
 	darajaClient := payments.NewDarajaClient(cfg)
+	paymentProcessor := payments.NewProcessor(cfg, database, auditSvc, notifySvc)
 	webhookHandler := payments.NewWebhookHandler(cfg, database, auditSvc, notifySvc)
 
 	bookingSvc := booking.NewService(database)
@@ -83,7 +84,7 @@ func main() {
 	adminHandler := admin.NewHandler(database, engine, auditSvc)
 
 	// 4. Background Workers
-	workerMgr := jobs.NewWorkerManager(database, logger)
+	workerMgr := jobs.NewWorkerManager(database, darajaClient, paymentProcessor, auditSvc, notifySvc, logger)
 	workerMgr.Start(ctx)
 	defer workerMgr.Stop()
 
@@ -159,6 +160,11 @@ func main() {
 	mux.HandleFunc("POST /admin/events", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.CreateEvent)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/guests.csv", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ExportGuestsCSV)).ServeHTTP)
 	mux.HandleFunc("GET /admin/bookings", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListBookings)).ServeHTTP)
+	mux.HandleFunc("GET /admin/reserved", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListReservedBookings)).ServeHTTP)
+	mux.HandleFunc("GET /admin/attention", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListAttentionQueue)).ServeHTTP)
+	mux.HandleFunc("POST /admin/bookings/{id}/reinstate", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ReinstateBooking)).ServeHTTP)
+	mux.HandleFunc("POST /admin/bookings/{id}/transfer", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.TransferBooking)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/countdown", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleCountdown)).ServeHTTP)
 	mux.HandleFunc("GET /admin/payments", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListPayments)).ServeHTTP)
 
 	// Global Middlewares

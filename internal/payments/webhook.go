@@ -2,16 +2,16 @@ package payments
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -21,18 +21,21 @@ import (
 )
 
 type WebhookHandler struct {
-	cfg    *config.Config
-	db     *db.DB
-	audit  *audit.Service
-	notify *notify.Service
+	cfg       *config.Config
+	db        *db.DB
+	processor *Processor
+	audit     *audit.Service
+	notify    *notify.Service
 }
 
 func NewWebhookHandler(cfg *config.Config, database *db.DB, audit *audit.Service, notify *notify.Service) *WebhookHandler {
+	processor := NewProcessor(cfg, database, audit, notify)
 	return &WebhookHandler{
-		cfg:    cfg,
-		db:     database,
-		audit:  audit,
-		notify: notify,
+		cfg:       cfg,
+		db:        database,
+		processor: processor,
+		audit:     audit,
+		notify:    notify,
 	}
 }
 
@@ -62,22 +65,25 @@ func GenerateTicketCode() (string, error) {
 }
 
 func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
-	// Secret URL check
+	// 1. Constant-time secret path validation
 	secret := strings.TrimPrefix(r.URL.Path, "/hooks/")
 	secret = strings.TrimSuffix(secret, "/stk")
-	if secret != h.cfg.MpesaSecretHook {
+	if subtle.ConstantTimeCompare([]byte(secret), []byte(h.cfg.MpesaSecretHook)) != 1 {
+		slog.Warn("unauthorized webhook attempt", "path", r.URL.Path, "ip", httpx.ClientIP(r))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
 	if err != nil {
+		slog.Error("webhook body read failed", "error", err)
 		http.Error(w, "Payload too large", http.StatusBadRequest)
 		return
 	}
 
 	var payload StkCallbackPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
+		slog.Error("webhook invalid json", "error", err)
 		http.Error(w, "Invalid JSON", http.StatusBadRequest)
 		return
 	}
@@ -86,146 +92,86 @@ func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) 
 	checkoutID := cb.CheckoutRequestID
 	ipStr := httpx.ClientIP(r)
 
-	// Save raw callback
-	_, _ = h.db.Queries.SaveMpesaCallback(r.Context(), gen.SaveMpesaCallbackParams{
+	// 2. Always store raw callback payload first
+	var callbackID int64
+	savedCallback, err := h.db.Queries.SaveMpesaCallback(r.Context(), gen.SaveMpesaCallbackParams{
 		CheckoutRequestID: &checkoutID,
 		Payload:           body,
 		SourceIp:          httpx.ParseIP(ipStr),
 		ProcessResult:     nil,
 	})
+	if err != nil {
+		slog.Error("failed to save raw mpesa callback", "error", err, "checkout_id", checkoutID)
+	} else {
+		callbackID = savedCallback.ID
+	}
 
-	// Process in transaction
-	_ = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
-		payment, err := q.GetPaymentByCheckoutReqIDForUpdate(r.Context(), &checkoutID)
-		if err != nil {
-			return nil // Payment not found in our DB, ignore
-		}
+	// 3. Parse callback metadata items
+	var mpesaReceipt string
+	var amountPaid int32
+	var phonePaid string
+	var txnTime time.Time = time.Now()
 
-		if payment.Status == "succeeded" || payment.Status == "failed" {
-			return nil // Already processed (idempotent duplicate)
-		}
-
-		booking, err := q.GetBookingForUpdate(r.Context(), payment.BookingID)
-		if err != nil {
-			return err
-		}
-
-		resultDesc := cb.ResultDesc
-		resultCode := fmt.Sprintf("%d", cb.ResultCode)
-
-		if cb.ResultCode != 0 {
-			// Payment failed or cancelled
-			status := "failed"
-			if cb.ResultCode == 1032 {
-				status = "cancelled"
+	for _, item := range cb.CallbackMetadata.Item {
+		switch item.Name {
+		case "MpesaReceiptNumber":
+			if s, ok := item.Value.(string); ok {
+				mpesaReceipt = s
 			}
-			_, _ = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-				ID:         payment.ID,
-				Status:     status,
-				ResultCode: &resultCode,
-				ResultDesc: &resultDesc,
-			})
-			return nil
-		}
-
-		// Success: parse metadata
-		var mpesaReceipt string
-		var amountPaid int32
-		var phonePaid string
-
-		for _, item := range cb.CallbackMetadata.Item {
-			switch item.Name {
-			case "MpesaReceiptNumber":
-				if s, ok := item.Value.(string); ok {
-					mpesaReceipt = s
+		case "Amount":
+			if f, ok := item.Value.(float64); ok {
+				amountPaid = int32(f)
+			}
+		case "PhoneNumber":
+			if f, ok := item.Value.(float64); ok {
+				phonePaid = fmt.Sprintf("%.0f", f)
+			} else if s, ok := item.Value.(string); ok {
+				phonePaid = s
+			}
+		case "TransactionDate":
+			if d, ok := item.Value.(float64); ok {
+				tStr := fmt.Sprintf("%.0f", d)
+				if parsed, err := time.Parse("20060102150405", tStr); err == nil {
+					txnTime = parsed
 				}
-			case "Amount":
-				if f, ok := item.Value.(float64); ok {
-					amountPaid = int32(f)
-				}
-			case "PhoneNumber":
-				if f, ok := item.Value.(float64); ok {
-					phonePaid = fmt.Sprintf("%.0f", f)
-				} else if s, ok := item.Value.(string); ok {
-					phonePaid = s
+			} else if s, ok := item.Value.(string); ok {
+				if parsed, err := time.Parse("20060102150405", s); err == nil {
+					txnTime = parsed
 				}
 			}
 		}
+	}
 
-		// Amount verification
-		if amountPaid != payment.AmountKes {
-			flagReason := fmt.Sprintf("Amount mismatch: expected KES %d, received KES %d", payment.AmountKes, amountPaid)
-			_, _ = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-				ID:            payment.ID,
-				Status:        "flagged",
-				MpesaReceipt:  &mpesaReceipt,
-				ResultCode:    &resultCode,
-				ResultDesc:    &resultDesc,
-				FlaggedReason: &flagReason,
-			})
-			return nil
-		}
-
-		// Update payment to succeeded
-		now := time.Now()
-		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-			ID:                payment.ID,
-			Status:            "succeeded",
-			MpesaReceipt:      &mpesaReceipt,
-			ResultCode:        &resultCode,
-			ResultDesc:        &resultDesc,
-			CallbackAmountKes: &amountPaid,
-			CallbackPhone:     &phonePaid,
-			TransactionAt:     pgtype.Timestamptz{Time: now, Valid: true},
-		})
-		if err != nil {
-			return err
-		}
-
-		// Confirm booking
-		_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
-			ID:     booking.ID,
-			Status: "confirmed",
-		})
-		if err != nil {
-			return err
-		}
-
-		// Create tickets for booking (1 row per seat)
-		for seatNo := int16(1); seatNo <= booking.Seats; seatNo++ {
-			code, err := GenerateTicketCode()
-			if err != nil {
-				return err
-			}
-			_, err = q.CreateTicket(r.Context(), gen.CreateTicketParams{
-				BookingID: booking.ID,
-				SeatNo:    seatNo,
-				Code:      code,
-			})
-			if err != nil {
-				return err
-			}
-		}
-
-		// Queue confirmation notification and audit trail
-		user, _ := q.GetUserByID(r.Context(), booking.UserID)
-		event, _ := q.GetEventByID(r.Context(), booking.EventID)
-
-		if h.notify != nil {
-			h.notify.SendBookingConfirmed(r.Context(), booking.UserID, user.Email, phonePaid, booking.Reference, event.Title, int(booking.Seats), amountPaid)
-		}
-		if h.audit != nil {
-			_ = h.audit.Log(r.Context(), &booking.UserID, "system", "booking_confirmed_mpesa", "booking", booking.Reference, nil, map[string]any{
-				"amount_kes":    amountPaid,
-				"mpesa_receipt": mpesaReceipt,
-				"seats":         booking.Seats,
-			}, ipStr)
-		}
-
-		return nil
+	// 4. Delegate to the single shared processor function
+	procResult, err := h.processor.ProcessPaymentResult(r.Context(), PaymentInput{
+		CheckoutRequestID: checkoutID,
+		MerchantRequestID: cb.MerchantRequestID,
+		ResultCode:        cb.ResultCode,
+		ResultDesc:        cb.ResultDesc,
+		MpesaReceipt:      mpesaReceipt,
+		AmountPaid:        amountPaid,
+		PhonePaid:         phonePaid,
+		TransactionAt:     txnTime,
+		Source:            "mpesa_callback",
+		ClientIP:          ipStr,
 	})
 
-	// Safaricom expects ResultCode 0 response
+	if err != nil {
+		slog.Warn("payment processing notice", "result", procResult, "error", err, "checkout_id", checkoutID)
+	} else {
+		slog.Info("payment callback processed successfully", "result", procResult, "checkout_id", checkoutID, "receipt", mpesaReceipt)
+	}
+
+	// 5. Update mpesa_callbacks.process_result and processed_at
+	if callbackID != 0 {
+		resStr := string(procResult)
+		_ = h.db.Queries.UpdateMpesaCallbackResult(r.Context(), gen.UpdateMpesaCallbackResultParams{
+			ID:            callbackID,
+			ProcessResult: &resStr,
+		})
+	}
+
+	// 6. Safaricom expects ResultCode 0 response
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"ResultCode": 0,
 		"ResultDesc": "Accepted",

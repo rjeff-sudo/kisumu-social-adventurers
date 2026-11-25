@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -97,5 +98,95 @@ func (s *Service) SendBookingCancelled(ctx context.Context, userID uuid.UUID, em
 	if phone != "" {
 		smsDedupe := fmt.Sprintf("sms:booking_cancelled:%s", reference)
 		_ = s.Queue(ctx, "booking_cancelled", "sms", &userID, phone, payload, smsDedupe)
+	}
+}
+
+
+// SendInstalmentReceived queues instalment receipt notifications with remaining balance and deadline.
+func (s *Service) SendInstalmentReceived(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, paidKes, remainingKes int32, balanceDueAt *time.Time) {
+	deadlineStr := "the designated deadline"
+	if balanceDueAt != nil {
+		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
+	}
+
+	payload := map[string]any{
+		"reference":         reference,
+		"event_title":       eventTitle,
+		"paid_kes":          paidKes,
+		"remaining_kes":     remainingKes,
+		"balance_due_at":    deadlineStr,
+		"forfeit_warning":   "Failure to complete the remaining balance by the deadline forfeits the booking into a 90-day carry-forward credit. No cash refunds are provided for unpaid instalments.",
+	}
+
+	if email != "" {
+		emailDedupe := fmt.Sprintf("email:instalment_received:%s:%d", reference, paidKes)
+		_ = s.Queue(ctx, "instalment_received", "email", &userID, email, payload, emailDedupe)
+	}
+	if phone != "" {
+		smsDedupe := fmt.Sprintf("sms:instalment_received:%s:%d", reference, paidKes)
+		_ = s.Queue(ctx, "instalment_received", "sms", &userID, phone, payload, smsDedupe)
+	}
+}
+
+// SendInstalmentReminder queues reminders at 7 days, 3 days, or 24 hours before balance deadline.
+func (s *Service) SendInstalmentReminder(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, remainingKes int32, balanceDueAt *time.Time, reminderInterval string) {
+	deadlineStr := ""
+	if balanceDueAt != nil {
+		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
+	}
+
+	payload := map[string]any{
+		"reference":         reference,
+		"event_title":       eventTitle,
+		"remaining_kes":     remainingKes,
+		"balance_due_at":    deadlineStr,
+		"reminder_interval": reminderInterval,
+		"forfeit_warning":   "Reminder: If your balance is not completed by the deadline, your reservation is forfeited and your paid deposit becomes a carry-forward credit for your next event. No cash refunds.",
+	}
+
+	if email != "" {
+		emailDedupe := fmt.Sprintf("email:instalment_reminder:%s:%s", reference, reminderInterval)
+		_ = s.Queue(ctx, "instalment_reminder", "email", &userID, email, payload, emailDedupe)
+	}
+	if phone != "" {
+		smsDedupe := fmt.Sprintf("sms:instalment_reminder:%s:%s", reference, reminderInterval)
+		_ = s.Queue(ctx, "instalment_reminder", "sms", &userID, phone, payload, smsDedupe)
+	}
+}
+
+// SendBookingForfeited queues notifications when a reserved booking is forfeited to credit.
+func (s *Service) SendBookingForfeited(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, creditAmount int32, creditExpiryDays int) {
+	payload := map[string]any{
+		"reference":          reference,
+		"event_title":        eventTitle,
+		"credit_amount_kes":  creditAmount,
+		"validity_days":      creditExpiryDays,
+		"message":            fmt.Sprintf("Your reservation for %s has passed its balance deadline. Your paid deposit of KES %d has been credited to your account as a carry-forward credit valid for %d days.", eventTitle, creditAmount, creditExpiryDays),
+	}
+
+	if email != "" {
+		emailDedupe := fmt.Sprintf("email:booking_forfeited:%s", reference)
+		_ = s.Queue(ctx, "booking_forfeited", "email", &userID, email, payload, emailDedupe)
+	}
+	if phone != "" {
+		smsDedupe := fmt.Sprintf("sms:booking_forfeited:%s", reference)
+		_ = s.Queue(ctx, "booking_forfeited", "sms", &userID, phone, payload, smsDedupe)
+	}
+}
+
+// SendCreditExpiringSoon queues 14-day expiry notifications for carry-forward credits.
+func (s *Service) SendCreditExpiringSoon(ctx context.Context, userID uuid.UUID, email, phone string, remainingKes int32, expiresAt time.Time) {
+	payload := map[string]any{
+		"remaining_kes": remainingKes,
+		"expires_at":    expiresAt.Format("02 Jan 2006"),
+		"message":       fmt.Sprintf("You have KES %d in carry-forward credit expiring on %s. Book an upcoming adventure before it expires!", remainingKes, expiresAt.Format("02 Jan 2006")),
+	}
+
+	dedupeKey := fmt.Sprintf("credit_expiring:%s:%s", userID.String(), expiresAt.Format("2006-01-02"))
+	if email != "" {
+		_ = s.Queue(ctx, "credit_expiring_soon", "email", &userID, email, payload, "email:"+dedupeKey)
+	}
+	if phone != "" {
+		_ = s.Queue(ctx, "credit_expiring_soon", "sms", &userID, phone, payload, "sms:"+dedupeKey)
 	}
 }
