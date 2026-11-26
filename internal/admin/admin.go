@@ -579,7 +579,7 @@ func (h *Handler) ShowCancelEventForm(w http.ResponseWriter, r *http.Request) {
 
 	eventUUID, err := uuid.Parse(idStr)
 	if err != nil {
-		h.logger.WarnContext(r.Context(), "invalid event uuid for cancellation review", "path", r.URL.Path, "request_id", reqID)
+		h.logger.WarnContext(r.Context(), "invalid event uuid for cancellation review", "path", httpx.SanitizePath(r.URL.Path), "request_id", reqID)
 		http.NotFound(w, r)
 		return
 	}
@@ -631,7 +631,7 @@ func (h *Handler) ShowPostponeEventForm(w http.ResponseWriter, r *http.Request) 
 
 	eventUUID, err := uuid.Parse(idStr)
 	if err != nil {
-		h.logger.WarnContext(r.Context(), "invalid event uuid for postpone form", "path", r.URL.Path, "request_id", reqID)
+		h.logger.WarnContext(r.Context(), "invalid event uuid for postpone form", "path", httpx.SanitizePath(r.URL.Path), "request_id", reqID)
 		http.NotFound(w, r)
 		return
 	}
@@ -667,7 +667,7 @@ func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
 
 	refundID, err := uuid.Parse(idStr)
 	if err != nil {
-		h.logger.WarnContext(r.Context(), "invalid refund uuid for payout", "path", r.URL.Path, "request_id", reqID)
+		h.logger.WarnContext(r.Context(), "invalid refund uuid for payout", "path", httpx.SanitizePath(r.URL.Path), "request_id", reqID)
 		http.NotFound(w, r)
 		return
 	}
@@ -732,7 +732,7 @@ func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
 
 	eventID, err := uuid.Parse(idStr)
 	if err != nil {
-		h.logger.WarnContext(r.Context(), "invalid event uuid", "path", r.URL.Path, "request_id", reqID)
+		h.logger.WarnContext(r.Context(), "invalid event uuid", "path", httpx.SanitizePath(r.URL.Path), "request_id", reqID)
 		http.NotFound(w, r)
 		return
 	}

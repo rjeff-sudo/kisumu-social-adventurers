@@ -39,6 +39,13 @@ func main() {
 		os.Exit(1)
 	}
 
+	if cfg.MpesaSecretHook != "" {
+		httpx.RegisterRedactedSecret(cfg.MpesaSecretHook)
+	}
+	if cfg.EmailAPIKey != "" {
+		httpx.RegisterRedactedSecret(cfg.EmailAPIKey)
+	}
+
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

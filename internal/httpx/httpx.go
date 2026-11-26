@@ -6,13 +6,16 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
-	"net/netip"
 
 	"github.com/google/uuid"
 )
@@ -81,6 +84,161 @@ func (s *statusResponseWriter) WriteHeader(code int) {
 	s.ResponseWriter.WriteHeader(code)
 }
 
+var (
+	redactedSecretsMu sync.RWMutex
+	redactedSecrets   []string
+	hooksPathRegex    = regexp.MustCompile(`(/hooks/)[^\s/?#]+`)
+)
+
+// RegisterRedactedSecret registers a secret (such as MPESA_CALLBACK_SECRET) that must be redacted from logs.
+func RegisterRedactedSecret(secret string) {
+	trimmed := strings.TrimSpace(secret)
+	if trimmed == "" {
+		return
+	}
+	redactedSecretsMu.Lock()
+	defer redactedSecretsMu.Unlock()
+	for _, s := range redactedSecrets {
+		if s == trimmed {
+			return
+		}
+	}
+	redactedSecrets = append(redactedSecrets, trimmed)
+}
+
+// SanitizePath sanitizes a URL path or path+query string for safe logging:
+// 1. Any path under /hooks/ becomes /hooks/[redacted].
+// 2. Any path containing sensitive tokens (/tickets/{ref}, /pay/{ref}, /reset/..., /verify/...) has the token redacted.
+// 3. Any occurrence of configured or extra callback secrets is redacted ([redacted]).
+func SanitizePath(rawPath string, extraSecrets ...string) string {
+	if rawPath == "" {
+		return ""
+	}
+
+	// Split path and query if present
+	pathOnly := rawPath
+	queryStr := ""
+	if idx := strings.Index(rawPath, "?"); idx != -1 {
+		pathOnly = rawPath[:idx]
+		queryStr = rawPath[idx:]
+	}
+
+	sanitized := pathOnly
+
+	// 1. Any path under /hooks/ must become /hooks/[redacted]
+	if sanitized == "/hooks" || sanitized == "/hooks/" || strings.HasPrefix(sanitized, "/hooks/") {
+		sanitized = "/hooks/[redacted]"
+	} else {
+		// 2. Redact private tokens in routes
+		if strings.HasPrefix(sanitized, "/tickets/") {
+			// /tickets/{ref} or /tickets/{ref}/{seat}/qr.png
+			parts := strings.Split(sanitized, "/")
+			if len(parts) >= 3 && parts[2] != "" {
+				parts[2] = "[redacted]"
+				sanitized = strings.Join(parts, "/")
+			}
+		} else if strings.HasPrefix(sanitized, "/pay/") {
+			// /pay/{ref}, /pay/{ref}/start, /pay/{ref}/status
+			parts := strings.Split(sanitized, "/")
+			if len(parts) >= 3 && parts[2] != "" {
+				parts[2] = "[redacted]"
+				sanitized = strings.Join(parts, "/")
+			}
+		} else if strings.HasPrefix(sanitized, "/account/bookings/") {
+			// /account/bookings/{ref}/cancel
+			parts := strings.Split(sanitized, "/")
+			if len(parts) >= 4 && parts[3] != "" {
+				parts[3] = "[redacted]"
+				sanitized = strings.Join(parts, "/")
+			}
+		} else if strings.HasPrefix(sanitized, "/reset/") ||
+			strings.HasPrefix(sanitized, "/reset-password/") ||
+			strings.HasPrefix(sanitized, "/verify/") ||
+			strings.HasPrefix(sanitized, "/verify-email/") {
+			parts := strings.Split(sanitized, "/")
+			if len(parts) >= 3 && parts[2] != "" {
+				parts[2] = "[redacted]"
+				sanitized = strings.Join(parts, "/")
+			}
+		}
+	}
+
+	// 3. Sanitize query parameters if present
+	if queryStr != "" {
+		sanitized += sanitizeQuery(queryStr, extraSecrets...)
+	}
+
+	// 4. Redact configured callback secrets appearing anywhere (e.g. mistyped URLs)
+	sanitized = redactSecrets(sanitized, extraSecrets...)
+
+	return sanitized
+}
+
+func sanitizeQuery(queryStr string, extraSecrets ...string) string {
+	if queryStr == "" || queryStr == "?" {
+		return queryStr
+	}
+	vals, err := url.ParseQuery(strings.TrimPrefix(queryStr, "?"))
+	if err != nil {
+		return redactSecrets(queryStr, extraSecrets...)
+	}
+	sensitiveKeys := map[string]bool{
+		"token":    true,
+		"secret":   true,
+		"key":      true,
+		"passkey":  true,
+		"code":     true,
+		"password": true,
+		"api_key":  true,
+	}
+	for k := range vals {
+		lowerK := strings.ToLower(k)
+		if sensitiveKeys[lowerK] || strings.Contains(lowerK, "token") || strings.Contains(lowerK, "secret") {
+			vals[k] = []string{"[redacted]"}
+		} else {
+			for i, v := range vals[k] {
+				vals[k][i] = SanitizePath(v, extraSecrets...)
+			}
+		}
+	}
+	return "?" + vals.Encode()
+}
+
+func redactSecrets(s string, extraSecrets ...string) string {
+	// First redact any /hooks/<secret> patterns that might be embedded in text
+	s = hooksPathRegex.ReplaceAllString(s, "${1}[redacted]")
+
+	redactedSecretsMu.RLock()
+	allSecrets := make([]string, len(redactedSecrets), len(redactedSecrets)+len(extraSecrets))
+	copy(allSecrets, redactedSecrets)
+	redactedSecretsMu.RUnlock()
+
+	allSecrets = append(allSecrets, extraSecrets...)
+
+	for _, sec := range allSecrets {
+		trimmed := strings.TrimSpace(sec)
+		if trimmed != "" {
+			s = strings.ReplaceAll(s, trimmed, "[redacted]")
+		}
+	}
+	return s
+}
+
+// SanitizeValue redacts secrets and tokens from error or string values (useful for panic and error logs).
+func SanitizeValue(v any, extraSecrets ...string) any {
+	if v == nil {
+		return nil
+	}
+	switch val := v.(type) {
+	case string:
+		return redactSecrets(val, extraSecrets...)
+	case error:
+		return errors.New(redactSecrets(val.Error(), extraSecrets...))
+	default:
+		return v
+	}
+}
+
 func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +252,7 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 			logger.Info("http request",
 				slog.String("request_id", reqID),
 				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
+				slog.String("path", SanitizePath(r.URL.Path)),
 				slog.Int("status", sw.statusCode),
 				slog.Duration("duration", duration),
 				slog.String("ip", ClientIP(r)),
@@ -111,7 +269,9 @@ func Recoverer(logger *slog.Logger) func(http.Handler) http.Handler {
 					reqID := GetRequestID(r)
 					logger.Error("panic recovered",
 						slog.String("request_id", reqID),
-						slog.Any("error", err),
+						slog.String("method", r.Method),
+						slog.String("path", SanitizePath(r.URL.Path)),
+						slog.Any("error", SanitizeValue(err)),
 					)
 					http.Error(w, "Internal Server Error (Ref: "+reqID+")", http.StatusInternalServerError)
 				}

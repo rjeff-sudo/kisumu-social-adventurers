@@ -29,6 +29,9 @@ type WebhookHandler struct {
 }
 
 func NewWebhookHandler(cfg *config.Config, database *db.DB, audit *audit.Service, notify *notify.Service) *WebhookHandler {
+	if cfg != nil && cfg.MpesaSecretHook != "" {
+		httpx.RegisterRedactedSecret(cfg.MpesaSecretHook)
+	}
 	processor := NewProcessor(cfg, database, audit, notify)
 	return &WebhookHandler{
 		cfg:       cfg,
@@ -66,10 +69,15 @@ func GenerateTicketCode() (string, error) {
 
 func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// 1. Constant-time secret path validation
+	if !strings.HasPrefix(r.URL.Path, "/hooks/") || !strings.HasSuffix(r.URL.Path, "/stk") {
+		slog.Warn("unauthorized webhook attempt", "path", httpx.SanitizePath(r.URL.Path, h.cfg.MpesaSecretHook), "ip", httpx.ClientIP(r))
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
 	secret := strings.TrimPrefix(r.URL.Path, "/hooks/")
 	secret = strings.TrimSuffix(secret, "/stk")
 	if subtle.ConstantTimeCompare([]byte(secret), []byte(h.cfg.MpesaSecretHook)) != 1 {
-		slog.Warn("unauthorized webhook attempt", "path", r.URL.Path, "ip", httpx.ClientIP(r))
+		slog.Warn("unauthorized webhook attempt", "path", httpx.SanitizePath(r.URL.Path, h.cfg.MpesaSecretHook), "ip", httpx.ClientIP(r))
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
