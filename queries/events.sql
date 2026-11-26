@@ -89,3 +89,23 @@ FROM event_staff es
 JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1 AND e.status = 'published'
 ORDER BY e.starts_at DESC;
+
+-- name: GetEventForUpdate :one
+SELECT * FROM events WHERE id = $1 FOR UPDATE;
+
+-- name: UpdateEventDatesAndPostpone :one
+UPDATE events
+   SET starts_at = $2,
+       ends_at = $3,
+       balance_due_at = $4,
+       status = 'postponed',
+       updated_at = now()
+ WHERE id = $1
+ RETURNING *;
+
+-- name: ResetEventSeatsHeld :one
+UPDATE events
+   SET seats_held = 0,
+       updated_at = now()
+ WHERE id = $1
+ RETURNING *;

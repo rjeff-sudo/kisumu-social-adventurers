@@ -81,7 +81,7 @@ func main() {
 	ticketsHandler := tickets.NewHandler(database, engine, auditSvc)
 	supportHandler := support.NewHandler(database.Queries, engine)
 	galleryHandler := gallery.NewHandler(database.Queries, engine)
-	adminHandler := admin.NewHandler(database, engine, auditSvc)
+	adminHandler := admin.NewHandler(database, engine, auditSvc, notifySvc, logger)
 
 	// 4. Background Workers
 	workerMgr := jobs.NewWorkerManager(database, darajaClient, paymentProcessor, auditSvc, notifySvc, logger)
@@ -159,11 +159,14 @@ func main() {
 	mux.HandleFunc("GET /admin/events/new", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowNewEventForm)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.CreateEvent)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/guests.csv", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ExportGuestsCSV)).ServeHTTP)
+	mux.HandleFunc("GET /admin/events/{id}/cancel", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowCancelEventForm)).ServeHTTP)
+	mux.HandleFunc("GET /admin/events/{id}/postpone", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowPostponeEventForm)).ServeHTTP)
 	mux.HandleFunc("GET /admin/bookings", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/reserved", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListReservedBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/attention", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListAttentionQueue)).ServeHTTP)
 	mux.HandleFunc("POST /admin/bookings/{id}/reinstate", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ReinstateBooking)).ServeHTTP)
 	mux.HandleFunc("POST /admin/bookings/{id}/transfer", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.TransferBooking)).ServeHTTP)
+	mux.HandleFunc("POST /admin/refunds/{id}/payout", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RecordRefundPayout)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/countdown", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleCountdown)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/status", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateEventStatus)).ServeHTTP)
 	mux.HandleFunc("GET /admin/payments", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListPayments)).ServeHTTP)

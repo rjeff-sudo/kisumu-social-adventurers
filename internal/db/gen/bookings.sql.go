@@ -57,6 +57,28 @@ func (q *Queries) CheckBookingPaidInvariant(ctx context.Context) ([]CheckBooking
 	return items, nil
 }
 
+const countLiveBookingsForEvent = `-- name: CountLiveBookingsForEvent :one
+SELECT COUNT(*)::bigint as live_count,
+       COALESCE(SUM(paid_kes), 0)::integer as total_paid_kes,
+       COALESCE(SUM(seats), 0)::integer as total_seats
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved', 'pending_payment')
+`
+
+type CountLiveBookingsForEventRow struct {
+	LiveCount    int64
+	TotalPaidKes int32
+	TotalSeats   int32
+}
+
+func (q *Queries) CountLiveBookingsForEvent(ctx context.Context, eventID uuid.UUID) (CountLiveBookingsForEventRow, error) {
+	row := q.db.QueryRow(ctx, countLiveBookingsForEvent, eventID)
+	var i CountLiveBookingsForEventRow
+	err := row.Scan(&i.LiveCount, &i.TotalPaidKes, &i.TotalSeats)
+	return i, err
+}
+
 const createBooking = `-- name: CreateBooking :one
 INSERT INTO bookings (
   reference, user_id, event_id, seats, unit_price_kes,
@@ -390,6 +412,94 @@ func (q *Queries) GetBookingForUpdate(ctx context.Context, id uuid.UUID) (Bookin
 		&i.TermsAcceptedAt,
 	)
 	return i, err
+}
+
+const getLiveBookingsForEventForUpdate = `-- name: GetLiveBookingsForEventForUpdate :many
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, u.email as user_email, u.phone as user_phone
+  FROM bookings b
+  JOIN users u ON b.user_id = u.id
+ WHERE b.event_id = $1
+   AND b.status IN ('confirmed', 'reserved', 'pending_payment')
+ ORDER BY b.created_at ASC
+   FOR UPDATE OF b
+`
+
+type GetLiveBookingsForEventForUpdateRow struct {
+	ID              uuid.UUID
+	Reference       string
+	UserID          uuid.UUID
+	EventID         uuid.UUID
+	Seats           int16
+	UnitPriceKes    int32
+	DiscountKes     int32
+	TotalKes        int32
+	PromoCodeID     pgtype.UUID
+	AdultConfirmed  bool
+	Status          string
+	ExpiresAt       pgtype.Timestamptz
+	ConfirmedAt     pgtype.Timestamptz
+	CancelledAt     pgtype.Timestamptz
+	CancelledBy     pgtype.UUID
+	CancelReason    *string
+	RefundTier      *string
+	RefundDueKes    int32
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
+	Plan            string
+	PaidKes         int32
+	BalanceDueAt    pgtype.Timestamptz
+	TermsVersion    *string
+	TermsAcceptedAt pgtype.Timestamptz
+	UserEmail       string
+	UserPhone       *string
+}
+
+func (q *Queries) GetLiveBookingsForEventForUpdate(ctx context.Context, eventID uuid.UUID) ([]GetLiveBookingsForEventForUpdateRow, error) {
+	rows, err := q.db.Query(ctx, getLiveBookingsForEventForUpdate, eventID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []GetLiveBookingsForEventForUpdateRow
+	for rows.Next() {
+		var i GetLiveBookingsForEventForUpdateRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.UserID,
+			&i.EventID,
+			&i.Seats,
+			&i.UnitPriceKes,
+			&i.DiscountKes,
+			&i.TotalKes,
+			&i.PromoCodeID,
+			&i.AdultConfirmed,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.ConfirmedAt,
+			&i.CancelledAt,
+			&i.CancelledBy,
+			&i.CancelReason,
+			&i.RefundTier,
+			&i.RefundDueKes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
+			&i.UserEmail,
+			&i.UserPhone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const getPendingBookingForUserEvent = `-- name: GetPendingBookingForUserEvent :one
@@ -1102,4 +1212,22 @@ func (q *Queries) UpdateBookingStatus(ctx context.Context, arg UpdateBookingStat
 		&i.TermsAcceptedAt,
 	)
 	return i, err
+}
+
+const updateBookingsBalanceDueForEvent = `-- name: UpdateBookingsBalanceDueForEvent :exec
+UPDATE bookings
+   SET balance_due_at = $2,
+       updated_at = now()
+ WHERE event_id = $1
+   AND status IN ('reserved', 'pending_payment')
+`
+
+type UpdateBookingsBalanceDueForEventParams struct {
+	EventID      uuid.UUID
+	BalanceDueAt pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateBookingsBalanceDueForEvent(ctx context.Context, arg UpdateBookingsBalanceDueForEventParams) error {
+	_, err := q.db.Exec(ctx, updateBookingsBalanceDueForEvent, arg.EventID, arg.BalanceDueAt)
+	return err
 }

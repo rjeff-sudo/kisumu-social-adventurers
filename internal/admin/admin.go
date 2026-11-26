@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/csv"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
@@ -23,13 +25,20 @@ type Handler struct {
 	db     *db.DB
 	engine *web.Engine
 	audit  *audit.Service
+	notify *notify.Service
+	logger *slog.Logger
 }
 
-func NewHandler(database *db.DB, engine *web.Engine, audit *audit.Service) *Handler {
+func NewHandler(database *db.DB, engine *web.Engine, audit *audit.Service, notify *notify.Service, logger *slog.Logger) *Handler {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Handler{
 		db:     database,
 		engine: engine,
 		audit:  audit,
+		notify: notify,
+		logger: logger,
 	}
 }
 
@@ -454,12 +463,102 @@ func (h *Handler) ToggleCountdown(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/events", http.StatusSeeOther)
 }
 
-func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
+func (h *Handler) ShowCancelEventForm(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
-	idStr = strings.TrimSuffix(idStr, "/status")
+	idStr = strings.TrimSuffix(idStr, "/cancel")
+	reqID := httpx.GetRequestID(r)
 
-	eventID, err := uuid.Parse(idStr)
+	eventUUID, err := uuid.Parse(idStr)
 	if err != nil {
+		h.logger.WarnContext(r.Context(), "invalid event uuid for cancellation review", "path", r.URL.Path, "request_id", reqID)
+		http.NotFound(w, r)
+		return
+	}
+
+	event, err := h.db.Queries.GetEventByID(r.Context(), eventUUID)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "event not found for cancellation review", "event_id", eventUUID, "request_id", reqID)
+		http.NotFound(w, r)
+		return
+	}
+
+	counts, err := h.db.Queries.CountLiveBookingsForEvent(r.Context(), eventUUID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to count live bookings for event", "error", err, "event_id", eventUUID, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Failed to load booking summary (Request ID: %s)", reqID), http.StatusInternalServerError)
+		return
+	}
+
+	bookings, err := h.db.Queries.ListBookingsForEventAdmin(r.Context(), eventUUID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to list bookings for event", "error", err, "request_id", reqID)
+		bookings = []gen.ListBookingsForEventAdminRow{}
+	}
+
+	var liveBookings []gen.ListBookingsForEventAdminRow
+	for _, b := range bookings {
+		if b.Status == "confirmed" || b.Status == "reserved" || b.Status == "pending_payment" {
+			liveBookings = append(liveBookings, b)
+		}
+	}
+
+	h.engine.Render(w, r, "admin/event_cancel_confirm", web.PageData{
+		Title:     fmt.Sprintf("Cancel Event: %s | Admin", event.Title),
+		ActiveNav: "admin_events",
+		Data: map[string]any{
+			"Event":          event,
+			"LiveCount":      counts.LiveCount,
+			"TotalSeats":     counts.TotalSeats,
+			"TotalRefundKes": counts.TotalPaidKes,
+			"Bookings":       liveBookings,
+		},
+	})
+}
+
+func (h *Handler) ShowPostponeEventForm(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/postpone")
+	reqID := httpx.GetRequestID(r)
+
+	eventUUID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "invalid event uuid for postpone form", "path", r.URL.Path, "request_id", reqID)
+		http.NotFound(w, r)
+		return
+	}
+
+	event, err := h.db.Queries.GetEventByID(r.Context(), eventUUID)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "event not found for postpone form", "event_id", eventUUID, "request_id", reqID)
+		http.NotFound(w, r)
+		return
+	}
+
+	counts, err := h.db.Queries.CountLiveBookingsForEvent(r.Context(), eventUUID)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to count live bookings for event", "error", err, "event_id", eventUUID, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Failed to load booking summary (Request ID: %s)", reqID), http.StatusInternalServerError)
+		return
+	}
+
+	h.engine.Render(w, r, "admin/event_postpone", web.PageData{
+		Title:     fmt.Sprintf("Postpone Event: %s | Admin", event.Title),
+		ActiveNav: "admin_events",
+		Data: map[string]any{
+			"Event":     event,
+			"LiveCount": counts.LiveCount,
+		},
+	})
+}
+
+func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/refunds/")
+	idStr = strings.TrimSuffix(idStr, "/payout")
+	reqID := httpx.GetRequestID(r)
+
+	refundID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "invalid refund uuid for payout", "path", r.URL.Path, "request_id", reqID)
 		http.NotFound(w, r)
 		return
 	}
@@ -471,42 +570,436 @@ func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Bad request", http.StatusBadRequest)
+		http.Error(w, fmt.Sprintf("Invalid request (Request ID: %s)", reqID), http.StatusBadRequest)
+		return
+	}
+
+	method := strings.TrimSpace(r.FormValue("method"))
+	if method == "" {
+		method = "mpesa"
+	}
+	mpesaCode := strings.TrimSpace(r.FormValue("mpesa_code"))
+	note := strings.TrimSpace(r.FormValue("note"))
+
+	var methodPtr, mpesaCodePtr, notePtr *string
+	methodPtr = &method
+	if mpesaCode != "" {
+		mpesaCodePtr = &mpesaCode
+	}
+	if note != "" {
+		notePtr = &note
+	}
+
+	recordedBy := pgtype.UUID{Bytes: adminUser.ID, Valid: true}
+	refund, err := h.db.Queries.MarkRefundPaid(r.Context(), gen.MarkRefundPaidParams{
+		ID:         refundID,
+		RecordedBy: recordedBy,
+		Method:     methodPtr,
+		MpesaCode:  mpesaCodePtr,
+		Note:       notePtr,
+	})
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), "failed to mark refund paid", "error", err, "refund_id", refundID, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Failed to record refund payout (Request ID: %s)", reqID), http.StatusInternalServerError)
+		return
+	}
+
+	if h.audit != nil {
+		_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "refund_payout_recorded", "refund", refund.ID.String(), nil, map[string]any{
+			"amount_kes": refund.AmountKes,
+			"booking_id": refund.BookingID.String(),
+			"method":     method,
+			"mpesa_code": mpesaCode,
+		}, httpx.ClientIP(r))
+	}
+
+	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
+}
+
+func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/status")
+	reqID := httpx.GetRequestID(r)
+
+	eventID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.logger.WarnContext(r.Context(), "invalid event uuid", "path", r.URL.Path, "request_id", reqID)
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, fmt.Sprintf("Bad request (Request ID: %s)", reqID), http.StatusBadRequest)
 		return
 	}
 
 	newStatus := r.FormValue("status")
 	cancelReason := strings.TrimSpace(r.FormValue("cancel_reason"))
 
-	if newStatus != "draft" && newStatus != "published" && newStatus != "cancelled" && newStatus != "completed" {
-		http.Error(w, "Invalid status", http.StatusBadRequest)
+	if newStatus != "draft" && newStatus != "published" && newStatus != "cancelled" && newStatus != "completed" && newStatus != "postponed" {
+		http.Error(w, fmt.Sprintf("Invalid status '%s' (Request ID: %s)", newStatus, reqID), http.StatusBadRequest)
 		return
 	}
 
-	if newStatus == "cancelled" && cancelReason == "" {
-		cancelReason = "Cancelled by administrator"
-	}
+	loc, _ := time.LoadLocation("Africa/Nairobi")
 
-	var cancelReasonPtr *string
-	if cancelReason != "" {
-		cancelReasonPtr = &cancelReason
-	}
+	switch newStatus {
+	case "draft":
+		counts, err := h.db.Queries.CountLiveBookingsForEvent(r.Context(), eventID)
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to check live bookings for draft revert", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to check event bookings (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
+		if counts.LiveCount > 0 {
+			msg := fmt.Sprintf("Cannot unpublish or move event to draft while there are %d active booking(s). Please cancel or manage existing bookings first.", counts.LiveCount)
+			h.logger.WarnContext(r.Context(), "refused draft status change due to live bookings", "event_id", eventID, "live_count", counts.LiveCount, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("%s (Request ID: %s)", msg, reqID), http.StatusBadRequest)
+			return
+		}
 
-	updated, err := h.db.Queries.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
-		ID:           eventID,
-		Status:       newStatus,
-		CancelReason: cancelReasonPtr,
-	})
-	if err != nil {
-		http.Error(w, "Failed to update event status: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
+		updated, err := h.db.Queries.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
+			ID:           eventID,
+			Status:       "draft",
+			CancelReason: nil,
+		})
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to revert event to draft", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to update event status (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
 
-	if h.audit != nil {
-		_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_status_updated", "event", updated.Slug, nil, map[string]any{
-			"new_status": newStatus,
-			"reason":     cancelReason,
-		}, httpx.ClientIP(r))
+		if h.audit != nil {
+			_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_status_updated", "event", updated.Slug, nil, map[string]any{
+				"new_status": "draft",
+			}, httpx.ClientIP(r))
+		}
+
+	case "completed":
+		event, err := h.db.Queries.GetEventByID(r.Context(), eventID)
+		if err != nil {
+			h.logger.WarnContext(r.Context(), "event not found for completion check", "error", err, "event_id", eventID, "request_id", reqID)
+			http.NotFound(w, r)
+			return
+		}
+
+		endTime := event.StartsAt
+		if event.EndsAt.Valid {
+			endTime = event.EndsAt.Time
+		}
+		if time.Now().UTC().Before(endTime.UTC()) {
+			msg := fmt.Sprintf("Cannot mark event as completed before its conclusion (%s). Event is still upcoming or in progress.", endTime.In(loc).Format("02 Jan 2006 15:04 MST"))
+			h.logger.WarnContext(r.Context(), "refused completed status before end time", "event_id", eventID, "end_time", endTime, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("%s (Request ID: %s)", msg, reqID), http.StatusBadRequest)
+			return
+		}
+
+		updated, err := h.db.Queries.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
+			ID:           eventID,
+			Status:       "completed",
+			CancelReason: nil,
+		})
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to mark event completed", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to update event status (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
+
+		if h.audit != nil {
+			_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_status_updated", "event", updated.Slug, nil, map[string]any{
+				"new_status": "completed",
+			}, httpx.ClientIP(r))
+		}
+
+	case "cancelled":
+		if cancelReason == "" {
+			cancelReason = "Cancelled by KSA management"
+		}
+
+		type memberNotice struct {
+			userID    uuid.UUID
+			email     string
+			phone     string
+			reference string
+			refundKes int32
+		}
+		var noticesToSend []memberNotice
+		var eventTitle string
+
+		err := h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+			// 1. Lock event
+			event, err := q.GetEventForUpdate(r.Context(), eventID)
+			if err != nil {
+				return fmt.Errorf("lock event: %w", err)
+			}
+			eventTitle = event.Title
+
+			// Idempotent: cancelling twice does nothing the second time
+			if event.Status == "cancelled" {
+				return nil
+			}
+
+			// 2. Lock live bookings
+			liveBookings, err := q.GetLiveBookingsForEventForUpdate(r.Context(), eventID)
+			if err != nil {
+				return fmt.Errorf("lock live bookings: %w", err)
+			}
+
+			adminUUID := pgtype.UUID{Bytes: adminUser.ID, Valid: true}
+			tier := "event_cancelled_by_ksa"
+			var totalRefundKes int32
+
+			for _, b := range liveBookings {
+				// Create full due cash refund if paid_kes > 0
+				if b.PaidKes > 0 {
+					_, err := q.CreateCashRefundForBooking(r.Context(), gen.CreateCashRefundForBookingParams{
+						BookingID: b.ID,
+						AmountKes: b.PaidKes,
+						Reason:    cancelReason,
+					})
+					if err != nil {
+						return fmt.Errorf("create refund for booking %s: %w", b.Reference, err)
+					}
+					totalRefundKes += b.PaidKes
+				}
+
+				// Void issued tickets
+				if err := q.VoidTicketsForBooking(r.Context(), b.ID); err != nil {
+					return fmt.Errorf("void tickets for booking %s: %w", b.Reference, err)
+				}
+
+				// Release promo if applied
+				if b.PromoCodeID.Valid {
+					if _, err := q.ReleasePromo(r.Context(), b.PromoCodeID.Bytes); err != nil {
+						return fmt.Errorf("release promo for booking %s: %w", b.Reference, err)
+					}
+				}
+
+				// Update booking to cancelled
+				_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+					ID:           b.ID,
+					Status:       "cancelled",
+					CancelledBy:  adminUUID,
+					CancelReason: &cancelReason,
+					RefundTier:   &tier,
+					RefundDueKes: b.PaidKes,
+				})
+				if err != nil {
+					return fmt.Errorf("cancel booking %s: %w", b.Reference, err)
+				}
+
+				phone := ""
+				if b.UserPhone != nil {
+					phone = *b.UserPhone
+				}
+				noticesToSend = append(noticesToSend, memberNotice{
+					userID:    b.UserID,
+					email:     b.UserEmail,
+					phone:     phone,
+					reference: b.Reference,
+					refundKes: b.PaidKes,
+				})
+			}
+
+			// 3. Reset held seats to 0
+			_, err = q.ResetEventSeatsHeld(r.Context(), eventID)
+			if err != nil {
+				return fmt.Errorf("reset event seats: %w", err)
+			}
+
+			// 4. Update event status
+			_, err = q.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
+				ID:           eventID,
+				Status:       "cancelled",
+				CancelReason: &cancelReason,
+			})
+			if err != nil {
+				return fmt.Errorf("update event to cancelled: %w", err)
+			}
+
+			// 5. Audit log in transaction
+			if h.audit != nil {
+				err = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_cancelled_by_ksa", "event", event.Slug, map[string]any{
+					"previous_status": event.Status,
+				}, map[string]any{
+					"status":             "cancelled",
+					"cancel_reason":      cancelReason,
+					"bookings_cancelled": len(liveBookings),
+					"total_refund_kes":   totalRefundKes,
+				}, httpx.ClientIP(r))
+				if err != nil {
+					return fmt.Errorf("audit log: %w", err)
+				}
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to cancel event in transaction", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to cancel event: an internal error occurred. (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
+
+		// Queue notifications to affected members
+		if h.notify != nil {
+			for _, n := range noticesToSend {
+				h.notify.SendBookingCancelled(r.Context(), n.userID, n.email, n.phone, n.reference, eventTitle, n.refundKes)
+			}
+		}
+
+	case "postponed":
+		newStartsStr := strings.TrimSpace(r.FormValue("new_starts_at"))
+		if newStartsStr == "" {
+			http.Error(w, fmt.Sprintf("New departure date is required (Request ID: %s)", reqID), http.StatusBadRequest)
+			return
+		}
+
+		newStartsAt, err := time.ParseInLocation("2006-01-02T15:04", newStartsStr, loc)
+		if err != nil {
+			h.logger.WarnContext(r.Context(), "invalid new_starts_at date", "value", newStartsStr, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Invalid departure date format (Request ID: %s)", reqID), http.StatusBadRequest)
+			return
+		}
+
+		type postponeNotice struct {
+			userID          uuid.UUID
+			email           string
+			phone           string
+			reference       string
+			oldDate         time.Time
+			newDate         time.Time
+			newBalanceDueAt *time.Time
+		}
+		var noticesToSend []postponeNotice
+		var eventTitle string
+
+		err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+			event, err := q.GetEventForUpdate(r.Context(), eventID)
+			if err != nil {
+				return fmt.Errorf("lock event: %w", err)
+			}
+			eventTitle = event.Title
+
+			var endsAt pgtype.Timestamptz
+			if newEndsStr := strings.TrimSpace(r.FormValue("new_ends_at")); newEndsStr != "" {
+				if t, err := time.ParseInLocation("2006-01-02T15:04", newEndsStr, loc); err == nil {
+					endsAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+				}
+			} else if event.EndsAt.Valid {
+				duration := event.EndsAt.Time.Sub(event.StartsAt)
+				endsAt = pgtype.Timestamptz{Time: newStartsAt.Add(duration).UTC(), Valid: true}
+			}
+
+			var balanceDueAt pgtype.Timestamptz
+			if newBDueStr := strings.TrimSpace(r.FormValue("new_balance_due_at")); newBDueStr != "" {
+				if t, err := time.ParseInLocation("2006-01-02T15:04", newBDueStr, loc); err == nil {
+					balanceDueAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+				}
+			} else if event.AllowInstalments || event.BalanceDueAt.Valid {
+				bTime := newStartsAt.Add(-72 * time.Hour)
+				balanceDueAt = pgtype.Timestamptz{Time: bTime.UTC(), Valid: true}
+			}
+
+			updatedEvent, err := q.UpdateEventDatesAndPostpone(r.Context(), gen.UpdateEventDatesAndPostponeParams{
+				ID:           eventID,
+				StartsAt:     newStartsAt.UTC(),
+				EndsAt:       endsAt,
+				BalanceDueAt: balanceDueAt,
+			})
+			if err != nil {
+				return fmt.Errorf("update event dates and postpone: %w", err)
+			}
+
+			if balanceDueAt.Valid {
+				err = q.UpdateBookingsBalanceDueForEvent(r.Context(), gen.UpdateBookingsBalanceDueForEventParams{
+					EventID:      eventID,
+					BalanceDueAt: balanceDueAt,
+				})
+				if err != nil {
+					return fmt.Errorf("update bookings balance due: %w", err)
+				}
+			}
+
+			liveBookings, err := q.GetLiveBookingsForEventForUpdate(r.Context(), eventID)
+			if err != nil {
+				return fmt.Errorf("get bookings for notice: %w", err)
+			}
+
+			var bDuePtr *time.Time
+			if balanceDueAt.Valid {
+				bDuePtr = &balanceDueAt.Time
+			}
+
+			for _, b := range liveBookings {
+				phone := ""
+				if b.UserPhone != nil {
+					phone = *b.UserPhone
+				}
+				noticesToSend = append(noticesToSend, postponeNotice{
+					userID:          b.UserID,
+					email:           b.UserEmail,
+					phone:           phone,
+					reference:       b.Reference,
+					oldDate:         event.StartsAt,
+					newDate:         newStartsAt,
+					newBalanceDueAt: bDuePtr,
+				})
+			}
+
+			if h.audit != nil {
+				err = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_postponed", "event", updatedEvent.Slug, map[string]any{
+					"previous_starts_at": event.StartsAt,
+					"previous_status":    event.Status,
+				}, map[string]any{
+					"status":             "postponed",
+					"new_starts_at":      newStartsAt,
+					"new_balance_due_at": bDuePtr,
+					"bookings_affected":  len(liveBookings),
+				}, httpx.ClientIP(r))
+				if err != nil {
+					return fmt.Errorf("audit log: %w", err)
+				}
+			}
+
+			return nil
+		})
+
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to postpone event in transaction", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to postpone event: an internal error occurred. (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
+
+		if h.notify != nil {
+			for _, n := range noticesToSend {
+				h.notify.SendEventPostponed(r.Context(), n.userID, n.email, n.phone, n.reference, eventTitle, n.oldDate, n.newDate, n.newBalanceDueAt)
+			}
+		}
+
+	case "published":
+		updated, err := h.db.Queries.UpdateEventStatus(r.Context(), gen.UpdateEventStatusParams{
+			ID:           eventID,
+			Status:       "published",
+			CancelReason: nil,
+		})
+		if err != nil {
+			h.logger.ErrorContext(r.Context(), "failed to publish event", "error", err, "event_id", eventID, "request_id", reqID)
+			http.Error(w, fmt.Sprintf("Failed to publish event (Request ID: %s)", reqID), http.StatusInternalServerError)
+			return
+		}
+
+		if h.audit != nil {
+			_ = h.audit.Log(r.Context(), &adminUser.ID, "admin", "event_status_updated", "event", updated.Slug, nil, map[string]any{
+				"new_status": "published",
+			}, httpx.ClientIP(r))
+		}
 	}
 
 	http.Redirect(w, r, "/admin/events", http.StatusSeeOther)

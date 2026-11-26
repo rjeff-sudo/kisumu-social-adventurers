@@ -101,6 +101,33 @@ func (s *Service) SendBookingCancelled(ctx context.Context, userID uuid.UUID, em
 	}
 }
 
+// SendEventPostponed queues notifications to members when an event is rescheduled.
+func (s *Service) SendEventPostponed(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, oldDate, newDate time.Time, newBalanceDueAt *time.Time) {
+	deadlineStr := ""
+	if newBalanceDueAt != nil {
+		deadlineStr = newBalanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
+	}
+
+	payload := map[string]any{
+		"reference":          reference,
+		"event_title":        eventTitle,
+		"old_date":           oldDate.Format("Monday, 02 Jan 2006"),
+		"new_date":           newDate.Format("Monday, 02 Jan 2006 at 15:04 MST"),
+		"new_balance_due_at": deadlineStr,
+		"note":               "Your booking remains completely valid for the rescheduled date. Your balance deadline has been adjusted accordingly.",
+	}
+
+	if email != "" {
+		emailDedupe := fmt.Sprintf("email:event_postponed:%s:%d", reference, newDate.Unix())
+		_ = s.Queue(ctx, "event_postponed", "email", &userID, email, payload, emailDedupe)
+	}
+
+	if phone != "" {
+		smsDedupe := fmt.Sprintf("sms:event_postponed:%s:%d", reference, newDate.Unix())
+		_ = s.Queue(ctx, "event_postponed", "sms", &userID, phone, payload, smsDedupe)
+	}
+}
+
 
 // SendInstalmentReceived queues instalment receipt notifications with remaining balance and deadline.
 func (s *Service) SendInstalmentReceived(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, paidKes, remainingKes int32, balanceDueAt *time.Time) {

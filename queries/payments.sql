@@ -111,6 +111,16 @@ SET amount_kes = refunds.amount_kes + EXCLUDED.amount_kes,
     updated_at = now()
 RETURNING *;
 
+-- name: CreateCashRefundForBooking :one
+INSERT INTO refunds (booking_id, amount_kes, kind, status, tier, reason)
+VALUES ($1, $2, 'cash', 'due', 'event_cancelled_by_ksa', $3)
+ON CONFLICT (booking_id) WHERE status = 'due' DO UPDATE
+SET amount_kes = refunds.amount_kes + EXCLUDED.amount_kes,
+    reason = EXCLUDED.reason,
+    tier = 'event_cancelled_by_ksa',
+    updated_at = now()
+RETURNING *;
+
 -- name: GetRefundsForBooking :many
 SELECT * FROM refunds WHERE booking_id = $1 ORDER BY created_at DESC;
 

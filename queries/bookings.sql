@@ -148,3 +148,27 @@ JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
 WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0
 ORDER BY b.updated_at DESC;
+
+-- name: GetLiveBookingsForEventForUpdate :many
+SELECT b.*, u.email as user_email, u.phone as user_phone
+  FROM bookings b
+  JOIN users u ON b.user_id = u.id
+ WHERE b.event_id = $1
+   AND b.status IN ('confirmed', 'reserved', 'pending_payment')
+ ORDER BY b.created_at ASC
+   FOR UPDATE OF b;
+
+-- name: CountLiveBookingsForEvent :one
+SELECT COUNT(*)::bigint as live_count,
+       COALESCE(SUM(paid_kes), 0)::integer as total_paid_kes,
+       COALESCE(SUM(seats), 0)::integer as total_seats
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved', 'pending_payment');
+
+-- name: UpdateBookingsBalanceDueForEvent :exec
+UPDATE bookings
+   SET balance_due_at = $2,
+       updated_at = now()
+ WHERE event_id = $1
+   AND status IN ('reserved', 'pending_payment');

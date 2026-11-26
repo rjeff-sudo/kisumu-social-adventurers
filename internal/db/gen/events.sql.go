@@ -238,6 +238,51 @@ func (q *Queries) GetEventBySlug(ctx context.Context, slug string) (Event, error
 	return i, err
 }
 
+const getEventForUpdate = `-- name: GetEventForUpdate :one
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events WHERE id = $1 FOR UPDATE
+`
+
+func (q *Queries) GetEventForUpdate(ctx context.Context, id uuid.UUID) (Event, error) {
+	row := q.db.QueryRow(ctx, getEventForUpdate, id)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.Category,
+		&i.IsTrip,
+		&i.IsAdultOnly,
+		&i.Description,
+		&i.Included,
+		&i.ToBring,
+		&i.LocationName,
+		&i.MeetingPoint,
+		&i.Latitude,
+		&i.Longitude,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.BookingClosesAt,
+		&i.PriceKes,
+		&i.Capacity,
+		&i.SeatsHeld,
+		&i.Status,
+		&i.CancelReason,
+		&i.PublishedAt,
+		&i.CoverKey,
+		&i.CoverAlt,
+		&i.CoverFocalX,
+		&i.CoverFocalY,
+		&i.RefundPolicy,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
+	)
+	return i, err
+}
+
 const holdSeats = `-- name: HoldSeats :one
 UPDATE events
    SET seats_held = seats_held + $2
@@ -650,6 +695,55 @@ func (q *Queries) RemoveEventStaff(ctx context.Context, arg RemoveEventStaffPara
 	return err
 }
 
+const resetEventSeatsHeld = `-- name: ResetEventSeatsHeld :one
+UPDATE events
+   SET seats_held = 0,
+       updated_at = now()
+ WHERE id = $1
+ RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
+`
+
+func (q *Queries) ResetEventSeatsHeld(ctx context.Context, id uuid.UUID) (Event, error) {
+	row := q.db.QueryRow(ctx, resetEventSeatsHeld, id)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.Category,
+		&i.IsTrip,
+		&i.IsAdultOnly,
+		&i.Description,
+		&i.Included,
+		&i.ToBring,
+		&i.LocationName,
+		&i.MeetingPoint,
+		&i.Latitude,
+		&i.Longitude,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.BookingClosesAt,
+		&i.PriceKes,
+		&i.Capacity,
+		&i.SeatsHeld,
+		&i.Status,
+		&i.CancelReason,
+		&i.PublishedAt,
+		&i.CoverKey,
+		&i.CoverAlt,
+		&i.CoverFocalX,
+		&i.CoverFocalY,
+		&i.RefundPolicy,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
+	)
+	return i, err
+}
+
 const toggleEventCountdown = `-- name: ToggleEventCountdown :one
 UPDATE events SET show_countdown = $2, updated_at = now() WHERE id = $1 RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
 `
@@ -772,6 +866,70 @@ func (q *Queries) UpdateEvent(ctx context.Context, arg UpdateEventParams) (Event
 		arg.AllowInstalments,
 		arg.BalanceDueAt,
 		arg.ShowCountdown,
+	)
+	var i Event
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.Category,
+		&i.IsTrip,
+		&i.IsAdultOnly,
+		&i.Description,
+		&i.Included,
+		&i.ToBring,
+		&i.LocationName,
+		&i.MeetingPoint,
+		&i.Latitude,
+		&i.Longitude,
+		&i.StartsAt,
+		&i.EndsAt,
+		&i.BookingClosesAt,
+		&i.PriceKes,
+		&i.Capacity,
+		&i.SeatsHeld,
+		&i.Status,
+		&i.CancelReason,
+		&i.PublishedAt,
+		&i.CoverKey,
+		&i.CoverAlt,
+		&i.CoverFocalX,
+		&i.CoverFocalY,
+		&i.RefundPolicy,
+		&i.CreatedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.AllowInstalments,
+		&i.BalanceDueAt,
+		&i.ShowCountdown,
+	)
+	return i, err
+}
+
+const updateEventDatesAndPostpone = `-- name: UpdateEventDatesAndPostpone :one
+UPDATE events
+   SET starts_at = $2,
+       ends_at = $3,
+       balance_due_at = $4,
+       status = 'postponed',
+       updated_at = now()
+ WHERE id = $1
+ RETURNING id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown
+`
+
+type UpdateEventDatesAndPostponeParams struct {
+	ID           uuid.UUID
+	StartsAt     time.Time
+	EndsAt       pgtype.Timestamptz
+	BalanceDueAt pgtype.Timestamptz
+}
+
+func (q *Queries) UpdateEventDatesAndPostpone(ctx context.Context, arg UpdateEventDatesAndPostponeParams) (Event, error) {
+	row := q.db.QueryRow(ctx, updateEventDatesAndPostpone,
+		arg.ID,
+		arg.StartsAt,
+		arg.EndsAt,
+		arg.BalanceDueAt,
 	)
 	var i Event
 	err := row.Scan(

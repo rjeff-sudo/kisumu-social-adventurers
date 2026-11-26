@@ -15,6 +15,48 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const createCashRefundForBooking = `-- name: CreateCashRefundForBooking :one
+INSERT INTO refunds (booking_id, amount_kes, kind, status, tier, reason)
+VALUES ($1, $2, 'cash', 'due', 'event_cancelled_by_ksa', $3)
+ON CONFLICT (booking_id) WHERE status = 'due' DO UPDATE
+SET amount_kes = refunds.amount_kes + EXCLUDED.amount_kes,
+    reason = EXCLUDED.reason,
+    tier = 'event_cancelled_by_ksa',
+    updated_at = now()
+RETURNING id, booking_id, payment_id, amount_kes, kind, status, tier, reason, method, mpesa_code, voucher_promo_id, note, due_at, paid_at, recorded_by, created_at, updated_at
+`
+
+type CreateCashRefundForBookingParams struct {
+	BookingID uuid.UUID
+	AmountKes int32
+	Reason    string
+}
+
+func (q *Queries) CreateCashRefundForBooking(ctx context.Context, arg CreateCashRefundForBookingParams) (Refund, error) {
+	row := q.db.QueryRow(ctx, createCashRefundForBooking, arg.BookingID, arg.AmountKes, arg.Reason)
+	var i Refund
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.PaymentID,
+		&i.AmountKes,
+		&i.Kind,
+		&i.Status,
+		&i.Tier,
+		&i.Reason,
+		&i.Method,
+		&i.MpesaCode,
+		&i.VoucherPromoID,
+		&i.Note,
+		&i.DueAt,
+		&i.PaidAt,
+		&i.RecordedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createPayment = `-- name: CreatePayment :one
 INSERT INTO payments (booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id)
 VALUES ($1, $2, $3, 'initiated', $4, $5)

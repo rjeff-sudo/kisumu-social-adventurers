@@ -38,15 +38,19 @@
                 <a href="/events/{{.Slug}}" target="_blank" class="text-muted hover:text-ink font-semibold">View</a>
                 
                 {{if eq .Status "published"}}
-                  <!-- Soft-Delete / Archive past event as completed -->
-                  <form method="POST" action="/admin/events/{{.ID}}/status" class="inline" onsubmit="return confirm('Archive this event as Completed?');">
+                  <!-- Postpone / Reschedule -->
+                  <a href="/admin/events/{{.ID}}/postpone" class="text-blue-600 hover:text-blue-800 font-semibold underline text-[11px]">Postpone</a>
+
+                  <!-- Cancel with Impact Review Confirmation -->
+                  <a href="/admin/events/{{.ID}}/cancel" class="text-rose-600 hover:text-rose-800 font-semibold underline text-[11px]">Cancel</a>
+
+                  <!-- Archive past event as completed -->
+                  <form method="POST" action="/admin/events/{{.ID}}/status" class="inline" onsubmit="return confirm('Mark this past event as Completed?');">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                     <input type="hidden" name="status" value="completed">
                     <button type="submit" class="text-slate-600 hover:text-slate-900 font-semibold underline text-[11px]">Archive</button>
                   </form>
-                  <!-- Cancel event with reason -->
-                  <button type="button" onclick="promptCancelEvent('{{.ID}}', '{{.Title}}')" class="text-red-600 hover:text-red-800 font-semibold underline text-[11px]">Cancel</button>
-                {{else if or (eq .Status "completed") (eq .Status "cancelled")}}
+                {{else if or (eq .Status "completed") (eq .Status "cancelled") (eq .Status "postponed")}}
                   <!-- Restore / Republish -->
                   <form method="POST" action="/admin/events/{{.ID}}/status" class="inline" onsubmit="return confirm('Republish this event?');">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">

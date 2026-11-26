@@ -5,7 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,10 +18,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 )
 
@@ -1242,5 +1248,447 @@ func TestGateCheckInConfirmedBooking(t *testing.T) {
 	})
 	if err == nil {
 		t.Errorf("Expected second check-in scan to fail as duplicate, but it succeeded")
+	}
+}
+
+func createTestAdminUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
+	randInt := rand.Intn(1000000)
+	email := fmt.Sprintf("testadmin%d@example.com", randInt)
+	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email:           email,
+		PasswordHash:    "dummy_hash",
+		FullName:        "Test Admin",
+		Phone:           &phone,
+		Role:            "admin",
+		TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create test admin: %v", err)
+	}
+	return user
+}
+
+// 12. Event Status Changes & Production Money Path
+// Cancelling an event with confirmed, reserved, and pending bookings in ONE transaction creates due cash refunds,
+// voids tickets, releases held seats, and is idempotent on repeat calls.
+func TestEventCancellationByKSA(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	member1 := createTestUser(ctx, t, database)
+	member2 := createTestUser(ctx, t, database)
+	member3 := createTestUser(ctx, t, database)
+
+	event := createTestEvent(ctx, t, database, 10, true)
+
+	// Booking 1: Confirmed (5500 KES paid, 1 seat, ticket issued)
+	ref1, _ := booking.GenerateReference()
+	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref1,
+		UserID:          member1.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5500,
+		TotalKes:        5500,
+		PaidKes:         5500,
+		Plan:            "full",
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(1 * time.Hour), Valid: true},
+		TermsVersion:    member1.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create bkg1: %v", err)
+	}
+	createSucceededPayment(ctx, t, database, bkg1.ID, 5500)
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg1.ID,
+		Status:  "confirmed",
+		PaidKes: 5500,
+	})
+	tktCode, _ := booking.GenerateTicketCode()
+	_, err = database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: bkg1.ID,
+		SeatNo:    1,
+		Code:      tktCode,
+	})
+	if err != nil {
+		t.Fatalf("create ticket bkg1: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+
+	// Booking 2: Reserved (3000 KES deposit paid out of 5500 KES, 1 seat)
+	ref2, _ := booking.GenerateReference()
+	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref2,
+		UserID:          member2.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5500,
+		TotalKes:        5500,
+		PaidKes:         3000,
+		Plan:            "instalment",
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(1 * time.Hour), Valid: true},
+		BalanceDueAt:    pgtype.Timestamptz{Time: time.Now().Add(4 * 24 * time.Hour), Valid: true},
+		TermsVersion:    member2.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create bkg2: %v", err)
+	}
+	createSucceededPayment(ctx, t, database, bkg2.ID, 3000)
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg2.ID,
+		Status:  "reserved",
+		PaidKes: 3000,
+	})
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+
+	// Booking 3: Pending Payment (0 KES paid, 1 seat held)
+	ref3, _ := booking.GenerateReference()
+	bkg3, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref3,
+		UserID:          member3.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5500,
+		TotalKes:        5500,
+		PaidKes:         0,
+		Plan:            "full",
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		TermsVersion:    member3.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create bkg3: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+
+	// Verify initial seats_held = 3
+	evBefore, err := database.Queries.GetEventByID(ctx, event.ID)
+	if err != nil || evBefore.SeatsHeld != 3 {
+		t.Fatalf("expected 3 seats held before cancel, got %d (err: %v)", evBefore.SeatsHeld, err)
+	}
+
+	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
+
+	// Admin executes cancellation
+	form := url.Values{}
+	form.Set("status", "cancelled")
+	form.Set("cancel_reason", "Flooding alert on Lake Victoria")
+
+	req := httptest.NewRequest("POST", "/admin/events/"+event.ID.String()+"/status", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.UpdateEventStatus(rec, req)
+
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected redirect StatusSeeOther (303), got %d; body: %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Verify Event status and seats
+	evAfter, err := database.Queries.GetEventByID(ctx, event.ID)
+	if err != nil {
+		t.Fatalf("get event after cancel: %v", err)
+	}
+	if evAfter.Status != "cancelled" {
+		t.Errorf("expected event status 'cancelled', got '%s'", evAfter.Status)
+	}
+	if evAfter.SeatsHeld != 0 {
+		t.Errorf("expected seats_held to be reset to 0, got %d", evAfter.SeatsHeld)
+	}
+
+	// 2. Verify Booking 1 (Confirmed -> Cancelled, 5500 cash refund due, ticket voided)
+	b1, err := database.Queries.GetBookingByID(ctx, bkg1.ID)
+	if err != nil || b1.Status != "cancelled" {
+		t.Errorf("expected bkg1 status 'cancelled', got '%s' (err: %v)", b1.Status, err)
+	}
+	if b1.RefundTier == nil || *b1.RefundTier != "event_cancelled_by_ksa" {
+		t.Errorf("expected bkg1 refund tier 'event_cancelled_by_ksa', got %v", b1.RefundTier)
+	}
+	if b1.RefundDueKes != 5500 {
+		t.Errorf("expected bkg1 refund due 5500, got %d", b1.RefundDueKes)
+	}
+	tkts1, _ := database.Queries.GetTicketsForBooking(ctx, bkg1.ID)
+	if len(tkts1) == 0 || !tkts1[0].VoidedAt.Valid {
+		t.Errorf("expected bkg1 ticket to be voided, got %v", tkts1)
+	}
+	refunds1, _ := database.Queries.GetRefundsForBooking(ctx, bkg1.ID)
+	if len(refunds1) != 1 {
+		t.Fatalf("expected 1 refund row for bkg1, got %d", len(refunds1))
+	}
+	if refunds1[0].Kind != "cash" || refunds1[0].Status != "due" || refunds1[0].AmountKes != 5500 || refunds1[0].Tier == nil || *refunds1[0].Tier != "event_cancelled_by_ksa" {
+		t.Errorf("unexpected refund for bkg1: %+v", refunds1[0])
+	}
+
+	// 3. Verify Booking 2 (Reserved -> Cancelled, 3000 cash refund due)
+	b2, err := database.Queries.GetBookingByID(ctx, bkg2.ID)
+	if err != nil || b2.Status != "cancelled" {
+		t.Errorf("expected bkg2 status 'cancelled', got '%s' (err: %v)", b2.Status, err)
+	}
+	if b2.RefundTier == nil || *b2.RefundTier != "event_cancelled_by_ksa" {
+		t.Errorf("expected bkg2 refund tier 'event_cancelled_by_ksa', got %v", b2.RefundTier)
+	}
+	if b2.RefundDueKes != 3000 {
+		t.Errorf("expected bkg2 refund due 3000, got %d", b2.RefundDueKes)
+	}
+	refunds2, _ := database.Queries.GetRefundsForBooking(ctx, bkg2.ID)
+	if len(refunds2) != 1 {
+		t.Fatalf("expected 1 refund row for bkg2, got %d", len(refunds2))
+	}
+	if refunds2[0].Kind != "cash" || refunds2[0].Status != "due" || refunds2[0].AmountKes != 3000 || refunds2[0].Tier == nil || *refunds2[0].Tier != "event_cancelled_by_ksa" {
+		t.Errorf("unexpected refund for bkg2: %+v", refunds2[0])
+	}
+
+	// 4. Verify Booking 3 (Pending -> Cancelled, 0 refund)
+	b3, err := database.Queries.GetBookingByID(ctx, bkg3.ID)
+	if err != nil || b3.Status != "cancelled" {
+		t.Errorf("expected bkg3 status 'cancelled', got '%s' (err: %v)", b3.Status, err)
+	}
+	refunds3, _ := database.Queries.GetRefundsForBooking(ctx, bkg3.ID)
+	if len(refunds3) != 0 {
+		t.Errorf("expected 0 refunds for pending bkg3 (0 KES paid), got %d", len(refunds3))
+	}
+
+	// 5. Test Idempotency: Cancelling twice does nothing the second time
+	rec2 := httptest.NewRecorder()
+	req2 := httptest.NewRequest("POST", "/admin/events/"+event.ID.String()+"/status", strings.NewReader(form.Encode()))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2 = req2.WithContext(ctxWithUser)
+
+	adminHandler.UpdateEventStatus(rec2, req2)
+	if rec2.Code != http.StatusSeeOther {
+		t.Fatalf("expected second cancel to return 303, got %d", rec2.Code)
+	}
+
+	// Verify refund rows count did not increase
+	refunds1Again, _ := database.Queries.GetRefundsForBooking(ctx, bkg1.ID)
+	if len(refunds1Again) != 1 {
+		t.Errorf("idempotency violation: expected still 1 refund row for bkg1, got %d", len(refunds1Again))
+	}
+	refunds2Again, _ := database.Queries.GetRefundsForBooking(ctx, bkg2.ID)
+	if len(refunds2Again) != 1 {
+		t.Errorf("idempotency violation: expected still 1 refund row for bkg2, got %d", len(refunds2Again))
+	}
+}
+
+func TestEventPostponeMovesBalanceDeadline(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	member := createTestUser(ctx, t, database)
+
+	event := createTestEvent(ctx, t, database, 10, true)
+
+	oldStartsAt := time.Now().Add(7 * 24 * time.Hour).UTC().Truncate(time.Minute)
+	oldBalanceDue := oldStartsAt.Add(-72 * time.Hour)
+
+	_, _ = database.Queries.UpdateEventDatesAndPostpone(ctx, gen.UpdateEventDatesAndPostponeParams{
+		ID:           event.ID,
+		StartsAt:     oldStartsAt,
+		EndsAt:       pgtype.Timestamptz{Valid: false},
+		BalanceDueAt: pgtype.Timestamptz{Time: oldBalanceDue, Valid: true},
+	})
+	// Reset status back to published for test
+	_, _ = database.Queries.UpdateEventStatus(ctx, gen.UpdateEventStatusParams{
+		ID:     event.ID,
+		Status: "published",
+	})
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          member.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5500,
+		TotalKes:        5500,
+		PaidKes:         3000,
+		Plan:            "instalment",
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(1 * time.Hour), Valid: true},
+		BalanceDueAt:    pgtype.Timestamptz{Time: oldBalanceDue, Valid: true},
+		TermsVersion:    member.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	createSucceededPayment(ctx, t, database, bkg.ID, 3000)
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg.ID,
+		Status:  "reserved",
+		PaidKes: 3000,
+	})
+
+	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
+
+	// Postpone event by 7 days
+	loc, _ := time.LoadLocation("Africa/Nairobi")
+	newStarts := time.Now().In(loc).Add(14 * 24 * time.Hour).Truncate(time.Minute)
+	newBalanceDue := newStarts.Add(-72 * time.Hour)
+
+	form := url.Values{}
+	form.Set("status", "postponed")
+	form.Set("new_starts_at", newStarts.Format("2006-01-02T15:04"))
+	form.Set("new_balance_due_at", newBalanceDue.Format("2006-01-02T15:04"))
+	form.Set("cancel_reason", "Logistical road maintenance")
+
+	req := httptest.NewRequest("POST", "/admin/events/"+event.ID.String()+"/status", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.UpdateEventStatus(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected redirect StatusSeeOther (303), got %d; body: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify Event status and new dates
+	evAfter, err := database.Queries.GetEventByID(ctx, event.ID)
+	if err != nil || evAfter.Status != "postponed" {
+		t.Errorf("expected event status 'postponed', got '%s' (err: %v)", evAfter.Status, err)
+	}
+
+	// Verify Booking stays reserved and balance_due_at shifted
+	bkgAfter, err := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get booking after postpone: %v", err)
+	}
+	if bkgAfter.Status != "reserved" {
+		t.Errorf("expected booking to remain 'reserved', got '%s'", bkgAfter.Status)
+	}
+	if !bkgAfter.BalanceDueAt.Valid || !bkgAfter.BalanceDueAt.Time.Equal(newBalanceDue.UTC()) {
+		t.Errorf("expected booking balance_due_at %v, got %v", newBalanceDue.UTC(), bkgAfter.BalanceDueAt.Time)
+	}
+}
+
+func TestRevertToDraftBlockedWithLiveBookings(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	member := createTestUser(ctx, t, database)
+	event := createTestEvent(ctx, t, database, 10, false)
+
+	// Create a live confirmed booking
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          member.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5500,
+		TotalKes:        5500,
+		PaidKes:         5500,
+		Plan:            "full",
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(1 * time.Hour), Valid: true},
+		TermsVersion:    member.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	createSucceededPayment(ctx, t, database, bkg.ID, 5500)
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg.ID,
+		Status:  "confirmed",
+		PaidKes: 5500,
+	})
+
+	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
+
+	form := url.Values{}
+	form.Set("status", "draft")
+
+	req := httptest.NewRequest("POST", "/admin/events/"+event.ID.String()+"/status", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.UpdateEventStatus(rec, req)
+
+	// Must be blocked with 400 Bad Request
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request when reverting event with live bookings to draft, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Cannot unpublish or move event to draft while there are 1 active booking(s)") {
+		t.Errorf("expected clear message in response body, got: %s", rec.Body.String())
+	}
+
+	// Verify event remained published
+	evAfter, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evAfter.Status != "published" {
+		t.Errorf("expected event status to remain 'published', got '%s'", evAfter.Status)
+	}
+}
+
+func TestMarkCompletedBlockedBeforeEventEndTime(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	// Event starting in 7 days (future)
+	event := createTestEvent(ctx, t, database, 10, false)
+
+	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
+
+	form := url.Values{}
+	form.Set("status", "completed")
+
+	req := httptest.NewRequest("POST", "/admin/events/"+event.ID.String()+"/status", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.UpdateEventStatus(rec, req)
+
+	// Must be blocked with 400 Bad Request
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request when completing future event, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "Cannot mark event as completed before its conclusion") {
+		t.Errorf("expected conclusion error message, got: %s", rec.Body.String())
+	}
+
+	// Verify event remained published
+	evAfter, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evAfter.Status != "published" {
+		t.Errorf("expected event status to remain 'published', got '%s'", evAfter.Status)
 	}
 }
