@@ -136,6 +136,19 @@ func TestProductionRejectsEmailProviderLog(t *testing.T) {
 	}
 }
 
+func TestProductionRejectsUnimplementedEmailProvider(t *testing.T) {
+	env := validProductionEnv()
+	env["EMAIL_PROVIDER"] = "smtp"
+
+	_, err := config.LoadWithLookup(mapLookup(env))
+	if err == nil {
+		t.Fatal("expected failure with unimplemented EMAIL_PROVIDER=smtp in production")
+	}
+	if !strings.Contains(err.Error(), "only 'resend' is implemented") {
+		t.Errorf("expected error about unimplemented email provider, got: %v", err)
+	}
+}
+
 func TestProductionRejectsMisspelledEmailFrom(t *testing.T) {
 	env := validProductionEnv()
 	env["EMAIL_FROM"] = "no-reply@kisumusocialadventurers.co.ke" // with 'adventurers'

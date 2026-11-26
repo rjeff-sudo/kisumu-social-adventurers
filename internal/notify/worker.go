@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -44,13 +45,22 @@ func (s *Service) dispatchDue(ctx context.Context) {
 		if err != nil {
 			errStr := err.Error()
 			_ = s.q.MarkNotificationFailed(ctx, gen.MarkNotificationFailedParams{
-				ID:        n.ID,
-				LastError: &errStr,
+				MaxAttempts: int32(s.maxAttempts),
+				LastError:   &errStr,
+				ID:          n.ID,
 			})
-			slog.Warn("notification delivery failed", "id", n.ID, "channel", n.Channel, "to", n.ToAddress, "error", err)
+			if s.isDevLogging() {
+				slog.Warn("notification delivery failed", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "to", n.ToAddress, "error", err)
+			} else {
+				slog.Warn("notification delivery failed", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "result", "failed")
+			}
 		} else {
 			_ = s.q.MarkNotificationSent(ctx, n.ID)
-			slog.Info("notification dispatched successfully", "id", n.ID, "channel", n.Channel, "to", n.ToAddress)
+			if s.isDevLogging() {
+				slog.Info("notification dispatched successfully", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "to", n.ToAddress)
+			} else {
+				slog.Info("notification dispatched successfully", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "result", "sent")
+			}
 		}
 	}
 }
@@ -58,31 +68,61 @@ func (s *Service) dispatchDue(ctx context.Context) {
 func (s *Service) sendOne(ctx context.Context, n gen.Notification) error {
 	switch n.Channel {
 	case "email":
-		return s.sendEmail(n)
+		return s.sendEmail(ctx, n)
 	case "sms":
-		return s.sendSMS(n)
+		return s.sendSMS(ctx, n)
 	default:
 		return fmt.Errorf("unsupported channel: %s", n.Channel)
 	}
 }
 
-func (s *Service) sendEmail(n gen.Notification) error {
-	// If Resend or SMTP configured, deliver; otherwise structured development log
-	slog.Info("DISPATCHING EMAIL",
-		"to", n.ToAddress,
-		"kind", n.Kind,
-		"from", s.cfg.EmailFrom,
-		"payload", string(n.Payload),
-	)
-	return nil
+func (s *Service) sendEmail(ctx context.Context, n gen.Notification) error {
+	if s.cfg != nil && s.cfg.EmailProvider == "resend" {
+		if s.emailSender == nil {
+			return errors.New("resend email sender not configured")
+		}
+		return s.emailSender.SendEmail(ctx, n)
+	}
+
+	if s.cfg != nil && s.cfg.AppEnv == "production" {
+		return fmt.Errorf("unsupported email provider in production: %s", s.cfg.EmailProvider)
+	}
+
+	// In development with EMAIL_PROVIDER=log (dev log allowed)
+	if s.isDevLogging() {
+		slog.Info("DISPATCHING EMAIL (DEV LOG)",
+			"id", n.ID,
+			"to", n.ToAddress,
+			"kind", n.Kind,
+			"from", s.cfg.EmailFrom,
+			"payload", string(n.Payload),
+		)
+		return nil
+	}
+
+	if s.emailSender != nil {
+		return s.emailSender.SendEmail(ctx, n)
+	}
+
+	return errors.New("email sender not configured")
 }
 
-func (s *Service) sendSMS(n gen.Notification) error {
-	// Delivers via Africa's Talking / Twilio SMS gateway or logs in dev
-	slog.Info("DISPATCHING SMS",
-		"to", n.ToAddress,
-		"kind", n.Kind,
-		"payload", string(n.Payload),
-	)
-	return nil
+func (s *Service) sendSMS(ctx context.Context, n gen.Notification) error {
+	// In production, sendSMS must never return nil when no gateway is configured
+	if s.cfg != nil && s.cfg.AppEnv == "production" {
+		return errors.New("sms not configured")
+	}
+
+	// In development with EMAIL_PROVIDER=log
+	if s.isDevLogging() {
+		slog.Info("DISPATCHING SMS (DEV LOG)",
+			"id", n.ID,
+			"to", n.ToAddress,
+			"kind", n.Kind,
+			"payload", string(n.Payload),
+		)
+		return nil
+	}
+
+	return errors.New("sms not configured")
 }

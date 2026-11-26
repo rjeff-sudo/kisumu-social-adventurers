@@ -177,5 +177,67 @@
       </div>
     </div>
   </section>
+
+  <!-- Failed Delivery Notifications -->
+  <section class="space-y-4">
+    <h2 class="text-lg font-outfit font-bold text-ink flex items-center gap-2">
+      <span class="w-3 h-3 rounded-full bg-red-500"></span>
+      <span>Failed Notifications (Email / SMS Delivery Errors)</span>
+    </h2>
+
+    <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-50 text-muted border-b border-slate-200">
+            <tr>
+              <th class="p-4 font-semibold">ID</th>
+              <th class="p-4 font-semibold">Channel</th>
+              <th class="p-4 font-semibold">Kind</th>
+              <th class="p-4 font-semibold">Recipient</th>
+              <th class="p-4 font-semibold">Status</th>
+              <th class="p-4 font-semibold">Attempts</th>
+              <th class="p-4 font-semibold">Last Error</th>
+              <th class="p-4 font-semibold">Next Attempt / Created</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            {{range .Data.Notifications}}
+              <tr class="hover:bg-slate-50 transition">
+                <td class="p-4 font-mono font-bold text-ink">#{{.ID}}</td>
+                <td class="p-4 uppercase font-semibold text-slate-700">{{.Channel}}</td>
+                <td class="p-4 font-mono text-muted text-[11px]">{{.Kind}}</td>
+                <td class="p-4">
+                  <span class="font-bold text-ink block">{{if .UserName}}{{.UserName}}{{else}}Guest{{end}}</span>
+                  <span class="text-[11px] text-muted">{{.ToAddress}}</span>
+                </td>
+                <td class="p-4">
+                  {{if eq .Status "dead"}}
+                    <span class="px-2 py-0.5 rounded-full bg-red-100 text-red-800 text-[10px] font-bold uppercase">Dead</span>
+                  {{else}}
+                    <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-semibold uppercase">{{.Status}}</span>
+                  {{end}}
+                </td>
+                <td class="p-4 font-semibold">{{.Attempts}}</td>
+                <td class="p-4 text-[11px] text-red-600 max-w-xs truncate" title="{{if .LastError}}{{.LastError}}{{end}}">
+                  {{if .LastError}}{{.LastError}}{{else}}-{{end}}
+                </td>
+                <td class="p-4 text-muted text-[11px]">
+                  {{if eq .Status "failed"}}
+                    Retry: {{formatDate .NextAttemptAt}}
+                  {{else}}
+                    {{formatDate .CreatedAt}}
+                  {{end}}
+                </td>
+              </tr>
+            {{else}}
+              <tr>
+                <td colspan="8" class="p-8 text-center text-muted">No failed notifications requiring attention.</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
 </div>
 {{end}}

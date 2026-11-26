@@ -875,6 +875,69 @@ func (q *Queries) ListDueRefundsAdmin(ctx context.Context) ([]ListDueRefundsAdmi
 	return items, nil
 }
 
+const listFailedNotificationsAdmin = `-- name: ListFailedNotificationsAdmin :many
+SELECT n.id, n.kind, n.channel, n.user_id, n.to_address, n.payload, n.status, n.attempts, n.next_attempt_at, n.last_error, n.dedupe_key, n.sent_at, n.created_at, u.full_name as user_name, u.email as user_email
+FROM notifications n
+LEFT JOIN users u ON n.user_id = u.id
+WHERE n.status IN ('failed', 'dead')
+ORDER BY n.created_at DESC
+LIMIT 50
+`
+
+type ListFailedNotificationsAdminRow struct {
+	ID            int64
+	Kind          string
+	Channel       string
+	UserID        pgtype.UUID
+	ToAddress     string
+	Payload       json.RawMessage
+	Status        string
+	Attempts      int16
+	NextAttemptAt time.Time
+	LastError     *string
+	DedupeKey     *string
+	SentAt        pgtype.Timestamptz
+	CreatedAt     time.Time
+	UserName      *string
+	UserEmail     *string
+}
+
+func (q *Queries) ListFailedNotificationsAdmin(ctx context.Context) ([]ListFailedNotificationsAdminRow, error) {
+	rows, err := q.db.Query(ctx, listFailedNotificationsAdmin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFailedNotificationsAdminRow
+	for rows.Next() {
+		var i ListFailedNotificationsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Kind,
+			&i.Channel,
+			&i.UserID,
+			&i.ToAddress,
+			&i.Payload,
+			&i.Status,
+			&i.Attempts,
+			&i.NextAttemptAt,
+			&i.LastError,
+			&i.DedupeKey,
+			&i.SentAt,
+			&i.CreatedAt,
+			&i.UserName,
+			&i.UserEmail,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLodgesAdmin = `-- name: ListLodgesAdmin :many
 SELECT id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at FROM lodges ORDER BY sort_order ASC, name ASC
 `
@@ -1198,20 +1261,21 @@ func (q *Queries) LogAudit(ctx context.Context, arg LogAuditParams) (AuditLog, e
 
 const markNotificationFailed = `-- name: MarkNotificationFailed :exec
 UPDATE notifications SET
-  status = CASE WHEN attempts + 1 >= 8 THEN 'dead' ELSE 'failed' END,
+  status = CASE WHEN attempts + 1 >= $1::int THEN 'dead' ELSE 'failed' END,
   attempts = attempts + 1,
   next_attempt_at = now() + (interval '1 minute' * (attempts + 1) * (attempts + 1)),
   last_error = $2
-WHERE id = $1
+WHERE id = $3
 `
 
 type MarkNotificationFailedParams struct {
-	ID        int64
-	LastError *string
+	MaxAttempts int32
+	LastError   *string
+	ID          int64
 }
 
 func (q *Queries) MarkNotificationFailed(ctx context.Context, arg MarkNotificationFailedParams) error {
-	_, err := q.db.Exec(ctx, markNotificationFailed, arg.ID, arg.LastError)
+	_, err := q.db.Exec(ctx, markNotificationFailed, arg.MaxAttempts, arg.LastError, arg.ID)
 	return err
 }
 

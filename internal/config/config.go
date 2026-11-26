@@ -262,12 +262,14 @@ func (cfg *Config) Validate() error {
 			}
 		}
 
-		// 7. Reject EMAIL_PROVIDER=log in production
+		// 7. Reject EMAIL_PROVIDER=log or unimplemented providers in production
 		if cfg.EmailProvider == "" {
 			errs = append(errs, errors.New("EMAIL_PROVIDER is required in production (e.g. 'resend')"))
 		} else if cfg.EmailProvider == "log" {
 			errs = append(errs, errors.New("EMAIL_PROVIDER cannot be 'log' in production; this leaks reset links and tickets into server logs"))
-		} else if cfg.EmailProvider == "resend" && cfg.EmailAPIKey == "" {
+		} else if cfg.EmailProvider != "resend" {
+			errs = append(errs, fmt.Errorf("unsupported EMAIL_PROVIDER %q in production: only 'resend' is implemented", cfg.EmailProvider))
+		} else if cfg.EmailAPIKey == "" {
 			errs = append(errs, errors.New("EMAIL_API_KEY is required when EMAIL_PROVIDER is 'resend'"))
 		}
 	}

@@ -14,15 +14,36 @@ import (
 )
 
 type Service struct {
-	q   *gen.Queries
-	cfg *config.Config
+	q           *gen.Queries
+	cfg         *config.Config
+	emailSender EmailSender
+	maxAttempts int
 }
 
 func NewService(q *gen.Queries, cfg *config.Config) *Service {
-	return &Service{
-		q:   q,
-		cfg: cfg,
+	s := &Service{
+		q:           q,
+		cfg:         cfg,
+		maxAttempts: 5,
 	}
+	if cfg != nil && cfg.EmailProvider == "resend" {
+		s.emailSender = NewResendClient(cfg.EmailAPIKey, cfg.EmailFrom)
+	}
+	return s
+}
+
+func (s *Service) SetEmailSender(sender EmailSender) {
+	s.emailSender = sender
+}
+
+func (s *Service) SetMaxAttempts(n int) {
+	if n > 0 {
+		s.maxAttempts = n
+	}
+}
+
+func (s *Service) isDevLogging() bool {
+	return s.cfg != nil && s.cfg.AppEnv != "production" && s.cfg.EmailProvider == "log"
 }
 
 // Queue adds an email or SMS notification to the database queue.
@@ -51,11 +72,19 @@ func (s *Service) Queue(ctx context.Context, kind, channel string, userID *uuid.
 		DedupeKey: dedupePtr,
 	})
 	if err != nil {
-		slog.Error("failed to queue notification", "error", err, "kind", kind, "to", toAddress)
+		if s.isDevLogging() {
+			slog.Error("failed to queue notification", "error", err, "kind", kind, "to", toAddress)
+		} else {
+			slog.Error("failed to queue notification", "error", err, "kind", kind, "result", "failed")
+		}
 		return err
 	}
 
-	slog.Info("notification queued", "kind", kind, "channel", channel, "to", toAddress)
+	if s.isDevLogging() {
+		slog.Info("notification queued", "kind", kind, "channel", channel, "to", toAddress)
+	} else {
+		slog.Info("notification queued", "kind", kind, "channel", channel, "result", "queued")
+	}
 	return nil
 }
 

@@ -400,13 +400,19 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 		dueRefunds = []gen.ListDueRefundsAdminRow{}
 	}
 
+	failedNotifications, err := h.db.Queries.ListFailedNotificationsAdmin(r.Context())
+	if err != nil {
+		failedNotifications = []gen.ListFailedNotificationsAdminRow{}
+	}
+
 	h.engine.Render(w, r, "admin/attention", web.PageData{
 		Title:     "Payment & Booking Attention Queue | Admin",
 		ActiveNav: "admin_attention",
 		Data: map[string]any{
-			"Bookings": attentionBookings,
-			"Flagged":  flaggedPayments,
-			"Refunds":  dueRefunds,
+			"Bookings":      attentionBookings,
+			"Flagged":       flaggedPayments,
+			"Refunds":       dueRefunds,
+			"Notifications": failedNotifications,
 		},
 	})
 }

@@ -156,11 +156,19 @@ UPDATE notifications SET status = 'sent', sent_at = now() WHERE id = $1;
 
 -- name: MarkNotificationFailed :exec
 UPDATE notifications SET
-  status = CASE WHEN attempts + 1 >= 8 THEN 'dead' ELSE 'failed' END,
+  status = CASE WHEN attempts + 1 >= @max_attempts::int THEN 'dead' ELSE 'failed' END,
   attempts = attempts + 1,
   next_attempt_at = now() + (interval '1 minute' * (attempts + 1) * (attempts + 1)),
-  last_error = $2
-WHERE id = $1;
+  last_error = @last_error
+WHERE id = @id;
+
+-- name: ListFailedNotificationsAdmin :many
+SELECT n.*, u.full_name as user_name, u.email as user_email
+FROM notifications n
+LEFT JOIN users u ON n.user_id = u.id
+WHERE n.status IN ('failed', 'dead')
+ORDER BY n.created_at DESC
+LIMIT 50;
 
 -- name: LogAudit :one
 INSERT INTO audit_log (actor_id, actor_role, action, entity, entity_id, before, after, ip)
