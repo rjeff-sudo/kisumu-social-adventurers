@@ -9,7 +9,7 @@ import (
 func TestNotifyServiceInitialization(t *testing.T) {
 	cfg := &config.Config{
 		AppBaseURL: "http://localhost:8080",
-		EmailFrom:  "no-reply@kisumusocialadventurers.co.ke",
+		EmailFrom:  "no-reply@kisumusocialadventures.co.ke",
 	}
 	svc := NewService(nil, cfg)
 	if svc == nil {

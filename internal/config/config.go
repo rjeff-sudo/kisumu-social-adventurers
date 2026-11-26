@@ -2,99 +2,277 @@ package config
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
 )
 
+const (
+	DevDatabaseURL      = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
+	DevCallbackSecret   = "devsecret-ksadevtoken-2026"
+	SafaricomSandboxKey = "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919"
+	DefaultEmailFrom    = "no-reply@kisumusocialadventures.co.ke"
+	DefaultDevUploadDir = "./uploads"
+	DefaultLocalBaseURL = "http://localhost:8080"
+	DefaultDevHTTPAddr  = "127.0.0.1:8080"
+)
+
 type Config struct {
-	AppEnv        string
-	AppBaseURL    string
-	HTTPAddr      string
-	DatabaseURL   string
-	CookieName    string
-	SessionIdle   time.Duration
-	SessionMax    time.Duration
-	MpesaEnv      string
-	MpesaKey      string
-	MpesaSecret   string
-	MpesaShortcode string
-	MpesaPasskey  string
-	MpesaTxnType  string
+	AppEnv          string
+	AppBaseURL      string
+	HTTPAddr        string
+	DatabaseURL     string
+	CookieName      string
+	SessionIdle     time.Duration
+	SessionMax      time.Duration
+	MpesaEnv        string
+	MpesaKey        string
+	MpesaSecret     string
+	MpesaShortcode  string
+	MpesaPasskey    string
+	MpesaTxnType    string
 	MpesaSecretHook string
-	EmailProvider string
-	EmailAPIKey   string
-	EmailFrom     string
-	UploadDir     string
-	LogLevel      string
+	EmailProvider   string
+	EmailAPIKey     string
+	EmailFrom       string
+	UploadDir       string
+	LogLevel        string
 }
 
 func Load() (*Config, error) {
 	loadDotEnv(".env")
+	return LoadWithLookup(os.Getenv)
+}
 
-	httpAddr := getEnv("HTTP_ADDR", "")
+func LoadWithLookup(lookup func(string) string) (*Config, error) {
+	get := func(key, defaultVal string) string {
+		if val := lookup(key); val != "" {
+			return val
+		}
+		return defaultVal
+	}
+
+	getInt := func(key string, defaultVal int) int {
+		if val := lookup(key); val != "" {
+			if i, err := strconv.Atoi(val); err == nil {
+				return i
+			}
+		}
+		return defaultVal
+	}
+
+	appEnv := get("APP_ENV", "development")
+	isProd := appEnv == "production"
+
+	// HTTP address
+	httpAddr := lookup("HTTP_ADDR")
 	if httpAddr == "" {
-		if port := os.Getenv("PORT"); port != "" {
+		if port := lookup("PORT"); port != "" {
 			httpAddr = "0.0.0.0:" + port
 		} else {
-			httpAddr = "127.0.0.1:8080"
+			httpAddr = DefaultDevHTTPAddr
 		}
 	}
 
-	appBaseURL := getEnv("APP_BASE_URL", "")
-	if appBaseURL == "" {
-		if renderURL := os.Getenv("RENDER_EXTERNAL_URL"); renderURL != "" {
-			appBaseURL = renderURL
-		} else {
-			appBaseURL = "http://localhost:8080"
+	// App Base URL:
+	// In production, no hardcoded localhost default!
+	var appBaseURL string
+	if isProd {
+		appBaseURL = lookup("APP_BASE_URL")
+	} else {
+		appBaseURL = lookup("APP_BASE_URL")
+		if appBaseURL == "" {
+			if renderURL := lookup("RENDER_EXTERNAL_URL"); renderURL != "" {
+				appBaseURL = renderURL
+			} else {
+				appBaseURL = DefaultLocalBaseURL
+			}
 		}
+	}
+
+	// Database URL:
+	// In production, no hardcoded dev database URL default!
+	var databaseURL string
+	if isProd {
+		databaseURL = lookup("DATABASE_URL")
+	} else {
+		databaseURL = get("DATABASE_URL", DevDatabaseURL)
+	}
+
+	// Safaricom Daraja M-Pesa
+	mpesaEnv := get("MPESA_ENV", "sandbox")
+	mpesaKey := lookup("MPESA_CONSUMER_KEY")
+	mpesaSecret := lookup("MPESA_CONSUMER_SECRET")
+
+	var mpesaShortcode string
+	if isProd {
+		mpesaShortcode = lookup("MPESA_SHORTCODE")
+	} else {
+		mpesaShortcode = get("MPESA_SHORTCODE", "174379")
+	}
+
+	// Passkey:
+	// If mpesaEnv is sandbox, allow default sandbox passkey in dev.
+	// In production, never default to sandbox passkey unless MPESA_ENV=sandbox.
+	var mpesaPasskey string
+	if mpesaEnv == "sandbox" {
+		mpesaPasskey = get("MPESA_PASSKEY", SafaricomSandboxKey)
+	} else {
+		mpesaPasskey = lookup("MPESA_PASSKEY")
+	}
+
+	mpesaTxnType := get("MPESA_TXN_TYPE", "CustomerPayBillOnline")
+
+	// Callback Secret:
+	// In production, no hardcoded dev secret!
+	var mpesaCallbackSecret string
+	if isProd {
+		mpesaCallbackSecret = lookup("MPESA_CALLBACK_SECRET")
+	} else {
+		mpesaCallbackSecret = get("MPESA_CALLBACK_SECRET", DevCallbackSecret)
+	}
+
+	// Email Provider:
+	// In production, no hardcoded "log" default!
+	var emailProvider string
+	if isProd {
+		emailProvider = lookup("EMAIL_PROVIDER")
+	} else {
+		emailProvider = get("EMAIL_PROVIDER", "log")
+	}
+
+	emailAPIKey := lookup("EMAIL_API_KEY")
+
+	// Email From:
+	// In dev: defaults to DefaultEmailFrom ("no-reply@kisumusocialadventures.co.ke")
+	// In prod: must be explicitly provided
+	var emailFrom string
+	if isProd {
+		emailFrom = lookup("EMAIL_FROM")
+	} else {
+		emailFrom = get("EMAIL_FROM", DefaultEmailFrom)
+	}
+
+	// Upload Directory:
+	// In production, no hardcoded dev "./uploads" default!
+	var uploadDir string
+	if isProd {
+		uploadDir = lookup("UPLOAD_DIR")
+	} else {
+		uploadDir = get("UPLOAD_DIR", DefaultDevUploadDir)
 	}
 
 	cfg := &Config{
-		AppEnv:          getEnv("APP_ENV", "development"),
+		AppEnv:          appEnv,
 		AppBaseURL:      appBaseURL,
 		HTTPAddr:        httpAddr,
-		DatabaseURL:     getEnv("DATABASE_URL", "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"),
-		CookieName:      getEnv("SESSION_COOKIE_NAME", "ksa_session"),
-		SessionIdle:     time.Duration(getEnvInt("SESSION_IDLE_DAYS", 30)) * 24 * time.Hour,
-		SessionMax:      time.Duration(getEnvInt("SESSION_MAX_DAYS", 90)) * 24 * time.Hour,
-		MpesaEnv:        getEnv("MPESA_ENV", "sandbox"),
-		MpesaKey:        os.Getenv("MPESA_CONSUMER_KEY"),
-		MpesaSecret:     os.Getenv("MPESA_CONSUMER_SECRET"),
-		MpesaShortcode:  getEnv("MPESA_SHORTCODE", "174379"),
-		MpesaPasskey:    getEnv("MPESA_PASSKEY", "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919"),
-		MpesaTxnType:    getEnv("MPESA_TXN_TYPE", "CustomerPayBillOnline"),
-		MpesaSecretHook: getEnv("MPESA_CALLBACK_SECRET", "devsecret-ksadevtoken-2026"),
-		EmailProvider:   getEnv("EMAIL_PROVIDER", "log"),
-		EmailAPIKey:     os.Getenv("EMAIL_API_KEY"),
-		EmailFrom:       getEnv("EMAIL_FROM", "no-reply@kisumusocialadventurers.co.ke"),
-		UploadDir:       getEnv("UPLOAD_DIR", "./uploads"),
-		LogLevel:        getEnv("LOG_LEVEL", "info"),
+		DatabaseURL:     databaseURL,
+		CookieName:      get("SESSION_COOKIE_NAME", "ksa_session"),
+		SessionIdle:     time.Duration(getInt("SESSION_IDLE_DAYS", 30)) * 24 * time.Hour,
+		SessionMax:      time.Duration(getInt("SESSION_MAX_DAYS", 90)) * 24 * time.Hour,
+		MpesaEnv:        mpesaEnv,
+		MpesaKey:        mpesaKey,
+		MpesaSecret:     mpesaSecret,
+		MpesaShortcode:  mpesaShortcode,
+		MpesaPasskey:    mpesaPasskey,
+		MpesaTxnType:    mpesaTxnType,
+		MpesaSecretHook: mpesaCallbackSecret,
+		EmailProvider:   emailProvider,
+		EmailAPIKey:     emailAPIKey,
+		EmailFrom:       emailFrom,
+		UploadDir:       uploadDir,
+		LogLevel:        get("LOG_LEVEL", "info"),
 	}
 
-	if cfg.DatabaseURL == "" {
-		return nil, fmt.Errorf("DATABASE_URL is required")
+	if err := cfg.Validate(); err != nil {
+		return nil, err
 	}
 
 	return cfg, nil
 }
 
-func getEnv(key, defaultVal string) string {
-	if val := os.Getenv(key); val != "" {
-		return val
-	}
-	return defaultVal
-}
+func (cfg *Config) Validate() error {
+	var errs []error
 
-func getEnvInt(key string, defaultVal int) int {
-	if val := os.Getenv(key); val != "" {
-		if i, err := strconv.Atoi(val); err == nil {
-			return i
+	if cfg.DatabaseURL == "" {
+		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+
+	if cfg.AppEnv == "production" {
+		// 1. Refuse to start unless DATABASE_URL is set to a non-default, secure value
+		if cfg.DatabaseURL == DevDatabaseURL || strings.Contains(cfg.DatabaseURL, "ksa_dev_password") {
+			errs = append(errs, errors.New("DATABASE_URL cannot use insecure development credentials (ksa_dev_password) in production"))
+		}
+
+		// 2. Refuse to start unless APP_BASE_URL is set to non-default, non-localhost
+		if cfg.AppBaseURL == "" {
+			errs = append(errs, errors.New("APP_BASE_URL is required in production"))
+		} else {
+			if cfg.AppBaseURL == DefaultLocalBaseURL || strings.Contains(cfg.AppBaseURL, "localhost") || strings.Contains(cfg.AppBaseURL, "127.0.0.1") {
+				errs = append(errs, fmt.Errorf("APP_BASE_URL cannot use localhost in production (got: %s)", cfg.AppBaseURL))
+			}
+			u, err := url.Parse(cfg.AppBaseURL)
+			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+				errs = append(errs, fmt.Errorf("APP_BASE_URL must be a valid absolute URL (e.g. https://kisumusocialadventures.co.ke), got: %s", cfg.AppBaseURL))
+			}
+		}
+
+		// 3. Refuse to start unless MPESA_CALLBACK_SECRET is set to non-default value
+		if cfg.MpesaSecretHook == "" {
+			errs = append(errs, errors.New("MPESA_CALLBACK_SECRET is required in production"))
+		} else if cfg.MpesaSecretHook == DevCallbackSecret || strings.Contains(cfg.MpesaSecretHook, "devsecret") || strings.Contains(cfg.MpesaSecretHook, "ksadevtoken") {
+			errs = append(errs, errors.New("MPESA_CALLBACK_SECRET cannot use the hardcoded dev secret in production"))
+		} else if len(cfg.MpesaSecretHook) < 16 {
+			errs = append(errs, errors.New("MPESA_CALLBACK_SECRET must be at least 16 characters in production for cryptographic security"))
+		}
+
+		// 4. Refuse to start unless EMAIL_FROM is set to a non-default, properly spelled value
+		if cfg.EmailFrom == "" {
+			errs = append(errs, errors.New("EMAIL_FROM is required in production"))
+		} else if strings.Contains(cfg.EmailFrom, "adventurers") {
+			errs = append(errs, fmt.Errorf("EMAIL_FROM contains misspelled domain 'adventurers'; must use 'kisumusocialadventures.co.ke' (got: %s)", cfg.EmailFrom))
+		}
+
+		// 5. Refuse to start unless UPLOAD_DIR is set to a non-default value
+		if cfg.UploadDir == "" {
+			errs = append(errs, errors.New("UPLOAD_DIR is required in production"))
+		} else if cfg.UploadDir == DefaultDevUploadDir || cfg.UploadDir == "uploads" {
+			errs = append(errs, fmt.Errorf("UPLOAD_DIR cannot use the dev default '%s' in production; must be set to a dedicated absolute path (e.g. /var/data/ksa/uploads)", cfg.UploadDir))
+		}
+
+		// 6. Reject Safaricom sandbox passkey unless MPESA_ENV=sandbox
+		if cfg.MpesaEnv != "sandbox" {
+			if cfg.MpesaPasskey == "" {
+				errs = append(errs, errors.New("MPESA_PASSKEY is required when MPESA_ENV is not sandbox"))
+			} else if cfg.MpesaPasskey == SafaricomSandboxKey {
+				errs = append(errs, errors.New("MPESA_PASSKEY cannot use Safaricom public sandbox passkey in production"))
+			}
+			if cfg.MpesaKey == "" {
+				errs = append(errs, errors.New("MPESA_CONSUMER_KEY is required in production"))
+			}
+			if cfg.MpesaSecret == "" {
+				errs = append(errs, errors.New("MPESA_CONSUMER_SECRET is required in production"))
+			}
+			if cfg.MpesaShortcode == "" {
+				errs = append(errs, errors.New("MPESA_SHORTCODE is required in production"))
+			}
+		}
+
+		// 7. Reject EMAIL_PROVIDER=log in production
+		if cfg.EmailProvider == "" {
+			errs = append(errs, errors.New("EMAIL_PROVIDER is required in production (e.g. 'resend')"))
+		} else if cfg.EmailProvider == "log" {
+			errs = append(errs, errors.New("EMAIL_PROVIDER cannot be 'log' in production; this leaks reset links and tickets into server logs"))
+		} else if cfg.EmailProvider == "resend" && cfg.EmailAPIKey == "" {
+			errs = append(errs, errors.New("EMAIL_API_KEY is required when EMAIL_PROVIDER is 'resend'"))
 		}
 	}
-	return defaultVal
+
+	return errors.Join(errs...)
 }
 
 func loadDotEnv(filenames ...string) {

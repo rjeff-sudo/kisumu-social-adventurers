@@ -106,7 +106,7 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	callbackURL := fmt.Sprintf("%s/hooks/%s/stk", c.cfg.AppBaseURL, c.cfg.MpesaSecretHook)
 	if strings.HasPrefix(callbackURL, "http://") || strings.Contains(callbackURL, "localhost") {
 		// Safaricom Daraja strictly requires an https:// callback URL scheme
-		callbackURL = fmt.Sprintf("https://kisumusocialadventurers.com/hooks/%s/stk", c.cfg.MpesaSecretHook)
+		callbackURL = fmt.Sprintf("https://kisumusocialadventures.co.ke/hooks/%s/stk", c.cfg.MpesaSecretHook)
 	}
 
 	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
