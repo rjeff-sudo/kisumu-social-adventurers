@@ -86,14 +86,30 @@
 
       <div>
         <label class="block text-xs font-semibold text-ink mb-1">Event Description</label>
-        <textarea name="description" rows="4" placeholder="Detail the itinerary, schedule, and experience..." class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700"></textarea>
+        <textarea name="description" rows="4" placeholder="Detail the itinerary, schedule, and experience..." class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">{{.Data.Event.Description}}</textarea>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">What's Included (One item per line)</label>
+          <textarea name="included" rows="4" placeholder="Transport to and from Kisumu&#10;Park entry fees&#10;Professional tour guide&#10;Bottled water and snacks" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 font-mono text-xs">{{range .Data.Event.Included}}{{.}}
+{{end}}</textarea>
+          <span class="text-[11px] text-muted">Enter items provided by KSA, one per line.</span>
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">What to Bring (One item per line)</label>
+          <textarea name="to_bring" rows="4" placeholder="Comfortable hiking shoes&#10;Sunscreen and sunglasses&#10;National ID or Passport&#10;Personal camera" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 font-mono text-xs">{{range .Data.Event.ToBring}}{{.}}
+{{end}}</textarea>
+          <span class="text-[11px] text-muted">Enter items the guest should carry, one per line.</span>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Balance Due Deadline (Optional Override)</label>
-          <input type="datetime-local" name="balance_due_at" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
-          <span class="text-[11px] text-muted">Defaults to 72 hours before departure if left empty.</span>
+          <input type="datetime-local" id="balance_due_at" name="balance_due_at" value="" autocomplete="off" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <span class="text-[11px] text-muted">Defaults to 72 hours before departure if left empty. Leave empty unless a custom cutoff is required.</span>
         </div>
       </div>
 

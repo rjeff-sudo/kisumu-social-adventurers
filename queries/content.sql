@@ -46,15 +46,18 @@ SELECT * FROM lodges WHERE id = $1;
 INSERT INTO lodges (
   slug, name, location, description, amenities, price_from_kes,
   image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-RETURNING *;
+) VALUES (
+  @slug, @name, @location, @description, COALESCE(@amenities::text[], '{}'), @price_from_kes,
+  @image_key, @image_alt, @focal_x, @focal_y, @is_featured, @is_active, @sort_order
+) RETURNING *;
 
 -- name: UpdateLodge :one
 UPDATE lodges SET
-  slug = $2, name = $3, location = $4, description = $5, amenities = $6,
-  price_from_kes = $7, image_key = $8, image_alt = $9, focal_x = $10,
-  focal_y = $11, is_featured = $12, is_active = $13, sort_order = $14
-WHERE id = $1
+  slug = @slug, name = @name, location = @location, description = @description,
+  amenities = COALESCE(@amenities::text[], '{}'),
+  price_from_kes = @price_from_kes, image_key = @image_key, image_alt = @image_alt, focal_x = @focal_x,
+  focal_y = @focal_y, is_featured = @is_featured, is_active = @is_active, sort_order = @sort_order
+WHERE id = @id
 RETURNING *;
 
 -- name: DeleteLodge :exec

@@ -45,20 +45,27 @@ INSERT INTO events (
   cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by,
   allow_instalments, balance_due_at, show_countdown
 ) VALUES (
-  $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24,
-  $25, $26, $27
+  @slug, @title, @category, @is_trip, @is_adult_only, @description,
+  COALESCE(@included::text[], '{}'), COALESCE(@to_bring::text[], '{}'),
+  @location_name, @meeting_point, @latitude, @longitude,
+  @starts_at, @ends_at, @booking_closes_at, @price_kes, @capacity, @status,
+  @cover_key, @cover_alt, @cover_focal_x, @cover_focal_y, @refund_policy, @created_by,
+  @allow_instalments, @balance_due_at, @show_countdown
 ) RETURNING *;
 
 -- name: UpdateEvent :one
 UPDATE events SET
-  slug = $2, title = $3, category = $4, is_trip = $5, is_adult_only = $6,
-  description = $7, included = $8, to_bring = $9, location_name = $10,
-  meeting_point = $11, latitude = $12, longitude = $13, starts_at = $14,
-  ends_at = $15, booking_closes_at = $16, price_kes = $17, capacity = $18,
-  status = $19, cover_key = $20, cover_alt = $21, cover_focal_x = $22,
-  cover_focal_y = $23, refund_policy = $24,
-  allow_instalments = $25, balance_due_at = $26, show_countdown = $27
-WHERE id = $1
+  slug = @slug, title = @title, category = @category, is_trip = @is_trip, is_adult_only = @is_adult_only,
+  description = @description,
+  included = COALESCE(@included::text[], '{}'),
+  to_bring = COALESCE(@to_bring::text[], '{}'),
+  location_name = @location_name,
+  meeting_point = @meeting_point, latitude = @latitude, longitude = @longitude, starts_at = @starts_at,
+  ends_at = @ends_at, booking_closes_at = @booking_closes_at, price_kes = @price_kes, capacity = @capacity,
+  status = @status, cover_key = @cover_key, cover_alt = @cover_alt, cover_focal_x = @cover_focal_x,
+  cover_focal_y = @cover_focal_y, refund_policy = @refund_policy,
+  allow_instalments = @allow_instalments, balance_due_at = @balance_due_at, show_countdown = @show_countdown
+WHERE id = @id
 RETURNING *;
 
 -- name: ToggleEventCountdown :one

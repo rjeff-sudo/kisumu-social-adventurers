@@ -95,9 +95,62 @@ func (h *Handler) ShowNewEventForm(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func parseLines(s string) []string {
+	res := []string{}
+	for _, line := range strings.Split(s, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" {
+			res = append(res, trimmed)
+		}
+	}
+	return res
+}
+
+func (h *Handler) getRequestID(r *http.Request) string {
+	reqID := httpx.GetRequestID(r)
+	if reqID == "" {
+		reqID = r.Header.Get("X-Request-ID")
+	}
+	if reqID == "" {
+		reqID = uuid.NewString()
+	}
+	return reqID
+}
+
+func (h *Handler) respondError(w http.ResponseWriter, r *http.Request, status int, userMsg string, err error) {
+	reqID := h.getRequestID(r)
+	if err != nil {
+		h.logger.ErrorContext(r.Context(), userMsg, "error", err, "request_id", reqID)
+	} else {
+		h.logger.WarnContext(r.Context(), userMsg, "request_id", reqID)
+	}
+	http.Error(w, fmt.Sprintf("%s (Request ID: %s)", userMsg, reqID), status)
+}
+
+func (h *Handler) respondDomainOrInternalError(w http.ResponseWriter, r *http.Request, err error, defaultMsg string) {
+	if err == nil {
+		return
+	}
+	errMsg := err.Error()
+	isInternalDBError := strings.Contains(errMsg, "ERROR:") ||
+		strings.Contains(errMsg, "SQLSTATE") ||
+		strings.Contains(errMsg, "violates") ||
+		strings.Contains(errMsg, "relation") ||
+		strings.Contains(errMsg, "syntax error") ||
+		strings.Contains(errMsg, "driver:") ||
+		strings.Contains(errMsg, "connection") ||
+		strings.Contains(errMsg, "pgx")
+
+	if isInternalDBError {
+		h.respondError(w, r, http.StatusInternalServerError, defaultMsg+". An internal database error occurred.", err)
+	} else {
+		h.respondError(w, r, http.StatusBadRequest, errMsg, err)
+	}
+}
+
 func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "Bad request", http.StatusBadRequest)
+		h.respondError(w, r, http.StatusBadRequest, "Invalid form data submitted", err)
 		return
 	}
 
@@ -109,16 +162,29 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	meetingPoint := strings.TrimSpace(r.FormValue("meeting_point"))
 	price, _ := strconv.Atoi(r.FormValue("price_kes"))
 	capacity, _ := strconv.Atoi(r.FormValue("capacity"))
-	startsAtStr := r.FormValue("starts_at")
+	startsAtStr := strings.TrimSpace(r.FormValue("starts_at"))
 	status := r.FormValue("status")
 	isTrip := r.FormValue("is_trip") == "true" || r.FormValue("is_trip") == "on"
 	isAdultOnly := r.FormValue("is_adult_only") == "true" || r.FormValue("is_adult_only") == "on"
-	coverKey := r.FormValue("cover_key")
+	coverKey := strings.TrimSpace(r.FormValue("cover_key"))
+
+	var coverKeyPtr *string
+	if coverKey != "" {
+		coverKeyPtr = &coverKey
+	}
+
+	included := parseLines(r.FormValue("included"))
+	toBring := parseLines(r.FormValue("to_bring"))
 
 	loc, _ := time.LoadLocation("Africa/Nairobi")
+	if startsAtStr == "" {
+		h.respondError(w, r, http.StatusBadRequest, "Event departure date and time is required", nil)
+		return
+	}
 	startsAt, err := time.ParseInLocation("2006-01-02T15:04", startsAtStr, loc)
 	if err != nil {
-		startsAt = time.Now().Add(7 * 24 * time.Hour)
+		h.respondError(w, r, http.StatusBadRequest, "Invalid departure date and time format (must be YYYY-MM-DDTHH:MM)", err)
+		return
 	}
 
 	user := auth.CurrentUser(r)
@@ -129,11 +195,44 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 
 	allowInstalments := r.FormValue("allow_instalments") == "true" || r.FormValue("allow_instalments") == "on"
 	showCountdown := r.FormValue("show_countdown") == "true" || r.FormValue("show_countdown") == "on"
+
 	var balanceDueAt pgtype.Timestamptz
-	if bDueStr := r.FormValue("balance_due_at"); bDueStr != "" {
-		if t, err := time.ParseInLocation("2006-01-02T15:04", bDueStr, loc); err == nil {
-			balanceDueAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+	if bDueStr := strings.TrimSpace(r.FormValue("balance_due_at")); bDueStr != "" {
+		t, err := time.ParseInLocation("2006-01-02T15:04", bDueStr, loc)
+		if err != nil {
+			h.respondError(w, r, http.StatusBadRequest, "Invalid Balance Due Deadline format (must be YYYY-MM-DDTHH:MM)", err)
+			return
 		}
+		now := time.Now().In(loc)
+		if !t.After(now) {
+			h.respondError(w, r, http.StatusBadRequest, "Balance Due Deadline override must be in the future (after current time)", nil)
+			return
+		}
+		if !t.Before(startsAt) {
+			h.respondError(w, r, http.StatusBadRequest, "Balance Due Deadline override must be before the event departure date and time", nil)
+			return
+		}
+		balanceDueAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+	}
+
+	if title == "" {
+		h.respondError(w, r, http.StatusBadRequest, "Event title is required", nil)
+		return
+	}
+	if slug == "" {
+		h.respondError(w, r, http.StatusBadRequest, "Event slug is required", nil)
+		return
+	}
+	if price < 0 {
+		h.respondError(w, r, http.StatusBadRequest, "Event price must be 0 or positive", nil)
+		return
+	}
+	if capacity <= 0 {
+		h.respondError(w, r, http.StatusBadRequest, "Event capacity must be at least 1 seat", nil)
+		return
+	}
+	if status == "" {
+		status = "published"
 	}
 
 	_, err = h.db.Queries.CreateEvent(r.Context(), gen.CreateEventParams{
@@ -143,20 +242,24 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		IsTrip:           isTrip,
 		IsAdultOnly:      isAdultOnly,
 		Description:      desc,
+		Included:         included,
+		ToBring:          toBring,
 		LocationName:     location,
 		MeetingPoint:     meetingPoint,
 		StartsAt:         startsAt.UTC(),
 		PriceKes:         int32(price),
 		Capacity:         int32(capacity),
 		Status:           status,
-		CoverKey:         &coverKey,
+		CoverKey:         coverKeyPtr,
+		CoverFocalX:      50,
+		CoverFocalY:      50,
 		CreatedBy:        creatorID,
 		AllowInstalments: allowInstalments,
 		BalanceDueAt:     balanceDueAt,
 		ShowCountdown:    showCountdown,
 	})
 	if err != nil {
-		http.Error(w, "Failed to create event: "+err.Error(), http.StatusInternalServerError)
+		h.respondDomainOrInternalError(w, r, err, "Failed to create event")
 		return
 	}
 
@@ -189,7 +292,7 @@ func (h *Handler) ExportGuestsCSV(w http.ResponseWriter, r *http.Request) {
 
 	bookings, err := h.db.Queries.ListBookingsForEventAdmin(r.Context(), eventUUID)
 	if err != nil {
-		http.Error(w, "Failed to load bookings", http.StatusInternalServerError)
+		h.respondError(w, r, http.StatusInternalServerError, "Failed to load event bookings for CSV export", err)
 		return
 	}
 
@@ -357,7 +460,7 @@ func (h *Handler) ReinstateBooking(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		h.respondDomainOrInternalError(w, r, err, "Failed to reinstate booking")
 		return
 	}
 
@@ -382,7 +485,7 @@ func (h *Handler) TransferBooking(w http.ResponseWriter, r *http.Request) {
 
 	targetEmail := strings.ToLower(strings.TrimSpace(r.FormValue("target_email")))
 	if targetEmail == "" || !strings.Contains(targetEmail, "@") {
-		http.Error(w, "Valid target email is required", http.StatusBadRequest)
+		h.respondError(w, r, http.StatusBadRequest, "Valid target email is required", nil)
 		return
 	}
 
@@ -420,7 +523,7 @@ func (h *Handler) TransferBooking(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		h.respondDomainOrInternalError(w, r, err, "Failed to transfer booking")
 		return
 	}
 
@@ -450,7 +553,7 @@ func (h *Handler) ToggleCountdown(w http.ResponseWriter, r *http.Request) {
 		ShowCountdown: showCountdown,
 	})
 	if err != nil {
-		http.Error(w, "Failed to toggle countdown: "+err.Error(), http.StatusInternalServerError)
+		h.respondDomainOrInternalError(w, r, err, "Failed to toggle event countdown")
 		return
 	}
 
@@ -466,7 +569,7 @@ func (h *Handler) ToggleCountdown(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ShowCancelEventForm(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
 	idStr = strings.TrimSuffix(idStr, "/cancel")
-	reqID := httpx.GetRequestID(r)
+	reqID := h.getRequestID(r)
 
 	eventUUID, err := uuid.Parse(idStr)
 	if err != nil {
@@ -518,7 +621,7 @@ func (h *Handler) ShowCancelEventForm(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) ShowPostponeEventForm(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
 	idStr = strings.TrimSuffix(idStr, "/postpone")
-	reqID := httpx.GetRequestID(r)
+	reqID := h.getRequestID(r)
 
 	eventUUID, err := uuid.Parse(idStr)
 	if err != nil {
@@ -554,7 +657,7 @@ func (h *Handler) ShowPostponeEventForm(w http.ResponseWriter, r *http.Request) 
 func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/refunds/")
 	idStr = strings.TrimSuffix(idStr, "/payout")
-	reqID := httpx.GetRequestID(r)
+	reqID := h.getRequestID(r)
 
 	refundID, err := uuid.Parse(idStr)
 	if err != nil {
@@ -619,7 +722,7 @@ func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
 	idStr = strings.TrimSuffix(idStr, "/status")
-	reqID := httpx.GetRequestID(r)
+	reqID := h.getRequestID(r)
 
 	eventID, err := uuid.Parse(idStr)
 	if err != nil {

@@ -123,8 +123,10 @@ const createLodge = `-- name: CreateLodge :one
 INSERT INTO lodges (
   slug, name, location, description, amenities, price_from_kes,
   image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-RETURNING id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at
+) VALUES (
+  $1, $2, $3, $4, COALESCE($5::text[], '{}'), $6,
+  $7, $8, $9, $10, $11, $12, $13
+) RETURNING id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at
 `
 
 type CreateLodgeParams struct {
@@ -1445,15 +1447,15 @@ func (q *Queries) UpdateFaq(ctx context.Context, arg UpdateFaqParams) (Faq, erro
 
 const updateLodge = `-- name: UpdateLodge :one
 UPDATE lodges SET
-  slug = $2, name = $3, location = $4, description = $5, amenities = $6,
-  price_from_kes = $7, image_key = $8, image_alt = $9, focal_x = $10,
-  focal_y = $11, is_featured = $12, is_active = $13, sort_order = $14
-WHERE id = $1
+  slug = $1, name = $2, location = $3, description = $4,
+  amenities = COALESCE($5::text[], '{}'),
+  price_from_kes = $6, image_key = $7, image_alt = $8, focal_x = $9,
+  focal_y = $10, is_featured = $11, is_active = $12, sort_order = $13
+WHERE id = $14
 RETURNING id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at
 `
 
 type UpdateLodgeParams struct {
-	ID           uuid.UUID
 	Slug         string
 	Name         string
 	Location     string
@@ -1467,11 +1469,11 @@ type UpdateLodgeParams struct {
 	IsFeatured   bool
 	IsActive     bool
 	SortOrder    int32
+	ID           uuid.UUID
 }
 
 func (q *Queries) UpdateLodge(ctx context.Context, arg UpdateLodgeParams) (Lodge, error) {
 	row := q.db.QueryRow(ctx, updateLodge,
-		arg.ID,
 		arg.Slug,
 		arg.Name,
 		arg.Location,
@@ -1485,6 +1487,7 @@ func (q *Queries) UpdateLodge(ctx context.Context, arg UpdateLodgeParams) (Lodge
 		arg.IsFeatured,
 		arg.IsActive,
 		arg.SortOrder,
+		arg.ID,
 	)
 	var i Lodge
 	err := row.Scan(
