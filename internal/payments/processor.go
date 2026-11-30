@@ -6,11 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
@@ -35,6 +37,7 @@ const (
 	ResultDuplicate      ProcessResult = "duplicate"
 	ResultUnknownPayment ProcessResult = "unknown_payment"
 	ResultAmountMismatch ProcessResult = "amount_mismatch"
+	ResultPhoneMismatch  ProcessResult = "phone_mismatch"
 	ResultError          ProcessResult = "error"
 )
 
@@ -176,12 +179,15 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			flagReason := fmt.Sprintf("Amount mismatch: expected KES %d, received KES %d", payment.AmountKes, input.AmountPaid)
 			toStatus := "flagged"
 			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
-				ID:            payment.ID,
-				Status:        toStatus,
-				MpesaReceipt:  &input.MpesaReceipt,
-				ResultCode:    &resultCode,
-				ResultDesc:    &resultDesc,
-				FlaggedReason: &flagReason,
+				ID:                payment.ID,
+				Status:            toStatus,
+				MpesaReceipt:      &input.MpesaReceipt,
+				ResultCode:        &resultCode,
+				ResultDesc:        &resultDesc,
+				CallbackAmountKes: &input.AmountPaid,
+				CallbackPhone:     &input.PhonePaid,
+				TransactionAt:     pgtype.Timestamptz{Time: input.TransactionAt, Valid: true},
+				FlaggedReason:     &flagReason,
 			})
 			if err != nil {
 				finalResult = ResultError
@@ -204,14 +210,70 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			return nil
 		}
 
-		// 5. Lock booking FOR UPDATE
+		// 5. Verify phone number matches the payment record (flagged, not rejected)
+		phoneExpected := strings.TrimSpace(payment.Phone)
+		if normExpected, err := auth.NormalizePhone(phoneExpected); err == nil {
+			phoneExpected = normExpected
+		}
+		phoneReceived := strings.TrimSpace(input.PhonePaid)
+		if normReceived, err := auth.NormalizePhone(phoneReceived); err == nil {
+			phoneReceived = normReceived
+		}
+
+		if phoneReceived != "" && phoneExpected != phoneReceived {
+			flagReason := fmt.Sprintf("Phone mismatch: expected %s, received %s", payment.Phone, input.PhonePaid)
+			toStatus := "flagged"
+			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+				ID:                payment.ID,
+				Status:            toStatus,
+				MpesaReceipt:      &input.MpesaReceipt,
+				ResultCode:        &resultCode,
+				ResultDesc:        &resultDesc,
+				CallbackAmountKes: &input.AmountPaid,
+				CallbackPhone:     &input.PhonePaid,
+				TransactionAt:     pgtype.Timestamptz{Time: input.TransactionAt, Valid: true},
+				FlaggedReason:     &flagReason,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("update payment flagged (phone mismatch): %w", err)
+			}
+
+			_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   toStatus,
+				Source:     input.Source,
+				Detail:     jsonDetail(flagReason),
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("log payment event flagged: %w", err)
+			}
+
+			if p.audit != nil {
+				_ = p.audit.Log(ctx, nil, "system", "payment_flagged_phone_mismatch", "payment", payment.ID.String(), nil, map[string]any{
+					"booking_id":     payment.BookingID,
+					"expected_phone": payment.Phone,
+					"received_phone": input.PhonePaid,
+					"amount_kes":     input.AmountPaid,
+					"receipt":        input.MpesaReceipt,
+					"reason":         flagReason,
+				}, input.ClientIP)
+			}
+
+			finalResult = ResultPhoneMismatch
+			return nil
+		}
+
+		// 6. Lock booking FOR UPDATE
 		booking, err := q.GetBookingForUpdate(ctx, payment.BookingID)
 		if err != nil {
 			finalResult = ResultError
 			return fmt.Errorf("lock booking: %w", err)
 		}
 
-		// 6. Check if payment arrived for an already finalized / non-held booking:
+		// 7. Check if payment arrived for an already finalized / non-held booking:
 		// confirmed, cancelled, refunded, needs_refund, or forfeited.
 		// A success callback for these must not re-hold seats or change the booking.
 		if booking.Status == "confirmed" || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited" {
