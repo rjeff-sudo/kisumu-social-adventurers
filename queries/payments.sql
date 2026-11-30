@@ -102,6 +102,14 @@ SET status = $2,
 WHERE id = $1
 RETURNING *;
 
+-- name: ClearPaymentResolution :one
+UPDATE payments
+SET resolved_by = NULL,
+    resolved_at = NULL,
+    resolution_note = $2
+WHERE id = $1
+RETURNING *;
+
 
 -- name: UpdateMpesaCallbackResult :exec
 UPDATE mpesa_callbacks

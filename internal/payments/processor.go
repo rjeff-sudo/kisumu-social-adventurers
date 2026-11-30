@@ -274,9 +274,9 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 		}
 
 		// 7. Check if payment arrived for an already finalized / non-held booking:
-		// confirmed, cancelled, refunded, needs_refund, or forfeited.
+		// confirmed, cancelled, refunded, needs_refund, forfeited, or expired.
 		// A success callback for these must not re-hold seats or change the booking.
-		if booking.Status == "confirmed" || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited" {
+		if booking.Status == "confirmed" || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited" || booking.Status == "expired" {
 			flagReason := "duplicate_or_overpayment"
 			toStatus := "succeeded"
 			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
@@ -293,6 +293,14 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			if err != nil {
 				finalResult = ResultError
 				return fmt.Errorf("update payment succeeded (duplicate_or_overpayment): %w", err)
+			}
+
+			if payment.ResolvedAt.Valid {
+				clearNote := fmt.Sprintf("Late payment received for %s booking %s; queued for refund review", booking.Status, booking.Reference)
+				_, _ = q.ClearPaymentResolution(ctx, gen.ClearPaymentResolutionParams{
+					ID:             payment.ID,
+					ResolutionNote: &clearNote,
+				})
 			}
 
 			// Create a refund-due row
@@ -438,6 +446,16 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 		if err != nil {
 			finalResult = ResultError
 			return fmt.Errorf("update payment succeeded: %w", err)
+		}
+
+		if payment.Status == "failed" || payment.Status == "flagged" {
+			resNote := fmt.Sprintf("M-Pesa callback confirmed payment (Receipt: %s)", input.MpesaReceipt)
+			_, _ = q.ResolvePaymentFlag(ctx, gen.ResolvePaymentFlagParams{
+				ID:             payment.ID,
+				Status:         "succeeded",
+				ResolvedBy:     pgtype.UUID{Valid: false},
+				ResolutionNote: &resNote,
+			})
 		}
 
 		// Log payment status event

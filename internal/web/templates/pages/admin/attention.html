@@ -123,13 +123,20 @@
                 <td class="p-4 font-mono text-ink">{{if .MpesaReceipt}}{{.MpesaReceipt}}{{else}}-{{end}}</td>
                 <td class="p-4 text-[11px] text-rose-800 max-w-xs">{{if .FlaggedReason}}{{.FlaggedReason}}{{else}}-{{end}}</td>
                 <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
-                <td class="p-4">
+                <td class="p-4 flex items-center space-x-1.5">
                   <form method="POST" action="/admin/payments/{{.ID}}/confirm" class="inline" onsubmit="const r = prompt('Enter real M-Pesa receipt from statement:'); if (!r) return false; this.receipt.value = r; const a = prompt('Enter verified received amount (KES):', '{{if .CallbackAmountKes}}{{.CallbackAmountKes}}{{else}}{{.AmountKes}}{{end}}'); if (a) this.amount.value = a; return true;">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                     <input type="hidden" name="receipt" value="">
                     <input type="hidden" name="amount" value="">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
                       Confirm
+                    </button>
+                  </form>
+                  <form method="POST" action="/admin/payments/{{.ID}}/reject" class="inline" onsubmit="const r = prompt('Enter rejection reason (or leave default):', 'Payment not received in M-Pesa statement'); if (r === null) return false; this.reason.value = r; return true;">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="reason" value="">
+                    <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 text-[11px] font-semibold">
+                      Reject
                     </button>
                   </form>
                 </td>

@@ -178,6 +178,7 @@ func main() {
 	mux.HandleFunc("POST /admin/events/{id}/countdown", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleCountdown)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/status", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateEventStatus)).ServeHTTP)
 	mux.HandleFunc("POST /admin/payments/{id}/confirm", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ConfirmFlaggedPayment)).ServeHTTP)
+	mux.HandleFunc("POST /admin/payments/{id}/reject", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RejectFlaggedPayment)).ServeHTTP)
 	mux.HandleFunc("GET /admin/payments", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListPayments)).ServeHTTP)
 
 	// Global Middlewares

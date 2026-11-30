@@ -1108,6 +1108,144 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
 }
 
+// RejectFlaggedPayment rejects or resolves a flagged, initiated or pending payment that was not paid.
+// It sets payment status to failed, unblocks hold expiry and forfeiture, logs an audit trail,
+// and expires the booking hold if expired.
+func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/payments/")
+	idStr = strings.TrimSuffix(idStr, "/reject")
+	idStr = strings.TrimSuffix(idStr, "/resolve")
+
+	paymentID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		return
+	}
+
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	if reason == "" {
+		reason = strings.TrimSpace(r.FormValue("note"))
+	}
+	if reason == "" {
+		reason = "Rejected by admin: payment not received"
+	}
+
+	clientIP := httpx.ClientIP(r)
+
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Lock payment FOR UPDATE
+		payment, err := q.GetPaymentByIDForUpdate(r.Context(), paymentID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errors.New("payment not found")
+			}
+			return fmt.Errorf("lock payment: %w", err)
+		}
+
+		// 2. Allowed statuses: flagged, initiated, pending
+		if payment.Status != "flagged" && payment.Status != "initiated" && payment.Status != "pending" {
+			return fmt.Errorf("payment %s cannot be rejected in status '%s'", paymentID, payment.Status)
+		}
+
+		toStatus := "failed"
+		resNote := reason
+
+		// Update payment status to failed and record resolution
+		nowTime := time.Now()
+		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+			ID:            payment.ID,
+			Status:        toStatus,
+			ResultDesc:    &resNote,
+			TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("update payment status: %w", err)
+		}
+
+		_, err = q.ResolvePaymentFlag(r.Context(), gen.ResolvePaymentFlagParams{
+			ID:             payment.ID,
+			Status:         toStatus,
+			ResolvedBy:     pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			ResolutionNote: &resNote,
+		})
+		if err != nil {
+			return fmt.Errorf("resolve payment flag: %w", err)
+		}
+
+		// Log payment status event
+		_, err = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+			PaymentID:  payment.ID,
+			FromStatus: &payment.Status,
+			ToStatus:   toStatus,
+			Source:     "admin",
+			Detail:     jsonDetail(resNote),
+			CreatedBy:  pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("log payment event: %w", err)
+		}
+
+		// Audit log
+		if h.audit != nil {
+			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "reject_flagged_payment", "payment", payment.ID.String(), map[string]any{
+				"previous_status": payment.Status,
+				"flagged_reason":  payment.FlaggedReason,
+			}, map[string]any{
+				"new_status":          toStatus,
+				"booking_id":          payment.BookingID,
+				"reason":              resNote,
+				"checkout_request_id": payment.CheckoutRequestID,
+			}, clientIP)
+		}
+
+		// Check if the booking hold can now be expired since the blocking payment is failed
+		expiredBookings, err := q.ExpireHeldBookings(r.Context())
+		if err == nil {
+			for _, b := range expiredBookings {
+				_, _ = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
+					ID:        b.EventID,
+					SeatsHeld: int32(b.Seats),
+				})
+				if b.PromoCodeID.Valid {
+					_, _ = q.ReleasePromo(r.Context(), b.PromoCodeID.Bytes)
+				}
+				_, _ = q.ReleaseCreditUsesForBooking(r.Context(), b.ID)
+			}
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		h.respondDomainOrInternalError(w, r, err, "Could not reject payment")
+		return
+	}
+
+	h.logger.Info("rejected flagged payment",
+		slog.String("payment_id", idStr),
+		slog.String("reason", reason),
+		slog.String("admin_id", adminUser.ID.String()),
+	)
+
+	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
+}
+
 func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
