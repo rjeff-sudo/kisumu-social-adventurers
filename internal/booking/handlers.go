@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
@@ -35,6 +38,48 @@ var (
 func jsonDetail(msg string) []byte {
 	b, _ := json.Marshal(map[string]string{"detail": msg})
 	return b
+}
+
+var (
+	bearerRegex  = regexp.MustCompile(`(?i)bearer\s+[a-zA-Z0-9_\-\.]+`)
+	basicRegex   = regexp.MustCompile(`(?i)basic\s+[a-zA-Z0-9+/=]+`)
+	passkeyRegex = regexp.MustCompile(`(?i)(passkey|password|secret|key)=([^&\s]+)`)
+	urlRegex     = regexp.MustCompile(`https?://[^\s"'<>]+`)
+)
+
+func redactErrorText(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := err.Error()
+	s = bearerRegex.ReplaceAllString(s, "Bearer [REDACTED]")
+	s = basicRegex.ReplaceAllString(s, "Basic [REDACTED]")
+	s = passkeyRegex.ReplaceAllString(s, "$1=[REDACTED]")
+	s = urlRegex.ReplaceAllString(s, "[URL REDACTED]")
+	return strings.TrimSpace(s)
+}
+
+func isNetworkOrTimeoutError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "timeout") ||
+		strings.Contains(msg, "connection refused") ||
+		strings.Contains(msg, "connection reset") ||
+		strings.Contains(msg, "eof") ||
+		strings.Contains(msg, "i/o timeout") ||
+		strings.Contains(msg, "context deadline exceeded") ||
+		strings.Contains(msg, "dial tcp") ||
+		strings.Contains(msg, "network is unreachable") ||
+		strings.Contains(msg, "no such host")
 }
 
 type Handler struct {
@@ -487,22 +532,53 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	// 6. Call Daraja STK Push
 	stkResult, err := h.daraja.InitiateSTKPush(r.Context(), normPhone, amountToPay, booking.Reference)
 	if err != nil {
-		// Mark payment failed in DB so booking is not locked forever
-		failDesc := err.Error()
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.New().String()
+		}
+		sanitizedErr := redactErrorText(err)
+		slog.ErrorContext(r.Context(), "stk push initiation error",
+			"error", sanitizedErr,
+			"request_id", reqID,
+			"payment_id", payment.ID,
+		)
+
+		if isNetworkOrTimeoutError(err) {
+			// Network error or timeout: do NOT assume prompt was not sent.
+			// Leave payment status as 'initiated'. If user completes prompt on phone, callback will process it;
+			// otherwise the 3-minute stale worker will flag it for reconciliation.
+			eventDetail := fmt.Sprintf("M-Pesa STK push network timeout: %s", sanitizedErr)
+			_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: nil,
+				ToStatus:   "initiated",
+				Source:     "request",
+				Detail:     jsonDetail(eventDetail),
+			})
+
+			httpx.ErrorJSON(w, http.StatusBadGateway, "stk_network_error",
+				fmt.Sprintf("Network timeout contacting M-Pesa. A payment prompt may still arrive on your phone. If it does, enter your PIN to complete payment. (Request ID: %s)", reqID),
+				reqID)
+			return
+		}
+
+		// Explicit rejection from M-Pesa: mark payment failed so booking is not locked
 		_, _ = h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
 			ID:         payment.ID,
 			Status:     "failed",
-			ResultDesc: &failDesc,
+			ResultDesc: &sanitizedErr,
 		})
 		_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 			PaymentID:  payment.ID,
 			FromStatus: &payment.Status,
 			ToStatus:   "failed",
 			Source:     "request",
-			Detail:     jsonDetail(failDesc),
+			Detail:     jsonDetail(sanitizedErr),
 		})
 
-		httpx.ErrorJSON(w, http.StatusInternalServerError, "stk_failed", err.Error(), httpx.GetRequestID(r))
+		httpx.ErrorJSON(w, http.StatusBadGateway, "stk_failed",
+			fmt.Sprintf("Unable to initiate M-Pesa payment prompt. Please verify your phone number and try again. (Request ID: %s)", reqID),
+			reqID)
 		return
 	}
 

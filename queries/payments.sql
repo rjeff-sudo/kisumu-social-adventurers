@@ -61,6 +61,11 @@ INSERT INTO payment_events (payment_id, from_status, to_status, source, detail, 
 VALUES ($1, $2, $3, $4, $5, $6)
 RETURNING *;
 
+-- name: ListPaymentEventsByPaymentID :many
+SELECT * FROM payment_events
+WHERE payment_id = $1
+ORDER BY created_at ASC;
+
 -- name: SaveMpesaCallback :one
 INSERT INTO mpesa_callbacks (checkout_request_id, payload, source_ip, process_result)
 VALUES ($1, $2, $3, $4)

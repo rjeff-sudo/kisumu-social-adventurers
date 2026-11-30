@@ -626,6 +626,41 @@ func (q *Queries) ListFlaggedPaymentsAdmin(ctx context.Context) ([]ListFlaggedPa
 	return items, nil
 }
 
+const listPaymentEventsByPaymentID = `-- name: ListPaymentEventsByPaymentID :many
+SELECT id, payment_id, from_status, to_status, source, detail, created_by, created_at FROM payment_events
+WHERE payment_id = $1
+ORDER BY created_at ASC
+`
+
+func (q *Queries) ListPaymentEventsByPaymentID(ctx context.Context, paymentID uuid.UUID) ([]PaymentEvent, error) {
+	rows, err := q.db.Query(ctx, listPaymentEventsByPaymentID, paymentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []PaymentEvent
+	for rows.Next() {
+		var i PaymentEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.PaymentID,
+			&i.FromStatus,
+			&i.ToStatus,
+			&i.Source,
+			&i.Detail,
+			&i.CreatedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPaymentsAdmin = `-- name: ListPaymentsAdmin :many
 SELECT p.id, p.booking_id, p.amount_kes, p.phone, p.status, p.merchant_request_id, p.checkout_request_id, p.mpesa_receipt, p.result_code, p.result_desc, p.callback_amount_kes, p.callback_phone, p.transaction_at, p.flagged_reason, p.resolved_by, p.resolved_at, p.resolution_note, p.query_attempts, p.last_queried_at, p.created_at, p.updated_at, p.completed_at, b.reference as booking_ref, u.full_name as user_name
 FROM payments p
