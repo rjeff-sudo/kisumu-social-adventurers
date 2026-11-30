@@ -371,6 +371,19 @@ func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing
 	if err != nil {
 		t.Fatalf("create booking 1: %v", err)
 	}
+	// Succeeded payment to satisfy CheckBookingPaidInvariant
+	rcpt1 := fmt.Sprintf("RCPTBKG1_%d", randInt%100000)
+	pmt1, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg1.ID,
+		AmountKes: 5000,
+		Phone:     *memberUser.Phone,
+	})
+	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:           pmt1.ID,
+		Status:       "succeeded",
+		MpesaReceipt: &rcpt1,
+	})
+
 	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
 		ID:      bkg1.ID,
 		Status:  "confirmed",

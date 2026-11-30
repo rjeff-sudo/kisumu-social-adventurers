@@ -549,7 +549,8 @@ SELECT p.id, p.booking_id, p.amount_kes, p.phone, p.status, p.merchant_request_i
 FROM payments p
 JOIN bookings b ON p.booking_id = b.id
 JOIN users u ON b.user_id = u.id
-WHERE p.status = 'flagged' OR p.flagged_reason IS NOT NULL
+WHERE p.resolved_at IS NULL
+  AND (p.status = 'flagged' OR p.flagged_reason IS NOT NULL)
 ORDER BY p.created_at DESC
 `
 
