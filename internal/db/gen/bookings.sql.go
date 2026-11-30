@@ -167,7 +167,7 @@ WITH due AS (
      AND NOT EXISTS (
        SELECT 1 FROM payments p
         WHERE p.booking_id = b.id
-          AND p.status IN ('initiated', 'pending')
+          AND p.status IN ('initiated', 'pending', 'flagged')
      )
    ORDER BY b.expires_at
    LIMIT 100
@@ -554,7 +554,7 @@ SELECT b.id, b.user_id, b.event_id, b.seats, b.paid_kes, b.promo_code_id, b.bala
    AND NOT EXISTS (
      SELECT 1 FROM payments p
       WHERE p.booking_id = b.id
-        AND p.status IN ('initiated', 'pending')
+        AND p.status IN ('initiated', 'pending', 'flagged')
    )
  ORDER BY b.balance_due_at
  LIMIT 100

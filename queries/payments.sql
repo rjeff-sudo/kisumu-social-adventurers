@@ -6,6 +6,12 @@ RETURNING *;
 -- name: GetPaymentByID :one
 SELECT * FROM payments WHERE id = $1;
 
+-- name: GetPaymentByIDForUpdate :one
+SELECT * FROM payments WHERE id = $1 FOR UPDATE;
+
+-- name: GetPaymentByReceipt :one
+SELECT * FROM payments WHERE mpesa_receipt = $1;
+
 -- name: GetPaymentByCheckoutReqID :one
 SELECT * FROM payments WHERE checkout_request_id = $1;
 

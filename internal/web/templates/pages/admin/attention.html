@@ -100,6 +100,7 @@
               <th class="p-4 font-semibold">Receipt</th>
               <th class="p-4 font-semibold">Flagged Reason</th>
               <th class="p-4 font-semibold">Created</th>
+              <th class="p-4 font-semibold">Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-100">
@@ -113,10 +114,19 @@
                 <td class="p-4 font-mono text-ink">{{if .MpesaReceipt}}{{.MpesaReceipt}}{{else}}-{{end}}</td>
                 <td class="p-4 text-[11px] text-rose-800 max-w-xs">{{if .FlaggedReason}}{{.FlaggedReason}}{{else}}-{{end}}</td>
                 <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
+                <td class="p-4">
+                  <form method="POST" action="/admin/payments/{{.ID}}/confirm" class="inline" onsubmit="const r = prompt('Enter real M-Pesa receipt from statement:'); if (!r) return false; this.receipt.value = r; return true;">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="receipt" value="">
+                    <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
+                      Confirm
+                    </button>
+                  </form>
+                </td>
               </tr>
             {{else}}
               <tr>
-                <td colspan="8" class="p-8 text-center text-muted">No flagged payments pending review.</td>
+                <td colspan="9" class="p-8 text-center text-muted">No flagged payments pending review.</td>
               </tr>
             {{end}}
           </tbody>

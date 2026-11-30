@@ -2,6 +2,8 @@ package admin
 
 import (
 	"encoding/csv"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -18,8 +20,14 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
+
+func jsonDetail(msg string) []byte {
+	b, _ := json.Marshal(map[string]string{"detail": msg})
+	return b
+}
 
 type Handler struct {
 	db     *db.DB
@@ -409,10 +417,11 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 		Title:     "Payment & Booking Attention Queue | Admin",
 		ActiveNav: "admin_attention",
 		Data: map[string]any{
-			"Bookings":      attentionBookings,
-			"Flagged":       flaggedPayments,
-			"Refunds":       dueRefunds,
-			"Notifications": failedNotifications,
+			"Bookings":        attentionBookings,
+			"Flagged":         flaggedPayments,
+			"FlaggedPayments": flaggedPayments,
+			"Refunds":         dueRefunds,
+			"Notifications":   failedNotifications,
 		},
 	})
 }
@@ -721,6 +730,189 @@ func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
 			"mpesa_code": mpesaCode,
 		}, httpx.ClientIP(r))
 	}
+
+	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
+}
+
+func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/payments/")
+	idStr = strings.TrimSuffix(idStr, "/confirm")
+
+	paymentID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid form data", http.StatusBadRequest)
+		return
+	}
+
+	receipt := strings.ToUpper(strings.TrimSpace(r.FormValue("receipt")))
+	if receipt == "" {
+		receipt = strings.ToUpper(strings.TrimSpace(r.FormValue("mpesa_receipt")))
+	}
+	if receipt == "" {
+		h.respondDomainOrInternalError(w, r, errors.New("M-Pesa receipt is required"), "Receipt is required to confirm payment")
+		return
+	}
+
+	clientIP := httpx.ClientIP(r)
+
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Refuse a receipt already used
+		existing, err := q.GetPaymentByReceipt(r.Context(), &receipt)
+		if err == nil && existing.ID != paymentID {
+			return fmt.Errorf("M-Pesa receipt %s has already been used on payment %s", receipt, existing.ID)
+		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check receipt: %w", err)
+		}
+
+		// 2. Lock payment FOR UPDATE
+		payment, err := q.GetPaymentByIDForUpdate(r.Context(), paymentID)
+		if err != nil {
+			return fmt.Errorf("lock payment: %w", err)
+		}
+		if payment.Status != "flagged" {
+			return fmt.Errorf("payment %s is not flagged (status: %s)", paymentID, payment.Status)
+		}
+
+		// 3. Lock booking FOR UPDATE
+		booking, err := q.GetBookingForUpdate(r.Context(), payment.BookingID)
+		if err != nil {
+			return fmt.Errorf("lock booking: %w", err)
+		}
+
+		// 4. Update payment to succeeded
+		toStatus := "succeeded"
+		resNote := "Confirmed by admin after checking M-Pesa statement"
+		nowTime := time.Now()
+		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+			ID:            payment.ID,
+			Status:        toStatus,
+			MpesaReceipt:  &receipt,
+			TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("update payment status succeeded: %w", err)
+		}
+
+		_, err = q.ResolvePaymentFlag(r.Context(), gen.ResolvePaymentFlagParams{
+			ID:             payment.ID,
+			Status:         toStatus,
+			ResolvedBy:     pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			ResolutionNote: &resNote,
+		})
+		if err != nil {
+			return fmt.Errorf("resolve payment flag: %w", err)
+		}
+
+		// 5. Complete booking in one transaction
+		newPaidKes := booking.PaidKes + payment.AmountKes
+		newBookingStatus := "confirmed"
+		if booking.Plan == "instalment" && newPaidKes < booking.TotalKes {
+			newBookingStatus = "reserved"
+		}
+
+		_, err = q.UpdateBookingPaidAndStatus(r.Context(), gen.UpdateBookingPaidAndStatusParams{
+			ID:      booking.ID,
+			Status:  newBookingStatus,
+			PaidKes: newPaidKes,
+		})
+		if err != nil {
+			return fmt.Errorf("update booking: %w", err)
+		}
+
+		// 6. Issue tickets if confirmed (idempotent)
+		if newBookingStatus == "confirmed" {
+			existingTickets, err := q.GetTicketsForBooking(r.Context(), booking.ID)
+			if err != nil {
+				return fmt.Errorf("get tickets: %w", err)
+			}
+			issuedSeats := make(map[int16]bool)
+			for _, t := range existingTickets {
+				issuedSeats[t.SeatNo] = true
+			}
+
+			for seatNo := int16(1); seatNo <= booking.Seats; seatNo++ {
+				if issuedSeats[seatNo] {
+					continue
+				}
+				code, err := payments.GenerateTicketCode()
+				if err != nil {
+					return fmt.Errorf("generate ticket code: %w", err)
+				}
+				_, err = q.CreateTicket(r.Context(), gen.CreateTicketParams{
+					BookingID: booking.ID,
+					SeatNo:    seatNo,
+					Code:      code,
+				})
+				if err != nil {
+					return fmt.Errorf("create ticket seat %d: %w", seatNo, err)
+				}
+			}
+		}
+
+		// 7. Write audit log
+		if h.audit != nil {
+			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "confirm_flagged_payment", "payment", payment.ID.String(), map[string]any{
+				"previous_status": payment.Status,
+				"flagged_reason":  payment.FlaggedReason,
+			}, map[string]any{
+				"new_status":    toStatus,
+				"mpesa_receipt": receipt,
+				"booking_id":    booking.ID,
+				"booking_ref":   booking.Reference,
+				"paid_kes":      newPaidKes,
+			}, clientIP)
+		}
+
+		// 8. Log payment event
+		detailMsg := fmt.Sprintf("Confirmed flagged payment with M-Pesa receipt %s", receipt)
+		_, err = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+			PaymentID:  payment.ID,
+			FromStatus: &payment.Status,
+			ToStatus:   toStatus,
+			Source:     "admin",
+			Detail:     jsonDetail(detailMsg),
+			CreatedBy:  pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			return fmt.Errorf("log payment event: %w", err)
+		}
+
+		// 9. Queue confirmation notification
+		if h.notify != nil && newBookingStatus == "confirmed" {
+			user, _ := q.GetUserByID(r.Context(), booking.UserID)
+			event, _ := q.GetEventByID(r.Context(), booking.EventID)
+			h.notify.SendBookingConfirmed(r.Context(), booking.UserID, user.Email, payment.Phone, booking.Reference, event.Title, int(booking.Seats), newPaidKes)
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		h.respondDomainOrInternalError(w, r, err, "Failed to confirm flagged payment")
+		return
+	}
+
+	h.logger.Info("confirmed flagged payment",
+		slog.String("payment_id", idStr),
+		slog.String("receipt", receipt),
+		slog.String("admin_id", adminUser.ID.String()),
+	)
 
 	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
 }
