@@ -6,7 +6,9 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,11 +19,12 @@ import (
 )
 
 type DarajaClient struct {
-	cfg        *config.Config
-	httpClient *http.Client
-	mu         sync.Mutex
-	token      string
-	tokenExp   time.Time
+	cfg         *config.Config
+	httpClient  *http.Client
+	mu          sync.Mutex
+	token       string
+	tokenExp    time.Time
+	overrideURL string
 }
 
 func NewDarajaClient(cfg *config.Config) *DarajaClient {
@@ -33,7 +36,22 @@ func NewDarajaClient(cfg *config.Config) *DarajaClient {
 	}
 }
 
+func (c *DarajaClient) SetBaseURL(u string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.overrideURL = strings.TrimSuffix(u, "/")
+}
+
+func (c *DarajaClient) SetHTTPClient(client *http.Client) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.httpClient = client
+}
+
 func (c *DarajaClient) baseURL() string {
+	if c.overrideURL != "" {
+		return c.overrideURL
+	}
 	if c.cfg.MpesaEnv == "production" {
 		return "https://api.safaricom.co.ke"
 	}
@@ -49,6 +67,9 @@ func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
 	}
 
 	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
+		if c.cfg.AppEnv == "production" {
+			return "", errors.New("daraja credentials not configured in production")
+		}
 		// Mock token for development when keys not provided
 		c.token = "mock-daraja-token-dev"
 		c.tokenExp = time.Now().Add(50 * time.Minute)
@@ -70,15 +91,20 @@ func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read oauth body: %w", err)
+	}
+
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("daraja oauth returned status %d", resp.StatusCode)
+		return "", fmt.Errorf("daraja oauth returned status %d: %s", resp.StatusCode, string(bodyBytes))
 	}
 
 	var res struct {
 		AccessToken string `json:"access_token"`
 		ExpiresIn   string `json:"expires_in"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return "", err
 	}
 
@@ -94,6 +120,21 @@ type STKPushResult struct {
 }
 
 func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount int32, bookingRef string) (*STKPushResult, error) {
+	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
+		if c.cfg.AppEnv == "production" {
+			return nil, errors.New("daraja credentials not configured in production")
+		}
+		// Development simulation
+		b := make([]byte, 8)
+		_, _ = rand.Read(b)
+		mockCheckoutID := fmt.Sprintf("ws_CO_%s_%x", time.Now().Format("20060102150405"), b)
+		return &STKPushResult{
+			MerchantRequestID: "MOCK-MERCHANT-" + time.Now().Format("20060102150405"),
+			CheckoutRequestID: mockCheckoutID,
+			CustomerMessage:   "Success. Request accepted for processing",
+		}, nil
+	}
+
 	token, err := c.getAccessToken(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("get access token: %w", err)
@@ -104,21 +145,8 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	password := base64.StdEncoding.EncodeToString([]byte(passString))
 
 	callbackURL := fmt.Sprintf("%s/hooks/%s/stk", c.cfg.AppBaseURL, c.cfg.MpesaSecretHook)
-	if strings.HasPrefix(callbackURL, "http://") || strings.Contains(callbackURL, "localhost") {
-		// Safaricom Daraja strictly requires an https:// callback URL scheme
-		callbackURL = fmt.Sprintf("https://kisumusocialadventures.co.ke/hooks/%s/stk", c.cfg.MpesaSecretHook)
-	}
-
-	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
-		// Development simulation
-		b := make([]byte, 8)
-		_, _ = rand.Read(b)
-		mockCheckoutID := fmt.Sprintf("ws_CO_%s_%x", timestamp, b)
-		return &STKPushResult{
-			MerchantRequestID: "MOCK-MERCHANT-" + timestamp,
-			CheckoutRequestID: mockCheckoutID,
-			CustomerMessage:   "Success. Request accepted for processing",
-		}, nil
+	if !strings.HasPrefix(callbackURL, "https://") {
+		return nil, errors.New("daraja callback URL must use https://")
 	}
 
 	shortcodeInt, _ := strconv.Atoi(c.cfg.MpesaShortcode)
@@ -161,6 +189,15 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	}
 	defer resp.Body.Close()
 
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read stk push body: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("daraja stk push returned status %d: %s", resp.StatusCode, string(respBytes))
+	}
+
 	var stkResp struct {
 		MerchantRequestID   string `json:"MerchantRequestID"`
 		CheckoutRequestID   string `json:"CheckoutRequestID"`
@@ -168,11 +205,11 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 		ResponseDescription string `json:"ResponseDescription"`
 		CustomerMessage     string `json:"CustomerMessage"`
 		ErrorCode           string `json:"errorCode"`
-		ErrorMessage         string `json:"errorMessage"`
+		ErrorMessage        string `json:"errorMessage"`
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&stkResp); err != nil {
-		return nil, err
+	if err := json.Unmarshal(respBytes, &stkResp); err != nil {
+		return nil, fmt.Errorf("decode stk push response: %w", err)
 	}
 
 	if stkResp.ResponseCode != "0" {
@@ -193,7 +230,6 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	}, nil
 }
 
-
 type STKQueryResult struct {
 	ResponseCode        string
 	ResponseDescription string
@@ -206,6 +242,9 @@ type STKQueryResult struct {
 
 func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID string) (*STKQueryResult, error) {
 	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
+		if c.cfg.AppEnv == "production" {
+			return nil, errors.New("daraja credentials not configured in production")
+		}
 		// Mock query response for testing
 		return &STKQueryResult{
 			ResponseCode:        "0",
@@ -258,19 +297,51 @@ func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID str
 	}
 	defer resp.Body.Close()
 
-	var qResp struct {
-		ResponseCode        string `json:"ResponseCode"`
-		ResponseDescription string `json:"ResponseDescription"`
-		MerchantRequestID   string `json:"MerchantRequestID"`
-		CheckoutRequestID   string `json:"CheckoutRequestID"`
-		ResultCode          any    `json:"ResultCode"`
-		ResultDesc          string `json:"ResultDesc"`
-		ErrorCode           string `json:"errorCode"`
-		ErrorMessage         string `json:"errorMessage"`
+	respBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read query body: %w", err)
 	}
 
-	if err := json.NewDecoder(resp.Body).Decode(&qResp); err != nil {
-		return nil, err
+	if resp.StatusCode == http.StatusInternalServerError {
+		var errResp struct {
+			ErrorCode    string `json:"errorCode"`
+			ErrorMessage string `json:"errorMessage"`
+		}
+		if json.Unmarshal(respBytes, &errResp) == nil {
+			if errResp.ErrorCode == "500.001.1001" || strings.Contains(strings.ToLower(errResp.ErrorMessage), "being processed") {
+				return &STKQueryResult{
+					CheckoutRequestID: checkoutRequestID,
+					IsPending:         true,
+				}, nil
+			}
+		}
+		lowerBody := strings.ToLower(string(respBytes))
+		if strings.Contains(lowerBody, "500.001.1001") || strings.Contains(lowerBody, "being processed") {
+			return &STKQueryResult{
+				CheckoutRequestID: checkoutRequestID,
+				IsPending:         true,
+			}, nil
+		}
+		return nil, fmt.Errorf("daraja query returned status 500: %s", string(respBytes))
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("daraja query returned status %d: %s", resp.StatusCode, string(respBytes))
+	}
+
+	var qResp struct {
+		ResponseCode        string          `json:"ResponseCode"`
+		ResponseDescription string          `json:"ResponseDescription"`
+		MerchantRequestID   string          `json:"MerchantRequestID"`
+		CheckoutRequestID   string          `json:"CheckoutRequestID"`
+		ResultCode          json.RawMessage `json:"ResultCode"`
+		ResultDesc          string          `json:"ResultDesc"`
+		ErrorCode           string          `json:"errorCode"`
+		ErrorMessage        string          `json:"errorMessage"`
+	}
+
+	if err := json.Unmarshal(respBytes, &qResp); err != nil {
+		return nil, fmt.Errorf("daraja query returned invalid json: %w", err)
 	}
 
 	if qResp.ErrorCode == "500.001.1001" || strings.Contains(strings.ToLower(qResp.ErrorMessage), "being processed") {
@@ -280,12 +351,37 @@ func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID str
 		}, nil
 	}
 
+	if qResp.ResponseCode != "0" {
+		errMsg := qResp.ResponseDescription
+		if errMsg == "" {
+			errMsg = qResp.ErrorMessage
+		}
+		return nil, fmt.Errorf("daraja query returned error ResponseCode %q: %s", qResp.ResponseCode, errMsg)
+	}
+
+	if len(qResp.ResultCode) == 0 || string(qResp.ResultCode) == "null" {
+		return nil, errors.New("daraja query response missing or null ResultCode")
+	}
+
 	var resultCodeInt int
-	switch v := qResp.ResultCode.(type) {
-	case float64:
-		resultCodeInt = int(v)
-	case string:
-		resultCodeInt, _ = strconv.Atoi(v)
+	var parsed bool
+
+	var num float64
+	if err := json.Unmarshal(qResp.ResultCode, &num); err == nil {
+		resultCodeInt = int(num)
+		parsed = true
+	} else {
+		var str string
+		if err := json.Unmarshal(qResp.ResultCode, &str); err == nil {
+			if n, err := strconv.Atoi(str); err == nil {
+				resultCodeInt = n
+				parsed = true
+			}
+		}
+	}
+
+	if !parsed {
+		return nil, fmt.Errorf("daraja query response non-numeric ResultCode: %s", string(qResp.ResultCode))
 	}
 
 	return &STKQueryResult{

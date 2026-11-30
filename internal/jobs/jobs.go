@@ -215,28 +215,22 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 			continue
 		}
 
-		// Definite answer received! Delegate to shared processor
-		// Note: STK query does not always return receipt number; use CheckoutID if empty
-		receipt := checkoutID
+		// Definite answer received!
 		if res.ResultCode == 0 {
-			receipt = "STK-" + checkoutID[len(checkoutID)-10:]
-		}
-
-		// Fetch payment amount from DB to pass to processor
-		pRow, err := m.db.Queries.GetPaymentByID(ctx, item.ID)
-		if err != nil {
+			if err := m.processor.FlagUnconfirmedSuccess(ctx, checkoutID); err != nil {
+				m.logger.Warn("reconciliation flag unconfirmed success notice", slog.Any("error", err), slog.String("checkout_id", checkoutID))
+			} else {
+				m.logger.Info("reconciliation flagged unconfirmed success", slog.String("checkout_id", checkoutID))
+			}
 			continue
 		}
 
+		// Failures and cancellations still go to the shared processor
 		_, procErr := m.processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 			CheckoutRequestID: checkoutID,
 			MerchantRequestID: res.MerchantRequestID,
 			ResultCode:        res.ResultCode,
 			ResultDesc:        res.ResultDesc,
-			MpesaReceipt:      receipt,
-			AmountPaid:        pRow.AmountKes,
-			PhonePaid:         pRow.Phone,
-			TransactionAt:     time.Now(),
 			Source:            "query",
 			ClientIP:          "127.0.0.1",
 		})

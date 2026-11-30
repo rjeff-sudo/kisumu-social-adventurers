@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,11 +46,11 @@ func NewWebhookHandler(cfg *config.Config, database *db.DB, audit *audit.Service
 type StkCallbackPayload struct {
 	Body struct {
 		StkCallback struct {
-			MerchantRequestID string `json:"MerchantRequestID"`
-			CheckoutRequestID string `json:"CheckoutRequestID"`
-			ResultCode        int    `json:"ResultCode"`
-			ResultDesc        string `json:"ResultDesc"`
-			CallbackMetadata  struct {
+			MerchantRequestID string          `json:"MerchantRequestID"`
+			CheckoutRequestID string          `json:"CheckoutRequestID"`
+			ResultCode        json.RawMessage `json:"ResultCode"`
+			ResultDesc        string          `json:"ResultDesc"`
+			CallbackMetadata  *struct {
 				Item []struct {
 					Name  string `json:"Name"`
 					Value any    `json:"Value"`
@@ -100,6 +101,35 @@ func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) 
 	checkoutID := cb.CheckoutRequestID
 	ipStr := httpx.ClientIP(r)
 
+	// Callback with no ResultCode (or null, or non-numeric) gets a 400
+	if len(cb.ResultCode) == 0 || string(cb.ResultCode) == "null" {
+		slog.Warn("webhook payload missing ResultCode", "path", httpx.SanitizePath(r.URL.Path, h.cfg.MpesaSecretHook), "ip", ipStr)
+		http.Error(w, "Missing ResultCode", http.StatusBadRequest)
+		return
+	}
+
+	var resultCodeInt int
+	var resultCodeValid bool
+	var num float64
+	if err := json.Unmarshal(cb.ResultCode, &num); err == nil {
+		resultCodeInt = int(num)
+		resultCodeValid = true
+	} else {
+		var str string
+		if err := json.Unmarshal(cb.ResultCode, &str); err == nil {
+			if n, err := strconv.Atoi(str); err == nil {
+				resultCodeInt = n
+				resultCodeValid = true
+			}
+		}
+	}
+
+	if !resultCodeValid {
+		slog.Warn("webhook payload non-numeric ResultCode", "path", httpx.SanitizePath(r.URL.Path, h.cfg.MpesaSecretHook), "ip", ipStr)
+		http.Error(w, "Invalid ResultCode", http.StatusBadRequest)
+		return
+	}
+
 	// 2. Always store raw callback payload first
 	var callbackID int64
 	savedCallback, err := h.db.Queries.SaveMpesaCallback(r.Context(), gen.SaveMpesaCallbackParams{
@@ -120,41 +150,74 @@ func (h *WebhookHandler) HandleCallback(w http.ResponseWriter, r *http.Request) 
 	var phonePaid string
 	var txnTime time.Time = time.Now()
 
-	for _, item := range cb.CallbackMetadata.Item {
-		switch item.Name {
-		case "MpesaReceiptNumber":
-			if s, ok := item.Value.(string); ok {
-				mpesaReceipt = s
-			}
-		case "Amount":
-			if f, ok := item.Value.(float64); ok {
-				amountPaid = int32(f)
-			}
-		case "PhoneNumber":
-			if f, ok := item.Value.(float64); ok {
-				phonePaid = fmt.Sprintf("%.0f", f)
-			} else if s, ok := item.Value.(string); ok {
-				phonePaid = s
-			}
-		case "TransactionDate":
-			if d, ok := item.Value.(float64); ok {
-				tStr := fmt.Sprintf("%.0f", d)
-				if parsed, err := time.Parse("20060102150405", tStr); err == nil {
-					txnTime = parsed
+	nairobiLoc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		nairobiLoc = time.FixedZone("EAT", 3*3600)
+	}
+
+	if cb.CallbackMetadata != nil {
+		for _, item := range cb.CallbackMetadata.Item {
+			switch item.Name {
+			case "MpesaReceiptNumber":
+				if s, ok := item.Value.(string); ok {
+					mpesaReceipt = strings.TrimSpace(s)
 				}
-			} else if s, ok := item.Value.(string); ok {
-				if parsed, err := time.Parse("20060102150405", s); err == nil {
-					txnTime = parsed
+			case "Amount":
+				if f, ok := item.Value.(float64); ok {
+					amountPaid = int32(f)
+				} else if s, ok := item.Value.(string); ok {
+					if f, err := strconv.ParseFloat(strings.TrimSpace(s), 64); err == nil {
+						amountPaid = int32(f)
+					}
+				}
+			case "PhoneNumber":
+				if f, ok := item.Value.(float64); ok {
+					phonePaid = fmt.Sprintf("%.0f", f)
+				} else if s, ok := item.Value.(string); ok {
+					phonePaid = strings.TrimSpace(s)
+				}
+			case "TransactionDate":
+				var tStr string
+				if d, ok := item.Value.(float64); ok {
+					tStr = fmt.Sprintf("%.0f", d)
+				} else if s, ok := item.Value.(string); ok {
+					tStr = strings.TrimSpace(s)
+				}
+				if tStr != "" {
+					if parsed, err := time.ParseInLocation("20060102150405", tStr, nairobiLoc); err == nil {
+						txnTime = parsed
+					}
 				}
 			}
 		}
+	}
+
+	// A success callback without a receipt or amount is stored and not processed.
+	if resultCodeInt == 0 && (mpesaReceipt == "" || amountPaid <= 0) {
+		slog.Warn("success callback missing receipt or amount, stored without processing",
+			"checkout_id", checkoutID,
+			"receipt", mpesaReceipt,
+			"amount", amountPaid,
+		)
+		if callbackID != 0 {
+			resStr := "unprocessed_missing_data"
+			_ = h.db.Queries.UpdateMpesaCallbackResult(r.Context(), gen.UpdateMpesaCallbackResultParams{
+				ID:            callbackID,
+				ProcessResult: &resStr,
+			})
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"ResultCode": 0,
+			"ResultDesc": "Accepted",
+		})
+		return
 	}
 
 	// 4. Delegate to the single shared processor function
 	procResult, err := h.processor.ProcessPaymentResult(r.Context(), PaymentInput{
 		CheckoutRequestID: checkoutID,
 		MerchantRequestID: cb.MerchantRequestID,
-		ResultCode:        cb.ResultCode,
+		ResultCode:        resultCodeInt,
 		ResultDesc:        cb.ResultDesc,
 		MpesaReceipt:      mpesaReceipt,
 		AmountPaid:        amountPaid,

@@ -70,3 +70,44 @@ func TestWebhookUnauthorizedAttemptLogRedaction(t *testing.T) {
 		t.Errorf("expected logs to contain sanitized path /hooks/[redacted], got:\n%s", logs)
 	}
 }
+
+func TestWebhookResultCodeValidation(t *testing.T) {
+	secret := "test-callback-secret-12345"
+	cfg := &config.Config{
+		MpesaSecretHook: secret,
+	}
+	handler := payments.NewWebhookHandler(cfg, nil, nil, nil)
+
+	tests := []struct {
+		name         string
+		payload      string
+		expectedCode int
+	}{
+		{
+			name:         "MissingResultCode",
+			payload:      `{"Body": {"stkCallback": {"CheckoutRequestID": "ws_123"}}}`,
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "NullResultCode",
+			payload:      `{"Body": {"stkCallback": {"CheckoutRequestID": "ws_123", "ResultCode": null}}}`,
+			expectedCode: http.StatusBadRequest,
+		},
+		{
+			name:         "NonNumericResultCode",
+			payload:      `{"Body": {"stkCallback": {"CheckoutRequestID": "ws_123", "ResultCode": "invalid"}}}`,
+			expectedCode: http.StatusBadRequest,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/hooks/%s/stk", secret), strings.NewReader(tt.payload))
+			rec := httptest.NewRecorder()
+			handler.HandleCallback(rec, req)
+			if rec.Code != tt.expectedCode {
+				t.Errorf("expected status %d, got: %d", tt.expectedCode, rec.Code)
+			}
+		})
+	}
+}

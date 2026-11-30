@@ -216,6 +216,42 @@ func TestProductionAllowsSandboxPasskeyWhenMpesaEnvIsSandbox(t *testing.T) {
 	}
 }
 
+func TestProductionRejectsNonHTTPSBaseURL(t *testing.T) {
+	env := validProductionEnv()
+	env["APP_BASE_URL"] = "http://kisumusocialadventures.co.ke"
+
+	_, err := config.LoadWithLookup(mapLookup(env))
+	if err == nil {
+		t.Fatal("expected failure with non-https APP_BASE_URL in production")
+	}
+	if !strings.Contains(err.Error(), "APP_BASE_URL must use https:// in production") {
+		t.Errorf("expected error about https:// required, got: %v", err)
+	}
+}
+
+func TestProductionRequiresDarajaKeysInSandbox(t *testing.T) {
+	env := validProductionEnv()
+	env["MPESA_ENV"] = "sandbox"
+	delete(env, "MPESA_CONSUMER_KEY")
+	delete(env, "MPESA_CONSUMER_SECRET")
+	delete(env, "MPESA_SHORTCODE")
+
+	_, err := config.LoadWithLookup(mapLookup(env))
+	if err == nil {
+		t.Fatal("expected failure when Daraja keys missing in production sandbox")
+	}
+	errStr := err.Error()
+	if !strings.Contains(errStr, "MPESA_CONSUMER_KEY is required in production") {
+		t.Errorf("expected error to contain MPESA_CONSUMER_KEY required, got: %s", errStr)
+	}
+	if !strings.Contains(errStr, "MPESA_CONSUMER_SECRET is required in production") {
+		t.Errorf("expected error to contain MPESA_CONSUMER_SECRET required, got: %s", errStr)
+	}
+	if !strings.Contains(errStr, "MPESA_SHORTCODE is required in production") {
+		t.Errorf("expected error to contain MPESA_SHORTCODE required, got: %s", errStr)
+	}
+}
+
 func TestProductionValidConfigSucceeds(t *testing.T) {
 	env := validProductionEnv()
 

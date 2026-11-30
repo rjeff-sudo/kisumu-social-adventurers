@@ -216,8 +216,8 @@ func (cfg *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("APP_BASE_URL cannot use localhost in production (got: %s)", cfg.AppBaseURL))
 			}
 			u, err := url.Parse(cfg.AppBaseURL)
-			if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
-				errs = append(errs, fmt.Errorf("APP_BASE_URL must be a valid absolute URL (e.g. https://kisumusocialadventures.co.ke), got: %s", cfg.AppBaseURL))
+			if err != nil || u.Scheme != "https" || u.Host == "" {
+				errs = append(errs, fmt.Errorf("APP_BASE_URL must use https:// in production, got: %s", cfg.AppBaseURL))
 			}
 		}
 
@@ -244,21 +244,22 @@ func (cfg *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("UPLOAD_DIR cannot use the dev default '%s' in production; must be set to a dedicated absolute path (e.g. /var/data/ksa/uploads)", cfg.UploadDir))
 		}
 
-		// 6. Reject Safaricom sandbox passkey unless MPESA_ENV=sandbox
+		// 6. Daraja configuration in production
+		if cfg.MpesaKey == "" {
+			errs = append(errs, errors.New("MPESA_CONSUMER_KEY is required in production"))
+		}
+		if cfg.MpesaSecret == "" {
+			errs = append(errs, errors.New("MPESA_CONSUMER_SECRET is required in production"))
+		}
+		if cfg.MpesaShortcode == "" {
+			errs = append(errs, errors.New("MPESA_SHORTCODE is required in production"))
+		}
+
 		if cfg.MpesaEnv != "sandbox" {
 			if cfg.MpesaPasskey == "" {
 				errs = append(errs, errors.New("MPESA_PASSKEY is required when MPESA_ENV is not sandbox"))
 			} else if cfg.MpesaPasskey == SafaricomSandboxKey {
 				errs = append(errs, errors.New("MPESA_PASSKEY cannot use Safaricom public sandbox passkey in production"))
-			}
-			if cfg.MpesaKey == "" {
-				errs = append(errs, errors.New("MPESA_CONSUMER_KEY is required in production"))
-			}
-			if cfg.MpesaSecret == "" {
-				errs = append(errs, errors.New("MPESA_CONSUMER_SECRET is required in production"))
-			}
-			if cfg.MpesaShortcode == "" {
-				errs = append(errs, errors.New("MPESA_SHORTCODE is required in production"))
 			}
 		}
 

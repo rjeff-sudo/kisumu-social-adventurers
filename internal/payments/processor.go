@@ -67,6 +67,51 @@ func NewProcessor(cfg *config.Config, database *db.DB, audit *audit.Service, not
 	}
 }
 
+// FlagUnconfirmedSuccess flags a payment as unconfirmed when the reconciliation worker
+// receives a success response from Daraja STK query without a real callback.
+// It only flags a payment that is still pending, sets the flagged reason to
+// "verify in the M-Pesa statement", does not touch the booking, and issues no tickets.
+// If the real callback arrives later, it completes the payment with the genuine receipt.
+func (p *Processor) FlagUnconfirmedSuccess(ctx context.Context, checkoutRequestID string) error {
+	return p.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		payment, err := q.GetPaymentByCheckoutReqIDForUpdate(ctx, &checkoutRequestID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrPaymentNotFound
+			}
+			return fmt.Errorf("lock payment: %w", err)
+		}
+
+		if payment.Status != "pending" {
+			return nil
+		}
+
+		flagReason := "verify in the M-Pesa statement"
+		toStatus := "flagged"
+		_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:            payment.ID,
+			Status:        toStatus,
+			FlaggedReason: &flagReason,
+		})
+		if err != nil {
+			return fmt.Errorf("update payment status flagged: %w", err)
+		}
+
+		_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			PaymentID:  payment.ID,
+			FromStatus: &payment.Status,
+			ToStatus:   toStatus,
+			Source:     "query",
+			Detail:     jsonDetail(flagReason),
+		})
+		if err != nil {
+			slog.Error("failed to log payment event", "error", err, "payment_id", payment.ID)
+		}
+
+		return nil
+	})
+}
+
 // ProcessPaymentResult is the ONE shared Go function used by both the webhook
 // and the reconciliation worker to atomically process payment results.
 func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput) (ProcessResult, error) {
