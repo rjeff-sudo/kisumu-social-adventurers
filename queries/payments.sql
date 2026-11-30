@@ -84,7 +84,7 @@ SELECT p.*, b.reference as booking_ref, u.full_name as user_name
 FROM payments p
 JOIN bookings b ON p.booking_id = b.id
 JOIN users u ON b.user_id = u.id
-WHERE p.status = 'flagged'
+WHERE p.status = 'flagged' OR p.flagged_reason IS NOT NULL
 ORDER BY p.created_at DESC;
 
 -- name: ResolvePaymentFlag :one

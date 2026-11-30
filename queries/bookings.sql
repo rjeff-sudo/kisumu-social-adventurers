@@ -110,12 +110,12 @@ RETURNING *;
 
 -- name: CheckBookingPaidInvariant :many
 SELECT b.id, b.reference, b.status, b.paid_kes,
-       COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0)::integer AS expected_paid_kes
+       COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded' AND (p.flagged_reason IS NULL OR p.flagged_reason != 'duplicate_or_overpayment')), 0)::integer AS expected_paid_kes
   FROM bookings b
   LEFT JOIN payments p ON p.booking_id = b.id
  WHERE b.status IN ('reserved', 'confirmed')
  GROUP BY b.id
-HAVING b.paid_kes <> COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded'), 0);
+HAVING b.paid_kes <> COALESCE(SUM(p.amount_kes) FILTER (WHERE p.status = 'succeeded' AND (p.flagged_reason IS NULL OR p.flagged_reason != 'duplicate_or_overpayment')), 0);
 
 -- name: ListBookingsForEventAdmin :many
 SELECT b.*, u.full_name as user_name, u.email as user_email, u.phone as user_phone

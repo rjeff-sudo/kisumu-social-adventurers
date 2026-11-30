@@ -211,10 +211,12 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			return fmt.Errorf("lock booking: %w", err)
 		}
 
-		// 6. Check if payment arrived for a FORFEITED booking
-		if booking.Status == "forfeited" {
-			flagReason := fmt.Sprintf("Payment received for forfeited booking %s; requires admin action to reinstate or convert to credit", booking.Reference)
-			toStatus := "flagged"
+		// 6. Check if payment arrived for an already finalized / non-held booking:
+		// confirmed, cancelled, refunded, needs_refund, or forfeited.
+		// A success callback for these must not re-hold seats or change the booking.
+		if booking.Status == "confirmed" || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited" {
+			flagReason := "duplicate_or_overpayment"
+			toStatus := "succeeded"
 			_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
 				ID:                payment.ID,
 				Status:            toStatus,
@@ -223,23 +225,50 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				ResultDesc:        &resultDesc,
 				CallbackAmountKes: &input.AmountPaid,
 				CallbackPhone:     &input.PhonePaid,
+				TransactionAt:     pgtype.Timestamptz{Time: input.TransactionAt, Valid: true},
 				FlaggedReason:     &flagReason,
 			})
 			if err != nil {
 				finalResult = ResultError
-				return fmt.Errorf("update payment flagged (forfeited): %w", err)
+				return fmt.Errorf("update payment succeeded (duplicate_or_overpayment): %w", err)
 			}
 
+			// Create a refund-due row
+			refundReason := fmt.Sprintf("Payment received for %s booking %s: duplicate_or_overpayment", booking.Status, booking.Reference)
+			_, err = q.InsertRefundForBooking(ctx, gen.InsertRefundForBookingParams{
+				BookingID: booking.ID,
+				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
+				AmountKes: input.AmountPaid,
+				Reason:    refundReason,
+			})
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("create refund-due for duplicate_or_overpayment: %w", err)
+			}
+
+			// Log payment event & raise attention-queue item
+			detailMsg := fmt.Sprintf("Payment recorded as succeeded for %s booking %s; flagged duplicate_or_overpayment, refund-due queued", booking.Status, booking.Reference)
 			_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 				PaymentID:  payment.ID,
 				FromStatus: &payment.Status,
 				ToStatus:   toStatus,
 				Source:     input.Source,
-				Detail:     jsonDetail(flagReason),
+				Detail:     jsonDetail(detailMsg),
 			})
 			if err != nil {
 				finalResult = ResultError
-				return fmt.Errorf("log payment event flagged: %w", err)
+				return fmt.Errorf("log payment event: %w", err)
+			}
+
+			if p.audit != nil {
+				_ = p.audit.Log(ctx, &booking.UserID, "system", "payment_flagged_duplicate_or_overpayment", "payment", payment.ID.String(), nil, map[string]any{
+					"booking_id":     booking.ID,
+					"booking_ref":    booking.Reference,
+					"booking_status": booking.Status,
+					"amount_kes":     input.AmountPaid,
+					"receipt":        input.MpesaReceipt,
+					"reason":         flagReason,
+				}, input.ClientIP)
 			}
 
 			finalResult = ResultApplied
@@ -380,8 +409,21 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				return fmt.Errorf("update booking confirmed: %w", err)
 			}
 
-			// Issue tickets (1 per seat) only if not already issued
+			// Issue tickets (1 per seat) only if not already issued (idempotent)
+			existingTickets, err := q.GetTicketsForBooking(ctx, booking.ID)
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("check existing tickets: %w", err)
+			}
+			issuedSeats := make(map[int16]bool)
+			for _, t := range existingTickets {
+				issuedSeats[t.SeatNo] = true
+			}
+
 			for seatNo := int16(1); seatNo <= booking.Seats; seatNo++ {
+				if issuedSeats[seatNo] {
+					continue
+				}
 				code, err := GenerateTicketCode()
 				if err != nil {
 					finalResult = ResultError
