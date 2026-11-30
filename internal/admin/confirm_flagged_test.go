@@ -954,3 +954,855 @@ func TestConfirmFlaggedPayment_Instalment_DepositAndMinimumRules(t *testing.T) {
 		t.Errorf("expected 1 ticket issued once confirmed, got %d", len(tickets2))
 	}
 }
+
+func TestConfirmFlaggedPayment_ExpiredHold_ReleasesSeatsAndDoesNotLeak(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	startsAt := time.Now().Add(7 * 24 * time.Hour)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Expired Hold Seat Release Event %d", randInt),
+		Slug:         fmt.Sprintf("expired-hold-seat-release-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Shores",
+		MeetingPoint: "Gate",
+		PriceKes:     2500,
+		Capacity:     10,
+		StartsAt:     startsAt,
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// Hold 3 seats for the booking
+	_, err = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{
+		ID:        event.ID,
+		SeatsHeld: 3,
+	})
+	if err != nil {
+		t.Fatalf("hold seats: %v", err)
+	}
+
+	evBefore, err := database.Queries.GetEventByID(ctx, event.ID)
+	if err != nil {
+		t.Fatalf("get event: %v", err)
+	}
+	if evBefore.SeatsHeld != 3 {
+		t.Fatalf("expected seats_held 3 before expiry, got %d", evBefore.SeatsHeld)
+	}
+
+	// Create booking with expired hold (expires_at is 15 minutes in the past)
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           3,
+		UnitPriceKes:    2500,
+		TotalKes:        7500,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	// Create a flagged payment for this booking
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 7500,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	flagReason := "unconfirmed payment with expired hold"
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:            pmt.ID,
+		Status:        "flagged",
+		FlaggedReason: &flagReason,
+	})
+	if err != nil {
+		t.Fatalf("flag payment: %v", err)
+	}
+
+	// Confirm the flagged payment
+	receipt := fmt.Sprintf("EXPREL%04d", randInt%10000)
+	form := url.Values{}
+	form.Set("receipt", receipt)
+	form.Set("amount", "7500")
+
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.ConfirmFlaggedPayment(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Verify booking status became 'expired'
+	bkgAfter, err := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get booking: %v", err)
+	}
+	if bkgAfter.Status != "expired" {
+		t.Errorf("expected booking status 'expired', got '%s'", bkgAfter.Status)
+	}
+	if bkgAfter.RefundDueKes != 7500 {
+		t.Errorf("expected booking refund_due_kes 7500, got %d", bkgAfter.RefundDueKes)
+	}
+
+	// 2. CRITICAL: Verify seats_held went down from 3 to 0 (seats were NOT leaked)
+	evAfter, err := database.Queries.GetEventByID(ctx, event.ID)
+	if err != nil {
+		t.Fatalf("get event: %v", err)
+	}
+	if evAfter.SeatsHeld != 0 {
+		t.Errorf("SEAT LEAK DETECTED: expected seats_held to decrease to 0, but got %d", evAfter.SeatsHeld)
+	}
+
+	// 3. Verify payment is succeeded with receipt
+	pmtAfter, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if err != nil {
+		t.Fatalf("get payment: %v", err)
+	}
+	if pmtAfter.Status != "succeeded" {
+		t.Errorf("expected payment status 'succeeded', got '%s'", pmtAfter.Status)
+	}
+	if pmtAfter.MpesaReceipt == nil || *pmtAfter.MpesaReceipt != receipt {
+		t.Errorf("expected receipt %s, got %v", receipt, pmtAfter.MpesaReceipt)
+	}
+
+	// 4. Verify refund row queued for verified received amount (7500 KES)
+	refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get refunds: %v", err)
+	}
+	if len(refunds) != 1 {
+		t.Fatalf("expected 1 refund row, got %d", len(refunds))
+	}
+	if refunds[0].AmountKes != 7500 || refunds[0].Status != "due" {
+		t.Errorf("expected refund amount 7500 due, got amount %d status %s", refunds[0].AmountKes, refunds[0].Status)
+	}
+
+	// 5. Verify NO tickets were issued
+	tickets, err := database.Queries.GetTicketsForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get tickets: %v", err)
+	}
+	if len(tickets) != 0 {
+		t.Errorf("expected 0 tickets issued for expired hold booking, got %d", len(tickets))
+	}
+}
+
+func TestConfirmFlaggedPayment_DoubleSubmit_SafeAndIdempotent(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	startsAt := time.Now().Add(7 * 24 * time.Hour)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Double Submit Event %d", randInt),
+		Slug:         fmt.Sprintf("double-submit-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Point",
+		MeetingPoint: "Gate",
+		PriceKes:     2000,
+		Capacity:     10,
+		StartsAt:     startsAt,
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    2000,
+		TotalKes:        2000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-5 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 2000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	flagReason := "duplicate check payment"
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:            pmt.ID,
+		Status:        "flagged",
+		FlaggedReason: &flagReason,
+	})
+	if err != nil {
+		t.Fatalf("flag payment: %v", err)
+	}
+
+	receipt := fmt.Sprintf("DBLCLK%04d", randInt%10000)
+	form := url.Values{}
+	form.Set("receipt", receipt)
+	form.Set("amount", "2000")
+
+	makeReq := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		return rec
+	}
+
+	// First submission succeeds
+	rec1 := makeReq()
+	if rec1.Code != http.StatusSeeOther {
+		t.Fatalf("expected first submit to redirect (303), got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// Second submission (double click) fails cleanly with domain error (400 Bad Request)
+	rec2 := makeReq()
+	if rec2.Code == http.StatusSeeOther {
+		t.Fatalf("expected second submit to fail, but it redirected (303)")
+	}
+	if rec2.Code != http.StatusBadRequest {
+		t.Errorf("expected second submit to return 400 Bad Request, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if !strings.Contains(rec2.Body.String(), "already processed") && !strings.Contains(rec2.Body.String(), "no longer flagged") {
+		t.Errorf("expected friendly already processed error, got: %s", rec2.Body.String())
+	}
+
+	// Verify only 1 refund row exists and amount was NOT doubled
+	refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get refunds: %v", err)
+	}
+	if len(refunds) != 1 {
+		t.Errorf("expected exactly 1 refund row after double submit, got %d", len(refunds))
+	}
+	if refunds[0].AmountKes != 2000 {
+		t.Errorf("expected refund amount 2000, got %d", refunds[0].AmountKes)
+	}
+}
+
+func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+
+	t.Run("WithoutProvidedTime_LeavesNull", func(t *testing.T) {
+		memberUser := createTestMemberUser(ctx, t, database)
+		randInt := rand.Intn(1000000)
+		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title:        fmt.Sprintf("TxnAt Null Event %d", randInt),
+			Slug:         fmt.Sprintf("txnat-null-%d", randInt),
+			Category:     "social",
+			LocationName: "Kisumu Point",
+			MeetingPoint: "Gate",
+			PriceKes:     2000,
+			Capacity:     10,
+			StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+			Status:       "published",
+			CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+
+		ref, _ := booking.GenerateReference()
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference:       ref,
+			UserID:          memberUser.ID,
+			EventID:         event.ID,
+			Seats:           1,
+			UnitPriceKes:    2000,
+			TotalKes:        2000,
+			ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-5 * time.Minute), Valid: true},
+			Plan:            "full",
+			TermsVersion:    memberUser.TermsVersion,
+			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+
+		pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID,
+			AmountKes: 2000,
+			Phone:     *memberUser.Phone,
+		})
+		if err != nil {
+			t.Fatalf("create payment: %v", err)
+		}
+		flagReason := "txn at test"
+		_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:            pmt.ID,
+			Status:        "flagged",
+			FlaggedReason: &flagReason,
+		})
+		if err != nil {
+			t.Fatalf("flag payment: %v", err)
+		}
+
+		// Confirm WITHOUT transaction_at
+		receipt := fmt.Sprintf("NOTIME%04d", randInt%10000)
+		form := url.Values{}
+		form.Set("receipt", receipt)
+		form.Set("amount", "2000")
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		pmtCheck, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if err != nil {
+			t.Fatalf("get payment: %v", err)
+		}
+		// Must NOT be set to nowTime; must remain NULL
+		if pmtCheck.TransactionAt.Valid {
+			t.Errorf("expected TransactionAt to be NULL when not provided by admin, but got: %v", pmtCheck.TransactionAt.Time)
+		}
+	})
+
+	t.Run("WithEnteredTime_RecordsAccurateTimestamp", func(t *testing.T) {
+		memberUser := createTestMemberUser(ctx, t, database)
+		randInt := rand.Intn(1000000)
+		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title:        fmt.Sprintf("TxnAt Set Event %d", randInt),
+			Slug:         fmt.Sprintf("txnat-set-%d", randInt),
+			Category:     "social",
+			LocationName: "Kisumu Point",
+			MeetingPoint: "Gate",
+			PriceKes:     2000,
+			Capacity:     10,
+			StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+			Status:       "published",
+			CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+
+		ref, _ := booking.GenerateReference()
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference:       ref,
+			UserID:          memberUser.ID,
+			EventID:         event.ID,
+			Seats:           1,
+			UnitPriceKes:    2000,
+			TotalKes:        2000,
+			ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-5 * time.Minute), Valid: true},
+			Plan:            "full",
+			TermsVersion:    memberUser.TermsVersion,
+			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+
+		pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID,
+			AmountKes: 2000,
+			Phone:     *memberUser.Phone,
+		})
+		if err != nil {
+			t.Fatalf("create payment: %v", err)
+		}
+		flagReason := "txn at test"
+		_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:            pmt.ID,
+			Status:        "flagged",
+			FlaggedReason: &flagReason,
+		})
+		if err != nil {
+			t.Fatalf("flag payment: %v", err)
+		}
+
+		receipt := fmt.Sprintf("SETTIM%04d", randInt%10000)
+		statementTimeStr := "2026-11-20T14:30:00Z"
+		expectedTime, _ := time.Parse(time.RFC3339, statementTimeStr)
+
+		form := url.Values{}
+		form.Set("receipt", receipt)
+		form.Set("amount", "2000")
+		form.Set("transaction_at", statementTimeStr)
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		pmtCheck, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if err != nil {
+			t.Fatalf("get payment: %v", err)
+		}
+		if !pmtCheck.TransactionAt.Valid {
+			t.Fatalf("expected TransactionAt to be valid")
+		}
+		if !pmtCheck.TransactionAt.Time.Equal(expectedTime) {
+			t.Errorf("expected TransactionAt %v, got %v", expectedTime, pmtCheck.TransactionAt.Time)
+		}
+	})
+
+	t.Run("PreservesExistingCallbackTime", func(t *testing.T) {
+		memberUser := createTestMemberUser(ctx, t, database)
+		randInt := rand.Intn(1000000)
+		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title:        fmt.Sprintf("TxnAt Pres Event %d", randInt),
+			Slug:         fmt.Sprintf("txnat-pres-%d", randInt),
+			Category:     "social",
+			LocationName: "Kisumu Point",
+			MeetingPoint: "Gate",
+			PriceKes:     2000,
+			Capacity:     10,
+			StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+			Status:       "published",
+			CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+
+		ref, _ := booking.GenerateReference()
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference:       ref,
+			UserID:          memberUser.ID,
+			EventID:         event.ID,
+			Seats:           1,
+			UnitPriceKes:    2000,
+			TotalKes:        2000,
+			ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-5 * time.Minute), Valid: true},
+			Plan:            "full",
+			TermsVersion:    memberUser.TermsVersion,
+			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+
+		callbackTime := time.Date(2026, 11, 25, 10, 15, 30, 0, time.UTC)
+		pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID,
+			AmountKes: 2000,
+			Phone:     *memberUser.Phone,
+		})
+		if err != nil {
+			t.Fatalf("create payment: %v", err)
+		}
+		flagReason := "phone mismatch flagged"
+		_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:            pmt.ID,
+			Status:        "flagged",
+			FlaggedReason: &flagReason,
+			TransactionAt: pgtype.Timestamptz{Time: callbackTime, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("flag payment: %v", err)
+		}
+
+		receipt := fmt.Sprintf("PREST%04d", randInt%10000)
+		form := url.Values{}
+		form.Set("receipt", receipt)
+		form.Set("amount", "2000")
+		// transaction_at is left blank
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		pmtCheck, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if err != nil {
+			t.Fatalf("get payment: %v", err)
+		}
+		if !pmtCheck.TransactionAt.Valid {
+			t.Fatalf("expected TransactionAt to remain valid from callback")
+		}
+		if !pmtCheck.TransactionAt.Time.Equal(callbackTime) {
+			t.Errorf("expected preserved callback time %v, got %v", callbackTime, pmtCheck.TransactionAt.Time)
+		}
+	})
+}
+
+func TestConfirmFlaggedPayment_BadOrDuplicateReceipt_FriendlyError(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Receipt Err Event %d", randInt),
+		Slug:         fmt.Sprintf("receipt-err-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Point",
+		MeetingPoint: "Gate",
+		PriceKes:     2000,
+		Capacity:     10,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    2000,
+		TotalKes:        2000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 2000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	flagReason := "bad receipt test"
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:            pmt.ID,
+		Status:        "flagged",
+		FlaggedReason: &flagReason,
+	})
+	if err != nil {
+		t.Fatalf("flag payment: %v", err)
+	}
+
+	t.Run("BadReceiptFormat_Friendly400", func(t *testing.T) {
+		form := url.Values{}
+		form.Set("receipt", "bad!receipt#")
+		form.Set("amount", "2000")
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request on invalid receipt format, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Invalid receipt format") && !strings.Contains(rec.Body.String(), "invalid M-Pesa receipt") {
+			t.Errorf("expected friendly error message about receipt format, got: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("DuplicateReceipt_Friendly400", func(t *testing.T) {
+		// Existing payment with receipt ALREADYUSED
+		usedReceipt := fmt.Sprintf("USEDREC%04d", randInt%10000)
+		pmtExist, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID,
+			AmountKes: 2000,
+			Phone:     *memberUser.Phone,
+		})
+		if err != nil {
+			t.Fatalf("create pmtExist: %v", err)
+		}
+		_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:           pmtExist.ID,
+			Status:       "succeeded",
+			MpesaReceipt: &usedReceipt,
+		})
+		if err != nil {
+			t.Fatalf("set pmtExist succeeded: %v", err)
+		}
+
+		// Try confirming pmt with usedReceipt
+		form := url.Values{}
+		form.Set("receipt", usedReceipt)
+		form.Set("amount", "2000")
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("expected 400 Bad Request on duplicate receipt, got %d: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "already been used") {
+			t.Errorf("expected friendly duplicate receipt error message, got: %s", rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "internal database error") {
+			t.Errorf("expected friendly domain error, not internal database error: %s", rec.Body.String())
+		}
+	})
+}
+
+func TestConfirmFlaggedPayment_InactiveWithPriorCarryForwardCredit_NeverDuplicates(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	startsAt := time.Now().Add(7 * 24 * time.Hour)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Credit Duplicate Check Event %d", randInt),
+		Slug:         fmt.Sprintf("credit-dup-check-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Point",
+		MeetingPoint: "Gate",
+		PriceKes:     3000,
+		Capacity:     10,
+		StartsAt:     startsAt,
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           2,
+		UnitPriceKes:    3000,
+		TotalKes:        6000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "instalment",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	// Booking had earlier payment of 3000 KES that succeeded
+	oldReceipt := fmt.Sprintf("EARLY%04d", randInt%10000)
+	pmtOld, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 3000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create pmtOld: %v", err)
+	}
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:           pmtOld.ID,
+		Status:       "succeeded",
+		MpesaReceipt: &oldReceipt,
+	})
+	if err != nil {
+		t.Fatalf("set pmtOld succeeded: %v", err)
+	}
+
+	// Booking was cancelled with 48h+ notice; carry-forward credit of 3000 KES was created
+	credit, err := database.Queries.CreateCredit(ctx, gen.CreateCreditParams{
+		UserID:          memberUser.ID,
+		SourceBookingID: pgtype.UUID{Bytes: bkg.ID, Valid: true},
+		AmountKes:       3000,
+		RemainingKes:    3000,
+		ExpiresAt:       time.Now().AddDate(0, 0, 90),
+	})
+	if err != nil {
+		t.Fatalf("create carry-forward credit: %v", err)
+	}
+
+	cancelReason := "Cancelled with 48h notice: credit created"
+	tier := "tier_transfer_carryforward"
+	_, err = database.Queries.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+		ID:           bkg.ID,
+		Status:       "cancelled",
+		CancelReason: &cancelReason,
+		RefundTier:   &tier,
+		RefundDueKes: 0,
+	})
+	if err != nil {
+		t.Fatalf("update booking cancelled: %v", err)
+	}
+
+	// Later, a new payment of 2000 KES was flagged (e.g. customer paid again)
+	pmtNew, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 2000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create pmtNew: %v", err)
+	}
+	flagReason := "late payment on cancelled booking"
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:            pmtNew.ID,
+		Status:        "flagged",
+		FlaggedReason: &flagReason,
+	})
+	if err != nil {
+		t.Fatalf("flag pmtNew: %v", err)
+	}
+
+	// Admin confirms pmtNew
+	receipt := fmt.Sprintf("SEPNEW%04d", randInt%10000)
+	form := url.Values{}
+	form.Set("receipt", receipt)
+	form.Set("amount", "2000")
+
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmtNew.ID), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.ConfirmFlaggedPayment(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Verify refund queued is ONLY for 2000 KES (not 5000 KES - does NOT duplicate the 3000 KES credit)
+	refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get refunds: %v", err)
+	}
+	if len(refunds) != 1 {
+		t.Fatalf("expected 1 refund row, got %d", len(refunds))
+	}
+	if refunds[0].AmountKes != 2000 {
+		t.Errorf("CREDIT DUPLICATED: expected refund amount 2000 KES, got %d", refunds[0].AmountKes)
+	}
+	if !strings.Contains(refunds[0].Reason, "separate from prior carry-forward credit") {
+		t.Errorf("expected refund reason to note separation from credit, got: %s", refunds[0].Reason)
+	}
+
+	// Verify booking refund_due_kes is 2000 KES (not 5000 KES)
+	bkgCheck, err := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get booking: %v", err)
+	}
+	if bkgCheck.RefundDueKes != 2000 {
+		t.Errorf("expected booking refund_due_kes 2000, got %d", bkgCheck.RefundDueKes)
+	}
+
+	// Verify original credit remains intact (3000 KES remaining)
+	creditCheck, err := database.Queries.GetCreditByID(ctx, credit.ID)
+	if err != nil {
+		t.Fatalf("get credit: %v", err)
+	}
+	if creditCheck.RemainingKes != 3000 {
+		t.Errorf("expected carry-forward credit remaining 3000, got %d", creditCheck.RemainingKes)
+	}
+}

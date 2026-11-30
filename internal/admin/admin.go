@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +25,30 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
+
+var mpesaReceiptRegex = regexp.MustCompile(`^[A-Z0-9]{6,20}$`)
+
+func parseTransactionTime(s string) (time.Time, bool) {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return time.Time{}, false
+	}
+	formats := []string{
+		time.RFC3339,
+		"2006-01-02 15:04:05",
+		"2006-01-02T15:04:05",
+		"2006-01-02 15:04",
+		"2006-01-02T15:04",
+		"20060102150405", // Daraja 14-digit format
+		"2006-01-02",
+	}
+	for _, fmtStr := range formats {
+		if t, err := time.Parse(fmtStr, s); err == nil {
+			return t, true
+		}
+	}
+	return time.Time{}, false
+}
 
 func jsonDetail(msg string) []byte {
 	b, _ := json.Marshal(map[string]string{"detail": msg})
@@ -141,6 +166,11 @@ func (h *Handler) respondDomainOrInternalError(w http.ResponseWriter, r *http.Re
 		return
 	}
 	errMsg := err.Error()
+	if strings.Contains(errMsg, "payments_mpesa_receipt_key") || (strings.Contains(errMsg, "receipt") && strings.Contains(errMsg, "already been used")) {
+		h.respondError(w, r, http.StatusBadRequest, "This M-Pesa receipt has already been used on another payment", err)
+		return
+	}
+
 	isInternalDBError := strings.Contains(errMsg, "ERROR:") ||
 		strings.Contains(errMsg, "SQLSTATE") ||
 		strings.Contains(errMsg, "violates") ||
@@ -769,6 +799,10 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		h.respondDomainOrInternalError(w, r, errors.New("M-Pesa receipt is required"), "Receipt is required to confirm payment")
 		return
 	}
+	if !mpesaReceiptRegex.MatchString(receipt) {
+		h.respondDomainOrInternalError(w, r, fmt.Errorf("invalid M-Pesa receipt '%s': must be 6 to 20 uppercase alphanumeric characters", receipt), "Invalid receipt format")
+		return
+	}
 
 	var verifiedAmount int32
 	if amtStr := strings.TrimSpace(r.FormValue("amount")); amtStr != "" {
@@ -783,6 +817,20 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			verifiedAmount = int32(v)
 		} else {
 			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
+			return
+		}
+	}
+
+	var txnAt pgtype.Timestamptz
+	transTimeInput := strings.TrimSpace(r.FormValue("transaction_at"))
+	if transTimeInput == "" {
+		transTimeInput = strings.TrimSpace(r.FormValue("trans_time"))
+	}
+	if transTimeInput != "" {
+		if t, ok := parseTransactionTime(transTimeInput); ok {
+			txnAt = pgtype.Timestamptz{Time: t, Valid: true}
+		} else {
+			h.respondDomainOrInternalError(w, r, errors.New("invalid transaction time format"), "Invalid transaction time")
 			return
 		}
 	}
@@ -804,7 +852,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("lock payment: %w", err)
 		}
 		if payment.Status != "flagged" {
-			return fmt.Errorf("payment %s is not flagged (status: %s)", paymentID, payment.Status)
+			return fmt.Errorf("payment %s is no longer flagged (already processed: %s)", paymentID, payment.Status)
 		}
 
 		// Determine verified received amount
@@ -818,6 +866,12 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		}
 		if receivedAmount <= 0 {
 			return errors.New("verified received amount must be greater than zero")
+		}
+
+		// Determine TransactionAt: leave NULL unless admin entered real time or payment already had valid time from callback/statement
+		paymentTxnAt := txnAt
+		if !paymentTxnAt.Valid && payment.TransactionAt.Valid {
+			paymentTxnAt = payment.TransactionAt
 		}
 
 		// 3. Lock booking FOR UPDATE
@@ -835,12 +889,30 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		if isInactive {
 			if booking.Status == "pending_payment" && isExpired {
 				cancelReason := "Seat hold expired"
-				_, _ = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+				_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
 					ID:           booking.ID,
 					Status:       "expired",
 					CancelReason: &cancelReason,
+					RefundDueKes: booking.RefundDueKes,
 				})
+				if err != nil {
+					return fmt.Errorf("update booking status expired: %w", err)
+				}
 				booking.Status = "expired"
+
+				// Release the booking's held seats on the event
+				_, err = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
+					ID:        booking.EventID,
+					SeatsHeld: int32(booking.Seats),
+				})
+				if err != nil {
+					return fmt.Errorf("release seats for expired booking: %w", err)
+				}
+
+				if booking.PromoCodeID.Valid {
+					_, _ = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
+				}
+				_, _ = q.ReleaseCreditUsesForBooking(r.Context(), booking.ID)
 			}
 
 			toStatus := "succeeded"
@@ -851,10 +923,13 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 				Status:            toStatus,
 				MpesaReceipt:      &receipt,
 				CallbackAmountKes: &receivedAmount,
-				TransactionAt:     pgtype.Timestamptz{Time: nowTime, Valid: true},
+				TransactionAt:     paymentTxnAt,
 				FlaggedReason:     &flagReason,
 			})
 			if err != nil {
+				if strings.Contains(err.Error(), "payments_mpesa_receipt_key") || strings.Contains(err.Error(), "unique constraint") {
+					return fmt.Errorf("M-Pesa receipt %s has already been used on another payment", receipt)
+				}
 				return fmt.Errorf("update payment status: %w", err)
 			}
 
@@ -868,8 +943,34 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 				return fmt.Errorf("resolve payment flag: %w", err)
 			}
 
+			// Check carry-forward credits (ensure credit and refund never cover the same payment)
+			sourceCredits, err := q.GetCreditsBySourceBookingID(r.Context(), pgtype.UUID{Bytes: booking.ID, Valid: true})
+			var activeOrUsedCredits int32
+			if err == nil {
+				for _, sc := range sourceCredits {
+					if sc.Status != "cancelled" {
+						activeOrUsedCredits += sc.AmountKes
+					}
+				}
+			}
+
+			// Check existing refunds for this booking/payment to ensure double click safety
+			existingRefunds, err := q.GetRefundsForBooking(r.Context(), booking.ID)
+			if err != nil {
+				return fmt.Errorf("get existing refunds: %w", err)
+			}
+			for _, rf := range existingRefunds {
+				if rf.PaymentID.Valid && rf.PaymentID.Bytes == payment.ID {
+					return fmt.Errorf("a refund for payment %s has already been queued", payment.ID)
+				}
+			}
+
 			// Queue a refund row for admin review with verified received amount
 			refundReason := fmt.Sprintf("Real payment confirmed for %s booking %s: queued for refund review", booking.Status, booking.Reference)
+			if activeOrUsedCredits > 0 {
+				refundReason += fmt.Sprintf(" (separate from prior carry-forward credit of KES %d)", activeOrUsedCredits)
+			}
+
 			_, err = q.InsertRefundForBooking(r.Context(), gen.InsertRefundForBookingParams{
 				BookingID: booking.ID,
 				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
@@ -878,6 +979,19 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			})
 			if err != nil {
 				return fmt.Errorf("insert refund for booking: %w", err)
+			}
+
+			// Update booking refund_due_kes strictly for this new payment (never mix with or duplicate carry-forward credit)
+			newRefundDueKes := booking.RefundDueKes + receivedAmount
+			_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+				ID:           booking.ID,
+				Status:       booking.Status,
+				CancelReason: booking.CancelReason,
+				RefundTier:   booking.RefundTier,
+				RefundDueKes: newRefundDueKes,
+			})
+			if err != nil {
+				return fmt.Errorf("update booking refund due: %w", err)
 			}
 
 			// Log payment event & audit log
@@ -986,9 +1100,12 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			Status:            toStatus,
 			MpesaReceipt:      &receipt,
 			CallbackAmountKes: &receivedAmount,
-			TransactionAt:     pgtype.Timestamptz{Time: nowTime, Valid: true},
+			TransactionAt:     paymentTxnAt,
 		})
 		if err != nil {
+			if strings.Contains(err.Error(), "payments_mpesa_receipt_key") || strings.Contains(err.Error(), "unique constraint") {
+				return fmt.Errorf("M-Pesa receipt %s has already been used on another payment", receipt)
+			}
 			return fmt.Errorf("update payment status succeeded: %w", err)
 		}
 
@@ -1005,6 +1122,18 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		// If there is an overpayment, queue a refund for the excess
 		if overpaymentKes > 0 {
 			refundReason := fmt.Sprintf("Overpayment on booking %s: received KES %d, applied KES %d, excess KES %d", booking.Reference, receivedAmount, creditedKes, overpaymentKes)
+
+			// Double-check no refund for this payment already
+			existingRefunds, err := q.GetRefundsForBooking(r.Context(), booking.ID)
+			if err != nil {
+				return fmt.Errorf("get existing refunds: %w", err)
+			}
+			for _, rf := range existingRefunds {
+				if rf.PaymentID.Valid && rf.PaymentID.Bytes == payment.ID {
+					return fmt.Errorf("a refund for payment %s has already been queued", payment.ID)
+				}
+			}
+
 			_, err = q.InsertRefundForBooking(r.Context(), gen.InsertRefundForBookingParams{
 				BookingID: booking.ID,
 				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
@@ -1013,6 +1142,18 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			})
 			if err != nil {
 				return fmt.Errorf("queue overpayment refund: %w", err)
+			}
+
+			newRefundDueKes := booking.RefundDueKes + overpaymentKes
+			_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+				ID:           booking.ID,
+				Status:       booking.Status,
+				CancelReason: booking.CancelReason,
+				RefundTier:   booking.RefundTier,
+				RefundDueKes: newRefundDueKes,
+			})
+			if err != nil {
+				return fmt.Errorf("update booking refund due: %w", err)
 			}
 		}
 

@@ -42,6 +42,9 @@ func getTestDB(t *testing.T) *db.DB {
 		t.Skipf("Skipping test: cannot connect to Postgres at %s: %v", dbURL, err)
 		return nil
 	}
+	t.Cleanup(func() {
+		database.Close()
+	})
 	return database
 }
 
