@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -769,6 +770,23 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	var verifiedAmount int32
+	if amtStr := strings.TrimSpace(r.FormValue("amount")); amtStr != "" {
+		if v, err := strconv.Atoi(amtStr); err == nil && v > 0 {
+			verifiedAmount = int32(v)
+		} else {
+			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
+			return
+		}
+	} else if amtStr := strings.TrimSpace(r.FormValue("amount_kes")); amtStr != "" {
+		if v, err := strconv.Atoi(amtStr); err == nil && v > 0 {
+			verifiedAmount = int32(v)
+		} else {
+			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
+			return
+		}
+	}
+
 	clientIP := httpx.ClientIP(r)
 
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
@@ -787,6 +805,19 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		}
 		if payment.Status != "flagged" {
 			return fmt.Errorf("payment %s is not flagged (status: %s)", paymentID, payment.Status)
+		}
+
+		// Determine verified received amount
+		receivedAmount := verifiedAmount
+		if receivedAmount <= 0 {
+			if payment.CallbackAmountKes != nil && *payment.CallbackAmountKes > 0 {
+				receivedAmount = *payment.CallbackAmountKes
+			} else if payment.AmountKes > 0 {
+				receivedAmount = payment.AmountKes
+			}
+		}
+		if receivedAmount <= 0 {
+			return errors.New("verified received amount must be greater than zero")
 		}
 
 		// 3. Lock booking FOR UPDATE
@@ -816,11 +847,12 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			flagReason := "duplicate_or_overpayment"
 			resNote := fmt.Sprintf("Confirmed real money for %s booking; queued for refund review", booking.Status)
 			_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-				ID:            payment.ID,
-				Status:        toStatus,
-				MpesaReceipt:  &receipt,
-				TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
-				FlaggedReason: &flagReason,
+				ID:                payment.ID,
+				Status:            toStatus,
+				MpesaReceipt:      &receipt,
+				CallbackAmountKes: &receivedAmount,
+				TransactionAt:     pgtype.Timestamptz{Time: nowTime, Valid: true},
+				FlaggedReason:     &flagReason,
 			})
 			if err != nil {
 				return fmt.Errorf("update payment status: %w", err)
@@ -836,12 +868,12 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 				return fmt.Errorf("resolve payment flag: %w", err)
 			}
 
-			// Queue a refund row for admin review
+			// Queue a refund row for admin review with verified received amount
 			refundReason := fmt.Sprintf("Real payment confirmed for %s booking %s: queued for refund review", booking.Status, booking.Reference)
 			_, err = q.InsertRefundForBooking(r.Context(), gen.InsertRefundForBookingParams{
 				BookingID: booking.ID,
 				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
-				AmountKes: payment.AmountKes,
+				AmountKes: receivedAmount,
 				Reason:    refundReason,
 			})
 			if err != nil {
@@ -871,7 +903,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 					"mpesa_receipt": receipt,
 					"booking_id":    booking.ID,
 					"booking_ref":   booking.Reference,
-					"refund_queued": payment.AmountKes,
+					"refund_queued": receivedAmount,
 				}, clientIP)
 			}
 
@@ -887,14 +919,74 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("cannot issue tickets: event only has %d seats held but booking requires %d", event.SeatsHeld, booking.Seats)
 		}
 
+		remainingBalance := booking.TotalKes - booking.PaidKes
+
+		depositPercent := 50
+		if sVal, err := q.GetSetting(r.Context(), "instalment_deposit_percent"); err == nil {
+			var sStr string
+			_ = json.Unmarshal(sVal, &sStr)
+			if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+				depositPercent = n
+			}
+		}
+
+		minInstalmentKes := int32(500)
+		if sVal, err := q.GetSetting(r.Context(), "instalment_min_kes"); err == nil {
+			var sStr string
+			_ = json.Unmarshal(sVal, &sStr)
+			if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+				minInstalmentKes = int32(n)
+			}
+		}
+
+		// Apply plan underpayment and instalment deposit / minimum rules
+		if booking.Plan == "full" {
+			if receivedAmount < remainingBalance {
+				return fmt.Errorf("underpayment: full booking requires KES %d, but verified amount received is KES %d", remainingBalance, receivedAmount)
+			}
+		} else if booking.Plan == "instalment" {
+			if booking.PaidKes == 0 {
+				minDeposit := int32(math.Ceil(float64(booking.TotalKes) * float64(depositPercent) / 100.0))
+				if receivedAmount < minDeposit {
+					return fmt.Errorf("underpayment: initial instalment must be at least %d%% (KES %d), but verified amount received is KES %d", depositPercent, minDeposit, receivedAmount)
+				}
+			} else {
+				minAllowed := minInstalmentKes
+				if remainingBalance < minAllowed {
+					minAllowed = remainingBalance
+				}
+				if receivedAmount < minAllowed {
+					return fmt.Errorf("underpayment: instalment must be at least KES %d or remaining balance (KES %d), but verified amount received is KES %d", minAllowed, remainingBalance, receivedAmount)
+				}
+			}
+		}
+
+		// Handle overpayment
+		var creditedKes int32
+		var overpaymentKes int32
+		if receivedAmount > remainingBalance {
+			creditedKes = remainingBalance
+			overpaymentKes = receivedAmount - remainingBalance
+		} else {
+			creditedKes = receivedAmount
+			overpaymentKes = 0
+		}
+
+		newPaidKes := booking.PaidKes + creditedKes
+		newBookingStatus := "confirmed"
+		if booking.Plan == "instalment" && newPaidKes < booking.TotalKes {
+			newBookingStatus = "reserved"
+		}
+
 		// 6. Update payment to succeeded
 		toStatus := "succeeded"
-		resNote := "Confirmed by admin after checking M-Pesa statement"
+		resNote := fmt.Sprintf("Confirmed verified amount KES %d by admin after checking statement", receivedAmount)
 		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-			ID:            payment.ID,
-			Status:        toStatus,
-			MpesaReceipt:  &receipt,
-			TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
+			ID:                payment.ID,
+			Status:            toStatus,
+			MpesaReceipt:      &receipt,
+			CallbackAmountKes: &receivedAmount,
+			TransactionAt:     pgtype.Timestamptz{Time: nowTime, Valid: true},
 		})
 		if err != nil {
 			return fmt.Errorf("update payment status succeeded: %w", err)
@@ -910,13 +1002,21 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("resolve payment flag: %w", err)
 		}
 
-		// 7. Complete booking in one transaction
-		newPaidKes := booking.PaidKes + payment.AmountKes
-		newBookingStatus := "confirmed"
-		if booking.Plan == "instalment" && newPaidKes < booking.TotalKes {
-			newBookingStatus = "reserved"
+		// If there is an overpayment, queue a refund for the excess
+		if overpaymentKes > 0 {
+			refundReason := fmt.Sprintf("Overpayment on booking %s: received KES %d, applied KES %d, excess KES %d", booking.Reference, receivedAmount, creditedKes, overpaymentKes)
+			_, err = q.InsertRefundForBooking(r.Context(), gen.InsertRefundForBookingParams{
+				BookingID: booking.ID,
+				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
+				AmountKes: overpaymentKes,
+				Reason:    refundReason,
+			})
+			if err != nil {
+				return fmt.Errorf("queue overpayment refund: %w", err)
+			}
 		}
 
+		// 7. Complete booking in one transaction
 		_, err = q.UpdateBookingPaidAndStatus(r.Context(), gen.UpdateBookingPaidAndStatusParams{
 			ID:      booking.ID,
 			Status:  newBookingStatus,
