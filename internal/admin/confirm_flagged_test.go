@@ -49,6 +49,15 @@ func TestConfirmFlaggedPayment_Success(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
+	// Hold seats for event
+	_, err = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{
+		ID:        event.ID,
+		SeatsHeld: 2,
+	})
+	if err != nil {
+		t.Fatalf("hold seats: %v", err)
+	}
+
 	ref, _ := booking.GenerateReference()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -423,5 +432,156 @@ func TestHoldExpiry_ProtectedWhenPaymentFlagged(t *testing.T) {
 	}
 	if bkgAfterFail.Status != "expired" {
 		t.Errorf("expected booking status 'expired' after hold expired, got %s", bkgAfterFail.Status)
+	}
+}
+
+func TestConfirmFlaggedPayment_NeverReactivateInactiveBookings(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+
+	inactiveStatuses := []string{"cancelled", "expired", "refunded", "needs_refund", "forfeited"}
+
+	for _, bStatus := range inactiveStatuses {
+		t.Run("Status_"+bStatus, func(t *testing.T) {
+			memberUser := createTestMemberUser(ctx, t, database)
+			randInt := rand.Intn(1000000)
+			slugStatus := strings.ReplaceAll(bStatus, "_", "-")
+			startsAt := time.Now().Add(7 * 24 * time.Hour)
+			event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+				Title:        fmt.Sprintf("Inactive Booking Event %s %d", bStatus, randInt),
+				Slug:         fmt.Sprintf("inactive-booking-%s-%d", slugStatus, randInt),
+				Category:     "social",
+				LocationName: "Kisumu Point",
+				MeetingPoint: "Gate",
+				PriceKes:     3000,
+				Capacity:     20,
+				StartsAt:     startsAt,
+				Status:       "published",
+				CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			})
+			if err != nil {
+				t.Fatalf("create event: %v", err)
+			}
+
+			ref, _ := booking.GenerateReference()
+			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+				Reference:       ref,
+				UserID:          memberUser.ID,
+				EventID:         event.ID,
+				Seats:           2,
+				UnitPriceKes:    3000,
+				TotalKes:        6000,
+				ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+				Plan:            "full",
+				TermsVersion:    memberUser.TermsVersion,
+				TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			})
+			if err != nil {
+				t.Fatalf("create booking: %v", err)
+			}
+
+			// Force booking into inactive status
+			cancelReason := "status setup for test"
+			_, err = database.Queries.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+				ID:           bkg.ID,
+				Status:       bStatus,
+				CancelReason: &cancelReason,
+			})
+			if err != nil {
+				t.Fatalf("set status: %v", err)
+			}
+
+			// Create flagged payment for this booking
+			pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+				BookingID: bkg.ID,
+				AmountKes: 6000,
+				Phone:     *memberUser.Phone,
+			})
+			if err != nil {
+				t.Fatalf("create payment: %v", err)
+			}
+			flagReason := "unconfirmed payment under review"
+			_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+				ID:            pmt.ID,
+				Status:        "flagged",
+				FlaggedReason: &flagReason,
+			})
+			if err != nil {
+				t.Fatalf("flag payment: %v", err)
+			}
+
+			// Admin confirms the flagged payment with real receipt
+			receipt := fmt.Sprintf("REAL%s%04d", strings.ToUpper(bStatus[:3]), randInt%10000)
+			form := url.Values{}
+			form.Set("receipt", receipt)
+
+			req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+				ID:    adminUser.ID,
+				Role:  "admin",
+				Email: adminUser.Email,
+			})
+			req = req.WithContext(ctxWithUser)
+			rec := httptest.NewRecorder()
+
+			adminHandler.ConfirmFlaggedPayment(rec, req)
+			if rec.Code != http.StatusSeeOther {
+				t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+			}
+
+			// 1. Verify payment status is 'succeeded' with real receipt recorded
+			pmtCheck, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+			if err != nil {
+				t.Fatalf("get payment: %v", err)
+			}
+			if pmtCheck.Status != "succeeded" {
+				t.Errorf("expected payment status 'succeeded', got '%s'", pmtCheck.Status)
+			}
+			if pmtCheck.MpesaReceipt == nil || *pmtCheck.MpesaReceipt != receipt {
+				t.Errorf("expected receipt %s, got %v", receipt, pmtCheck.MpesaReceipt)
+			}
+
+			// 2. Verify booking status was NEVER reactivated (remains bStatus)
+			bkgCheck, err := database.Queries.GetBookingByID(ctx, bkg.ID)
+			if err != nil {
+				t.Fatalf("get booking: %v", err)
+			}
+			if bkgCheck.Status != bStatus {
+				t.Errorf("booking was reactivated! expected status '%s', got '%s'", bStatus, bkgCheck.Status)
+			}
+
+			// 3. Verify NO tickets were issued
+			tickets, err := database.Queries.GetTicketsForBooking(ctx, bkg.ID)
+			if err != nil {
+				t.Fatalf("get tickets: %v", err)
+			}
+			if len(tickets) != 0 {
+				t.Errorf("tickets were illegally issued for %s booking: count %d", bStatus, len(tickets))
+			}
+
+			// 4. Verify refund row queued for admin review
+			refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+			if err != nil {
+				t.Fatalf("get refunds: %v", err)
+			}
+			foundRefund := false
+			for _, r := range refunds {
+				if r.Status == "due" && r.AmountKes == 6000 {
+					foundRefund = true
+					break
+				}
+			}
+			if !foundRefund {
+				t.Errorf("expected due refund row with KES 6000 for admin review, found: %+v", refunds)
+			}
+		})
 	}
 }

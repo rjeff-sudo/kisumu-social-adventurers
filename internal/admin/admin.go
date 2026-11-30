@@ -795,10 +795,101 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("lock booking: %w", err)
 		}
 
-		// 4. Update payment to succeeded
+		nowTime := time.Now()
+		isExpired := booking.Status == "expired" || (booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.Before(nowTime))
+		isInactive := isExpired || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited"
+
+		// 4. Inactive bookings must NEVER be reactivated and must NEVER have tickets issued without validly held seats.
+		// Record real money as succeeded, flag duplicate_or_overpayment, and queue a refund for admin review.
+		if isInactive {
+			if booking.Status == "pending_payment" && isExpired {
+				cancelReason := "Seat hold expired"
+				_, _ = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+					ID:           booking.ID,
+					Status:       "expired",
+					CancelReason: &cancelReason,
+				})
+				booking.Status = "expired"
+			}
+
+			toStatus := "succeeded"
+			flagReason := "duplicate_or_overpayment"
+			resNote := fmt.Sprintf("Confirmed real money for %s booking; queued for refund review", booking.Status)
+			_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+				ID:            payment.ID,
+				Status:        toStatus,
+				MpesaReceipt:  &receipt,
+				TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
+				FlaggedReason: &flagReason,
+			})
+			if err != nil {
+				return fmt.Errorf("update payment status: %w", err)
+			}
+
+			_, err = q.ResolvePaymentFlag(r.Context(), gen.ResolvePaymentFlagParams{
+				ID:             payment.ID,
+				Status:         toStatus,
+				ResolvedBy:     pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+				ResolutionNote: &resNote,
+			})
+			if err != nil {
+				return fmt.Errorf("resolve payment flag: %w", err)
+			}
+
+			// Queue a refund row for admin review
+			refundReason := fmt.Sprintf("Real payment confirmed for %s booking %s: queued for refund review", booking.Status, booking.Reference)
+			_, err = q.InsertRefundForBooking(r.Context(), gen.InsertRefundForBookingParams{
+				BookingID: booking.ID,
+				PaymentID: pgtype.UUID{Bytes: payment.ID, Valid: true},
+				AmountKes: payment.AmountKes,
+				Reason:    refundReason,
+			})
+			if err != nil {
+				return fmt.Errorf("insert refund for booking: %w", err)
+			}
+
+			// Log payment event & audit log
+			detailMsg := fmt.Sprintf("Payment confirmed with receipt %s for %s booking %s; queued for refund review", receipt, booking.Status, booking.Reference)
+			_, err = q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   toStatus,
+				Source:     "admin",
+				Detail:     jsonDetail(detailMsg),
+				CreatedBy:  pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("log payment event: %w", err)
+			}
+
+			if h.audit != nil {
+				_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "confirm_flagged_payment_queued_refund", "payment", payment.ID.String(), map[string]any{
+					"previous_status": payment.Status,
+					"booking_status":  booking.Status,
+				}, map[string]any{
+					"new_status":    toStatus,
+					"mpesa_receipt": receipt,
+					"booking_id":    booking.ID,
+					"booking_ref":   booking.Reference,
+					"refund_queued": payment.AmountKes,
+				}, clientIP)
+			}
+
+			return nil
+		}
+
+		// 5. Active booking: verify seats are validly held before confirming and issuing tickets
+		event, err := q.GetEventByID(r.Context(), booking.EventID)
+		if err != nil {
+			return fmt.Errorf("get event: %w", err)
+		}
+		if event.SeatsHeld < int32(booking.Seats) {
+			return fmt.Errorf("cannot issue tickets: event only has %d seats held but booking requires %d", event.SeatsHeld, booking.Seats)
+		}
+
+		// 6. Update payment to succeeded
 		toStatus := "succeeded"
 		resNote := "Confirmed by admin after checking M-Pesa statement"
-		nowTime := time.Now()
 		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
 			ID:            payment.ID,
 			Status:        toStatus,
@@ -819,7 +910,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("resolve payment flag: %w", err)
 		}
 
-		// 5. Complete booking in one transaction
+		// 7. Complete booking in one transaction
 		newPaidKes := booking.PaidKes + payment.AmountKes
 		newBookingStatus := "confirmed"
 		if booking.Plan == "instalment" && newPaidKes < booking.TotalKes {
@@ -835,7 +926,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("update booking: %w", err)
 		}
 
-		// 6. Issue tickets if confirmed (idempotent)
+		// 8. Issue tickets if confirmed (idempotent)
 		if newBookingStatus == "confirmed" {
 			existingTickets, err := q.GetTicketsForBooking(r.Context(), booking.ID)
 			if err != nil {
