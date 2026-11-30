@@ -217,6 +217,21 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		t.Errorf("audit log entry for booking_refund_and_void not found")
 	}
 
+	// 5b. Verify refund row was created in refunds table with accurate amount
+	refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+	if err != nil || len(refunds) == 0 {
+		t.Fatalf("expected refund row in refunds table, got err: %v", err)
+	}
+	if refunds[0].AmountKes != 7000 {
+		t.Errorf("expected refund amount 7000, got %d", refunds[0].AmountKes)
+	}
+	if refunds[0].Status != "due" {
+		t.Errorf("expected refund status 'due', got '%s'", refunds[0].Status)
+	}
+	if updatedBkg.RefundDueKes != 7000 {
+		t.Errorf("expected booking refund_due_kes 7000, got %d", updatedBkg.RefundDueKes)
+	}
+
 	// 6. Verify calling refund-void on an already refunded booking fails
 	rec2 := httptest.NewRecorder()
 	req2 := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/refund-void", bkg.ID), strings.NewReader(form.Encode()))
@@ -228,3 +243,345 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		t.Fatalf("expected error when refunding an already refunded booking, got 303 redirect")
 	}
 }
+
+func TestRefundAndVoidBooking_DisallowedStatuses(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Disallowed Status Event %d", randInt),
+		Slug:         fmt.Sprintf("disallowed-status-event-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     3000,
+		Capacity:     20,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	disallowed := []string{"cancelled", "expired", "forfeited", "refunded"}
+
+	for _, st := range disallowed {
+		t.Run("Status_"+st, func(t *testing.T) {
+			ref, _ := booking.GenerateReference()
+			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+				Reference:       ref,
+				UserID:          memberUser.ID,
+				EventID:         event.ID,
+				Seats:           1,
+				UnitPriceKes:    3000,
+				TotalKes:        3000,
+				ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+				Plan:            "full",
+				TermsVersion:    memberUser.TermsVersion,
+				TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			})
+			if err != nil {
+				t.Fatalf("create booking: %v", err)
+			}
+
+			// Force update status
+			tier := "test"
+			reason := "test setup"
+			_, err = database.Queries.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+				ID:           bkg.ID,
+				Status:       st,
+				RefundTier:   &tier,
+				CancelReason: &reason,
+			})
+			if err != nil {
+				t.Fatalf("update booking status: %v", err)
+			}
+
+			req := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/refund-void", bkg.ID), strings.NewReader("reason=Refund+attempt"))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+				ID:    adminUser.ID,
+				Role:  "admin",
+				Email: adminUser.Email,
+			})
+			req = req.WithContext(ctxWithUser)
+			rec := httptest.NewRecorder()
+
+			adminHandler.RefundAndVoidBooking(rec, req)
+			if rec.Code == http.StatusSeeOther {
+				t.Fatalf("expected status %s to be rejected by RefundAndVoidBooking, got 303 redirect", st)
+			}
+		})
+	}
+}
+
+func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Credit Double Event %d", randInt),
+		Slug:         fmt.Sprintf("credit-double-event-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     5000,
+		Capacity:     10,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// 1. Test carry-forward credit check: Booking has a credit issued from it
+	ref1, _ := booking.GenerateReference()
+	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref1,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5000,
+		TotalKes:        5000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking 1: %v", err)
+	}
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg1.ID,
+		Status:  "confirmed",
+		PaidKes: 5000,
+	})
+
+	// Issue a carry-forward credit from bkg1
+	_, err = database.Queries.CreateCredit(ctx, gen.CreateCreditParams{
+		UserID:          memberUser.ID,
+		SourceBookingID: pgtype.UUID{Bytes: bkg1.ID, Valid: true},
+		AmountKes:       5000,
+		RemainingKes:    5000,
+		ExpiresAt:       time.Now().Add(90 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create credit: %v", err)
+	}
+
+	ctxWithUser := context.WithValue(context.Background(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+
+	// Attempting refund on bkg1 must be rejected
+	req1 := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/refund-void", bkg1.ID), strings.NewReader("reason=Double+refund+test"))
+	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req1 = req1.WithContext(ctxWithUser)
+	rec1 := httptest.NewRecorder()
+
+	adminHandler.RefundAndVoidBooking(rec1, req1)
+	if rec1.Code == http.StatusSeeOther {
+		t.Fatalf("expected refund on booking with issued credit to fail, got 303 redirect")
+	}
+
+	// 2. Test already paid refund: Booking had a refund row that was marked 'paid'
+	ref2, _ := booking.GenerateReference()
+	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref2,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    5000,
+		TotalKes:        5000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking 2: %v", err)
+	}
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg2.ID,
+		Status:  "needs_refund",
+		PaidKes: 5000,
+	})
+
+	// Insert and pay refund
+	rf, err := database.Queries.InsertRefundForBooking(ctx, gen.InsertRefundForBookingParams{
+		BookingID: bkg2.ID,
+		AmountKes: 5000,
+		Reason:    "Initial refund",
+	})
+	if err != nil {
+		t.Fatalf("insert refund: %v", err)
+	}
+	mpesaMethod := "mpesa_manual"
+	mpesaCode := fmt.Sprintf("REFPAID%d", randInt%100000)
+	note := "Manual payout sent"
+	_, err = database.Queries.MarkRefundPaid(ctx, gen.MarkRefundPaidParams{
+		ID:         rf.ID,
+		RecordedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		Method:     &mpesaMethod,
+		MpesaCode:  &mpesaCode,
+		Note:       &note,
+	})
+	if err != nil {
+		t.Fatalf("mark refund paid: %v", err)
+	}
+
+	// Attempting refund on bkg2 must be rejected because 5000 was already paid
+	req2 := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/refund-void", bkg2.ID), strings.NewReader("reason=Double+refund+test"))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2 = req2.WithContext(ctxWithUser)
+	rec2 := httptest.NewRecorder()
+
+	adminHandler.RefundAndVoidBooking(rec2, req2)
+	if rec2.Code == http.StatusSeeOther {
+		t.Fatalf("expected refund on already paid refund booking to fail, got 303 redirect")
+	}
+}
+
+func TestRefundAndVoidBooking_RestoresCreditUsesAndRefundsCashOnly(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Credit Restore Event %d", randInt),
+		Slug:         fmt.Sprintf("credit-restore-event-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     6000,
+		Capacity:     10,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    6000,
+		TotalKes:        6000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	// Create user store credit of 2000 KES, and apply it to this booking
+	userCredit, err := database.Queries.CreateCredit(ctx, gen.CreateCreditParams{
+		UserID:       memberUser.ID,
+		AmountKes:    2000,
+		RemainingKes: 0, // fully used
+		ExpiresAt:    time.Now().Add(90 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create credit: %v", err)
+	}
+
+	_, err = database.Queries.CreateCreditUse(ctx, gen.CreateCreditUseParams{
+		CreditID:  userCredit.ID,
+		BookingID: bkg.ID,
+		AmountKes: 2000,
+	})
+	if err != nil {
+		t.Fatalf("create credit use: %v", err)
+	}
+
+	// Booking total paid is 6000 (2000 credit + 4000 cash)
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID:      bkg.ID,
+		Status:  "confirmed",
+		PaidKes: 6000,
+	})
+
+	ctxWithUser := context.WithValue(context.Background(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	})
+
+	// Refund and void
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/refund-void", bkg.ID), strings.NewReader("reason=Customer+cancelled"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.RefundAndVoidBooking(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 1. Verify store credit was restored to 2000 KES
+	creditCheck, err := database.Queries.GetCreditByID(ctx, userCredit.ID)
+	if err != nil {
+		t.Fatalf("get credit: %v", err)
+	}
+	if creditCheck.RemainingKes != 2000 {
+		t.Errorf("expected remaining credit 2000, got %d", creditCheck.RemainingKes)
+	}
+	if creditCheck.Status != "active" {
+		t.Errorf("expected credit status 'active', got '%s'", creditCheck.Status)
+	}
+
+	// 2. Verify cash refund due is ONLY 4000 KES (not 6000 KES)
+	bkgCheck, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if bkgCheck.RefundDueKes != 4000 {
+		t.Errorf("expected booking refund_due_kes 4000, got %d", bkgCheck.RefundDueKes)
+	}
+
+	refunds, err := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+	if err != nil || len(refunds) == 0 {
+		t.Fatalf("expected refund record in refunds table")
+	}
+	if refunds[0].AmountKes != 4000 {
+		t.Errorf("expected cash refund amount 4000, got %d", refunds[0].AmountKes)
+	}
+	if refunds[0].Status != "due" {
+		t.Errorf("expected refund status 'due', got '%s'", refunds[0].Status)
+	}
+}
+

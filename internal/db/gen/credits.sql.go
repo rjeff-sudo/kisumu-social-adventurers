@@ -245,6 +245,41 @@ func (q *Queries) GetCreditUsesForBooking(ctx context.Context, bookingID uuid.UU
 	return items, nil
 }
 
+const getCreditsBySourceBookingID = `-- name: GetCreditsBySourceBookingID :many
+SELECT id, user_id, source_booking_id, amount_kes, remaining_kes, status, expires_at, created_at, updated_at FROM credits
+WHERE source_booking_id = $1
+`
+
+func (q *Queries) GetCreditsBySourceBookingID(ctx context.Context, sourceBookingID pgtype.UUID) ([]Credit, error) {
+	rows, err := q.db.Query(ctx, getCreditsBySourceBookingID, sourceBookingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Credit
+	for rows.Next() {
+		var i Credit
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.SourceBookingID,
+			&i.AmountKes,
+			&i.RemainingKes,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const getCreditsExpiringSoon = `-- name: GetCreditsExpiringSoon :many
 SELECT c.id, c.user_id, c.source_booking_id, c.amount_kes, c.remaining_kes, c.status, c.expires_at, c.created_at, c.updated_at, u.email as user_email, u.phone as user_phone, u.full_name as user_name
 FROM credits c

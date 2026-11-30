@@ -151,6 +151,16 @@ func (q *Queries) CreatePayment(ctx context.Context, arg CreatePaymentParams) (P
 	return i, err
 }
 
+const deleteDueRefundForBooking = `-- name: DeleteDueRefundForBooking :exec
+DELETE FROM refunds
+WHERE booking_id = $1 AND status = 'due'
+`
+
+func (q *Queries) DeleteDueRefundForBooking(ctx context.Context, bookingID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteDueRefundForBooking, bookingID)
+	return err
+}
+
 const flagStaleInitiatedPayments = `-- name: FlagStaleInitiatedPayments :many
 UPDATE payments
 SET status = 'flagged',
@@ -1053,6 +1063,48 @@ func (q *Queries) UpdatePaymentStatus(ctx context.Context, arg UpdatePaymentStat
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const upsertDueCashRefund = `-- name: UpsertDueCashRefund :one
+INSERT INTO refunds (booking_id, amount_kes, kind, status, tier, reason)
+VALUES ($1, $2, 'cash', 'due', 'admin_refund_void', $3)
+ON CONFLICT (booking_id) WHERE status = 'due' DO UPDATE
+SET amount_kes = EXCLUDED.amount_kes,
+    reason = EXCLUDED.reason,
+    tier = 'admin_refund_void',
+    updated_at = now()
+RETURNING id, booking_id, payment_id, amount_kes, kind, status, tier, reason, method, mpesa_code, voucher_promo_id, note, due_at, paid_at, recorded_by, created_at, updated_at
+`
+
+type UpsertDueCashRefundParams struct {
+	BookingID uuid.UUID
+	AmountKes int32
+	Reason    string
+}
+
+func (q *Queries) UpsertDueCashRefund(ctx context.Context, arg UpsertDueCashRefundParams) (Refund, error) {
+	row := q.db.QueryRow(ctx, upsertDueCashRefund, arg.BookingID, arg.AmountKes, arg.Reason)
+	var i Refund
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.PaymentID,
+		&i.AmountKes,
+		&i.Kind,
+		&i.Status,
+		&i.Tier,
+		&i.Reason,
+		&i.Method,
+		&i.MpesaCode,
+		&i.VoucherPromoID,
+		&i.Note,
+		&i.DueAt,
+		&i.PaidAt,
+		&i.RecordedBy,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }

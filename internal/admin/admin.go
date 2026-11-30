@@ -1275,19 +1275,99 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 
 	clientIP := httpx.ClientIP(r)
 
+	var cashRefundDue int32
+	var creditsRestored int32
+
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
 		// 1. Lock booking FOR UPDATE
 		booking, err := q.GetBookingForUpdate(r.Context(), bookingID)
 		if err != nil {
 			return fmt.Errorf("lock booking: %w", err)
 		}
-		if booking.Status == "refunded" {
-			return fmt.Errorf("booking %s is already refunded", booking.Reference)
+
+		// 1a. Restrict allowed statuses: confirmed, reserved, pending_payment, needs_refund
+		if booking.Status != "confirmed" && booking.Status != "reserved" && booking.Status != "pending_payment" && booking.Status != "needs_refund" {
+			return fmt.Errorf("booking %s in status '%s' cannot be refunded and voided (only confirmed, reserved, pending_payment, or needs_refund bookings are allowed)", booking.Reference, booking.Status)
 		}
 
 		prevStatus := booking.Status
 
-		// 2. Release seats if held
+		// 1b. Check carry-forward credits (prevent refund plus credit)
+		sourceCredits, err := q.GetCreditsBySourceBookingID(r.Context(), pgtype.UUID{Bytes: booking.ID, Valid: true})
+		if err == nil && len(sourceCredits) > 0 {
+			var activeOrUsedCredits int32
+			for _, sc := range sourceCredits {
+				if sc.Status != "cancelled" {
+					activeOrUsedCredits += sc.AmountKes
+				}
+			}
+			if activeOrUsedCredits > 0 {
+				return fmt.Errorf("cannot refund booking %s: carry-forward credit of KES %d was already issued from this booking", booking.Reference, activeOrUsedCredits)
+			}
+		}
+
+		// 1c. Check existing refunds for this booking (prevent double refunds)
+		existingRefunds, err := q.GetRefundsForBooking(r.Context(), booking.ID)
+		if err != nil {
+			return fmt.Errorf("get existing refunds: %w", err)
+		}
+		var totalAlreadyPaid int32
+		for _, rf := range existingRefunds {
+			if rf.Status == "paid" {
+				totalAlreadyPaid += rf.AmountKes
+			}
+		}
+
+		// 2. Handle store credits used to pay for this booking: restore them
+		creditUses, err := q.GetCreditUsesForBooking(r.Context(), booking.ID)
+		if err != nil {
+			return fmt.Errorf("get credit uses: %w", err)
+		}
+		var creditUsesKes int32
+		for _, cu := range creditUses {
+			creditUsesKes += cu.AmountKes
+		}
+		if creditUsesKes > 0 {
+			_, err = q.ReleaseCreditUsesForBooking(r.Context(), booking.ID)
+			if err != nil {
+				return fmt.Errorf("restore store credits: %w", err)
+			}
+			creditsRestored = creditUsesKes
+		}
+
+		// 3. Calculate net cash refundable
+		cashPaid := booking.PaidKes - creditUsesKes
+		if cashPaid < 0 {
+			cashPaid = 0
+		}
+		netCashRefundDue := cashPaid - totalAlreadyPaid
+		if netCashRefundDue < 0 {
+			netCashRefundDue = 0
+		}
+
+		if totalAlreadyPaid > 0 && netCashRefundDue == 0 {
+			return fmt.Errorf("booking %s has already been fully refunded (KES %d paid)", booking.Reference, totalAlreadyPaid)
+		}
+
+		cashRefundDue = netCashRefundDue
+
+		// 4. Update or insert refund record in refunds table (keep accurate money records)
+		if netCashRefundDue > 0 {
+			refundReason := fmt.Sprintf("%s (Booking %s)", reason, booking.Reference)
+			_, err = q.UpsertDueCashRefund(r.Context(), gen.UpsertDueCashRefundParams{
+				BookingID: booking.ID,
+				AmountKes: netCashRefundDue,
+				Reason:    refundReason,
+			})
+			if err != nil {
+				return fmt.Errorf("upsert due refund: %w", err)
+			}
+		} else {
+			// If no cash refund is due (e.g. 0 paid or 100% credit), remove any dangling due refund row
+			_ = q.DeleteDueRefundForBooking(r.Context(), booking.ID)
+		}
+
+		// 5. Release seats if held
 		if prevStatus == "confirmed" || prevStatus == "reserved" || prevStatus == "pending_payment" {
 			_, err = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
 				ID:        booking.EventID,
@@ -1298,18 +1378,18 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// 3. Release promo if applied
+		// 6. Release promo if applied
 		if booking.PromoCodeID.Valid {
 			_, _ = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
 		}
 
-		// 4. Void tickets so QR scan rejects them
+		// 7. Void tickets so QR scan rejects them
 		err = q.VoidTicketsForBooking(r.Context(), booking.ID)
 		if err != nil {
 			return fmt.Errorf("void tickets: %w", err)
 		}
 
-		// 5. Update booking status to refunded
+		// 8. Update booking status to refunded with exact refund_due_kes
 		tier := "admin_refund_void"
 		_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
 			ID:           booking.ID,
@@ -1317,28 +1397,32 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 			CancelledBy:  pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 			CancelReason: &reason,
 			RefundTier:   &tier,
-			RefundDueKes: 0,
+			RefundDueKes: netCashRefundDue,
 		})
 		if err != nil {
 			return fmt.Errorf("update booking status: %w", err)
 		}
 
-		// 6. Write audit log
+		// 9. Write audit log (make clear it does not send money)
 		if h.audit != nil {
 			err = h.audit.Log(r.Context(), &adminUser.ID, "admin", "booking_refund_and_void", "booking", booking.Reference, map[string]any{
 				"previous_status": prevStatus,
 				"paid_kes":        booking.PaidKes,
+				"credit_uses_kes": creditUsesKes,
 				"seats":           booking.Seats,
 			}, map[string]any{
-				"status": "refunded",
-				"reason": reason,
+				"status":              "refunded",
+				"reason":              reason,
+				"cash_refund_due_kes": netCashRefundDue,
+				"credits_restored":    creditsRestored,
+				"disbursement_note":   "Refund record created and queued for manual payout. This action does not disburse funds.",
 			}, clientIP)
 			if err != nil {
 				return fmt.Errorf("audit log: %w", err)
 			}
 		}
 
-		// 7. Notification if service present
+		// 10. Notification if service present
 		if h.notify != nil {
 			user, _ := q.GetUserByID(r.Context(), booking.UserID)
 			event, _ := q.GetEventByID(r.Context(), booking.EventID)
@@ -1357,8 +1441,10 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.logger.Info("refunded and voided booking",
+	h.logger.Info("refunded and voided booking (queued for manual payout, no money sent)",
 		slog.String("booking_id", idStr),
+		slog.Int("cash_refund_due_kes", int(cashRefundDue)),
+		slog.Int("credits_restored_kes", int(creditsRestored)),
 		slog.String("admin_id", adminUser.ID.String()),
 	)
 

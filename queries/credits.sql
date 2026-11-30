@@ -76,3 +76,7 @@ JOIN users u ON c.user_id = u.id
 WHERE c.status = 'active'
   AND c.remaining_kes > 0
   AND c.expires_at BETWEEN now() AND now() + interval '14 days';
+
+-- name: GetCreditsBySourceBookingID :many
+SELECT * FROM credits
+WHERE source_booking_id = $1;
