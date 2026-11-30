@@ -246,3 +246,14 @@ func (s *Service) SendCreditExpiringSoon(ctx context.Context, userID uuid.UUID, 
 		_ = s.Queue(ctx, "credit_expiring_soon", "sms", &userID, phone, payload, "sms:"+dedupeKey)
 	}
 }
+
+// SendPasswordReset queues a password reset email notification with the reset link.
+func (s *Service) SendPasswordReset(ctx context.Context, userID uuid.UUID, email, resetURL string) {
+	payload := map[string]any{
+		"reset_url":          resetURL,
+		"expires_in_minutes": 60,
+	}
+
+	dedupeKey := fmt.Sprintf("email:password_reset:%s:%d", userID.String(), time.Now().Unix()/60)
+	_ = s.Queue(ctx, "password_reset", "email", &userID, email, payload, dedupeKey)
+}

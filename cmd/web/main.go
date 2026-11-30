@@ -71,11 +71,11 @@ func main() {
 
 	// 3. Initialize Services and Handlers
 	authSvc := auth.NewService(database.Queries, cfg.CookieName, cfg.AppEnv == "production")
-	authHandler := auth.NewHandler(authSvc, database.Queries, engine)
-
 	auditSvc := audit.NewService(database.Queries)
 	notifySvc := notify.NewService(database.Queries, cfg)
 	notifySvc.StartWorker(ctx, 5*time.Second)
+
+	authHandler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
 
 	eventsHandler := events.NewHandler(database.Queries, engine)
 	darajaClient := payments.NewDarajaClient(cfg)
@@ -137,6 +137,8 @@ func main() {
 	mux.HandleFunc("POST /logout", authHandler.Logout)
 	mux.HandleFunc("GET /forgot-password", authHandler.ShowForgotPassword)
 	mux.HandleFunc("POST /forgot-password", authHandler.SubmitForgotPassword)
+	mux.HandleFunc("GET /reset-password", authHandler.ShowResetPassword)
+	mux.HandleFunc("POST /reset-password", authHandler.SubmitResetPassword)
 
 	// Booking & Payments
 	mux.HandleFunc("GET /book/{slug}", bookingHandler.ShowBookingForm)
