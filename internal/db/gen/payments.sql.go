@@ -819,6 +819,59 @@ func (q *Queries) TimeoutPendingPayments(ctx context.Context, queryAttempts int1
 	return items, nil
 }
 
+const flagStaleInitiatedPayments = `-- name: FlagStaleInitiatedPayments :many
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = 'Stale initiated payment: dispatch unconfirmed after 3 minutes',
+    updated_at = now()
+WHERE status = 'initiated'
+  AND created_at < now() - interval '3 minutes'
+RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
+`
+
+func (q *Queries) FlagStaleInitiatedPayments(ctx context.Context) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, flagStaleInitiatedPayments)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payment
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.BookingID,
+			&i.AmountKes,
+			&i.Phone,
+			&i.Status,
+			&i.MerchantRequestID,
+			&i.CheckoutRequestID,
+			&i.MpesaReceipt,
+			&i.ResultCode,
+			&i.ResultDesc,
+			&i.CallbackAmountKes,
+			&i.CallbackPhone,
+			&i.TransactionAt,
+			&i.FlaggedReason,
+			&i.ResolvedBy,
+			&i.ResolvedAt,
+			&i.ResolutionNote,
+			&i.QueryAttempts,
+			&i.LastQueriedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const updateMpesaCallbackResult = `-- name: UpdateMpesaCallbackResult :exec
 UPDATE mpesa_callbacks
 SET process_result = $2,

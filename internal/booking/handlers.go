@@ -1,9 +1,11 @@
 package booking
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -504,13 +506,21 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 7. Update payment row with checkout IDs and status = pending
-	_, err = h.db.Queries.UpdatePaymentPending(r.Context(), gen.UpdatePaymentPendingParams{
+	// 7. Update payment row with checkout IDs and status = pending (with retry)
+	params := gen.UpdatePaymentPendingParams{
 		ID:                payment.ID,
 		MerchantRequestID: &stkResult.MerchantRequestID,
 		CheckoutRequestID: &stkResult.CheckoutRequestID,
-	})
+	}
+	_, err = RetryUpdatePaymentPending(r.Context(), func(dbCtx context.Context) (gen.Payment, error) {
+		return h.db.Queries.UpdatePaymentPending(dbCtx, params)
+	}, 3, 100*time.Millisecond)
 	if err != nil {
+		slog.Error("failed to update payment pending after all retries",
+			"error", err,
+			"payment_id", payment.ID,
+			"checkout_id", stkResult.CheckoutRequestID,
+		)
 		httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error", "Failed to update payment status", httpx.GetRequestID(r))
 		return
 	}
@@ -754,4 +764,28 @@ func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
 			"TotalCreditBalance": totalCreditBalance,
 		},
 	})
+}
+
+// RetryUpdatePaymentPending attempts to update the payment row to pending with retries
+// so transient database hiccups after Daraja accepts an STK push do not orphan the payment.
+func RetryUpdatePaymentPending(ctx context.Context, updateFn func(context.Context) (gen.Payment, error), maxAttempts int, delay time.Duration) (gen.Payment, error) {
+	var lastErr error
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		dbCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		res, err := updateFn(dbCtx)
+		cancel()
+		if err == nil {
+			return res, nil
+		}
+		lastErr = err
+		slog.Warn("failed to update payment pending after STK push, retrying",
+			"attempt", attempt,
+			"max_attempts", maxAttempts,
+			"error", err,
+		)
+		if attempt < maxAttempts {
+			time.Sleep(delay)
+		}
+	}
+	return gen.Payment{}, fmt.Errorf("update payment pending failed after %d attempts: %w", maxAttempts, lastErr)
 }

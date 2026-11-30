@@ -140,3 +140,12 @@ SET status = 'timeout',
 WHERE status = 'pending'
   AND (query_attempts >= $1 OR created_at < now() - interval '15 minutes')
 RETURNING *;
+
+-- name: FlagStaleInitiatedPayments :many
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = 'Stale initiated payment: dispatch unconfirmed after 3 minutes',
+    updated_at = now()
+WHERE status = 'initiated'
+  AND created_at < now() - interval '3 minutes'
+RETURNING *;

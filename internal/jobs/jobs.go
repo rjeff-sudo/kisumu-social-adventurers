@@ -30,6 +30,7 @@ const (
 	LockInvariantCheck       int64 = 1004
 	LockCreditExpiry         int64 = 1005
 	LockInstalmentReminder   int64 = 1006
+	LockStaleInitiated       int64 = 1007
 )
 
 type WorkerManager struct {
@@ -68,6 +69,7 @@ func (m *WorkerManager) Start(ctx context.Context) {
 	go m.runPaidInvariantWorker(ctx)
 	go m.runCreditExpiryWorker(ctx)
 	go m.runInstalmentReminderWorker(ctx)
+	go m.runStaleInitiatedPaymentsWorker(ctx)
 	go m.runCleanupWorker(ctx)
 }
 
@@ -528,6 +530,71 @@ func (m *WorkerManager) runCleanupWorker(ctx context.Context) {
 			m.logger.Info("hourly cleanup job executed")
 		}
 	}
+}
+
+// 8. Stale Initiated Payments Worker (every 30s)
+// Flags payments stuck in 'initiated' older than about 3 minutes.
+func (m *WorkerManager) runStaleInitiatedPaymentsWorker(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockStaleInitiated)
+			if err != nil || !locked {
+				continue
+			}
+			_, _ = m.FlagStaleInitiatedPayments(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockStaleInitiated)
+		}
+	}
+}
+
+func (m *WorkerManager) FlagStaleInitiatedPayments(ctx context.Context) ([]gen.Payment, error) {
+	var flagged []gen.Payment
+	err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		items, err := q.FlagStaleInitiatedPayments(ctx)
+		if err != nil {
+			return err
+		}
+		flagged = items
+
+		fromStatus := "initiated"
+		toStatus := "flagged"
+		for _, p := range items {
+			detailMsg := "Stale initiated payment: dispatch unconfirmed after 3 minutes"
+			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  p.ID,
+				FromStatus: &fromStatus,
+				ToStatus:   toStatus,
+				Source:     "worker",
+				Detail:     jsonDetail(detailMsg),
+			})
+
+			if m.audit != nil {
+				_ = m.audit.Log(ctx, nil, "system", "payment_flagged_stale_initiated", "payment", p.ID.String(), map[string]any{
+					"status": "initiated",
+				}, map[string]any{
+					"status":         "flagged",
+					"flagged_reason": detailMsg,
+				}, "127.0.0.1")
+			}
+
+			if m.logger != nil {
+				m.logger.Warn("flagged stale initiated payment",
+					slog.String("payment_id", p.ID.String()),
+					slog.String("booking_id", p.BookingID.String()),
+				)
+			}
+		}
+		return nil
+	})
+	return flagged, err
 }
 
 func jsonUnmarshalString(raw []byte, target *string) error {
