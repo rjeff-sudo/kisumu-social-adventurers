@@ -917,6 +917,129 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
 }
 
+func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/bookings/")
+	idStr = strings.TrimSuffix(idStr, "/refund-void")
+
+	bookingID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	_ = r.ParseForm()
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	if reason == "" {
+		reason = "Refunded and voided by admin"
+	}
+
+	clientIP := httpx.ClientIP(r)
+
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Lock booking FOR UPDATE
+		booking, err := q.GetBookingForUpdate(r.Context(), bookingID)
+		if err != nil {
+			return fmt.Errorf("lock booking: %w", err)
+		}
+		if booking.Status == "refunded" {
+			return fmt.Errorf("booking %s is already refunded", booking.Reference)
+		}
+
+		prevStatus := booking.Status
+
+		// 2. Release seats if held
+		if prevStatus == "confirmed" || prevStatus == "reserved" || prevStatus == "pending_payment" {
+			_, err = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
+				ID:        booking.EventID,
+				SeatsHeld: int32(booking.Seats),
+			})
+			if err != nil {
+				return fmt.Errorf("release seats: %w", err)
+			}
+		}
+
+		// 3. Release promo if applied
+		if booking.PromoCodeID.Valid {
+			_, _ = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
+		}
+
+		// 4. Void tickets so QR scan rejects them
+		err = q.VoidTicketsForBooking(r.Context(), booking.ID)
+		if err != nil {
+			return fmt.Errorf("void tickets: %w", err)
+		}
+
+		// 5. Update booking status to refunded
+		tier := "admin_refund_void"
+		_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
+			ID:           booking.ID,
+			Status:       "refunded",
+			CancelledBy:  pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+			CancelReason: &reason,
+			RefundTier:   &tier,
+			RefundDueKes: 0,
+		})
+		if err != nil {
+			return fmt.Errorf("update booking status: %w", err)
+		}
+
+		// 6. Write audit log
+		if h.audit != nil {
+			err = h.audit.Log(r.Context(), &adminUser.ID, "admin", "booking_refund_and_void", "booking", booking.Reference, map[string]any{
+				"previous_status": prevStatus,
+				"paid_kes":        booking.PaidKes,
+				"seats":           booking.Seats,
+			}, map[string]any{
+				"status": "refunded",
+				"reason": reason,
+			}, clientIP)
+			if err != nil {
+				return fmt.Errorf("audit log: %w", err)
+			}
+		}
+
+		// 7. Notification if service present
+		if h.notify != nil {
+			user, _ := q.GetUserByID(r.Context(), booking.UserID)
+			event, _ := q.GetEventByID(r.Context(), booking.EventID)
+			phone := ""
+			if user.Phone != nil {
+				phone = *user.Phone
+			}
+			h.notify.SendBookingCancelled(r.Context(), booking.UserID, user.Email, phone, booking.Reference, event.Title, booking.PaidKes)
+		}
+
+		return nil
+	})
+
+	if err != nil {
+		h.respondDomainOrInternalError(w, r, err, "Failed to refund and void booking")
+		return
+	}
+
+	h.logger.Info("refunded and voided booking",
+		slog.String("booking_id", idStr),
+		slog.String("admin_id", adminUser.ID.String()),
+	)
+
+	referer := r.Header.Get("Referer")
+	if referer == "" {
+		referer = "/admin/bookings"
+	}
+	http.Redirect(w, r, referer, http.StatusSeeOther)
+}
+
 func (h *Handler) UpdateEventStatus(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
 	idStr = strings.TrimSuffix(idStr, "/status")

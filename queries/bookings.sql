@@ -41,9 +41,9 @@ ORDER BY b.created_at DESC;
 UPDATE bookings
 SET status = $2,
     confirmed_at = CASE WHEN $2 = 'confirmed' AND confirmed_at IS NULL THEN now() ELSE confirmed_at END,
-    cancelled_at = CASE WHEN $2 = 'cancelled' AND cancelled_at IS NULL THEN now() ELSE cancelled_at END,
-    cancelled_by = CASE WHEN $2 = 'cancelled' THEN $3 ELSE cancelled_by END,
-    cancel_reason = CASE WHEN $2 = 'cancelled' THEN $4 ELSE cancel_reason END,
+    cancelled_at = CASE WHEN $2 IN ('cancelled', 'refunded') AND cancelled_at IS NULL THEN now() ELSE cancelled_at END,
+    cancelled_by = CASE WHEN $2 IN ('cancelled', 'refunded') THEN $3 ELSE cancelled_by END,
+    cancel_reason = CASE WHEN $2 IN ('cancelled', 'refunded') THEN $4 ELSE cancel_reason END,
     refund_tier = $5,
     refund_due_kes = $6,
     updated_at = now()

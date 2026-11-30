@@ -173,6 +173,7 @@ func main() {
 	mux.HandleFunc("GET /admin/attention", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListAttentionQueue)).ServeHTTP)
 	mux.HandleFunc("POST /admin/bookings/{id}/reinstate", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ReinstateBooking)).ServeHTTP)
 	mux.HandleFunc("POST /admin/bookings/{id}/transfer", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.TransferBooking)).ServeHTTP)
+	mux.HandleFunc("POST /admin/bookings/{id}/refund-void", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RefundAndVoidBooking)).ServeHTTP)
 	mux.HandleFunc("POST /admin/refunds/{id}/payout", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RecordRefundPayout)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/countdown", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleCountdown)).ServeHTTP)
 	mux.HandleFunc("POST /admin/events/{id}/status", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateEventStatus)).ServeHTTP)

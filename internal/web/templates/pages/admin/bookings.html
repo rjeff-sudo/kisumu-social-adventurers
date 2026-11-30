@@ -19,6 +19,7 @@
             <th class="p-4 font-semibold">Total KES</th>
             <th class="p-4 font-semibold">Status</th>
             <th class="p-4 font-semibold">Created</th>
+            <th class="p-4 font-semibold">Actions</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
@@ -34,10 +35,23 @@
               <td class="p-4 font-bold text-primary-700">KES {{formatMoney .TotalKes}}</td>
               <td class="p-4">{{template "status_badge" .Status}}</td>
               <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
+              <td class="p-4">
+                {{if ne .Status "refunded"}}
+                  <form method="POST" action="/admin/bookings/{{.ID}}/refund-void" class="inline" onsubmit="const r = prompt('Reason for refund and void:'); if (r === null) return false; this.reason.value = r; return confirm('Are you sure you want to refund this booking, release seats, and void all tickets?');">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="hidden" name="reason" value="">
+                    <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 text-[11px] font-semibold">
+                      Refund & Void
+                    </button>
+                  </form>
+                {{else}}
+                  <span class="text-muted text-[11px]">Refunded</span>
+                {{end}}
+              </td>
             </tr>
           {{else}}
             <tr>
-              <td colspan="7" class="p-8 text-center text-muted">No bookings recorded yet.</td>
+              <td colspan="8" class="p-8 text-center text-muted">No bookings recorded yet.</td>
             </tr>
           {{end}}
         </tbody>
