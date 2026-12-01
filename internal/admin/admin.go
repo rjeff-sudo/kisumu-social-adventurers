@@ -883,13 +883,14 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		}
 
 		nowTime := time.Now()
-		isExpired := booking.Status == "expired" || (booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.Before(nowTime))
-		isInactive := isExpired || booking.Status == "cancelled" || booking.Status == "refunded" || booking.Status == "needs_refund" || booking.Status == "forfeited"
+		hasValidSelfHold := booking.Status == "reserved" ||
+			(booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.After(nowTime))
 
-		// 4. Inactive bookings must NEVER be reactivated and must NEVER have tickets issued without validly held seats.
-		// Record real money as succeeded, flag duplicate_or_overpayment, and queue a refund for admin review.
-		if isInactive {
-			if booking.Status == "pending_payment" && isExpired {
+		// 4. Only bookings whose own seat hold is still valid (reserved, or pending_payment with unexpired hold)
+		// may be confirmed and issued tickets. Expired holds and finalized/inactive bookings must NEVER be confirmed
+		// or consume another booking's held seats: record the real money, queue a refund, and issue no tickets.
+		if !hasValidSelfHold {
+			if booking.Status == "pending_payment" {
 				cancelReason := "Seat hold expired"
 				_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
 					ID:           booking.ID,
@@ -902,7 +903,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 				}
 				booking.Status = "expired"
 
-				// Release the booking's held seats on the event
+				// Release only this booking's held seats on the event
 				_, err = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
 					ID:        booking.EventID,
 					SeatsHeld: int32(booking.Seats),
@@ -912,9 +913,13 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 				}
 
 				if booking.PromoCodeID.Valid {
-					_, _ = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
+					if _, err := q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes); err != nil {
+						return fmt.Errorf("release promo for expired booking: %w", err)
+					}
 				}
-				_, _ = q.ReleaseCreditUsesForBooking(r.Context(), booking.ID)
+				if _, err := q.ReleaseCreditUsesForBooking(r.Context(), booking.ID); err != nil {
+					return fmt.Errorf("release credit uses for expired booking: %w", err)
+				}
 			}
 
 			toStatus := "succeeded"
@@ -1026,15 +1031,8 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return nil
 		}
 
-		// 5. Active booking: verify seats are validly held before confirming and issuing tickets
-		event, err := q.GetEventByID(r.Context(), booking.EventID)
-		if err != nil {
-			return fmt.Errorf("get event: %w", err)
-		}
-		if event.SeatsHeld < int32(booking.Seats) {
-			return fmt.Errorf("cannot issue tickets: event only has %d seats held but booking requires %d", event.SeatsHeld, booking.Seats)
-		}
-
+		// 5. Booking has a valid self-hold (reserved or unexpired pending_payment),
+		// matching processor.go's success path seat accounting.
 		remainingBalance := booking.TotalKes - booking.PaidKes
 
 		depositPercent := 50
