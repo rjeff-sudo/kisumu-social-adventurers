@@ -1477,7 +1477,8 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 3. Calculate net cash refundable
-		cashPaid := booking.PaidKes - creditUsesKes
+		// bookings.total_kes is already net of credits/promos, and bookings.paid_kes tracks cash paid only.
+		cashPaid := booking.PaidKes
 		if cashPaid < 0 {
 			cashPaid = 0
 		}
@@ -1505,7 +1506,9 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			// If no cash refund is due (e.g. 0 paid or 100% credit), remove any dangling due refund row
-			_ = q.DeleteDueRefundForBooking(r.Context(), booking.ID)
+			if err := q.DeleteDueRefundForBooking(r.Context(), booking.ID); err != nil {
+				return fmt.Errorf("delete due refund: %w", err)
+			}
 		}
 
 		// 5. Release seats if held
@@ -1521,7 +1524,9 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 
 		// 6. Release promo if applied
 		if booking.PromoCodeID.Valid {
-			_, _ = q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes)
+			if _, err := q.ReleasePromo(r.Context(), booking.PromoCodeID.Bytes); err != nil {
+				return fmt.Errorf("release promo: %w", err)
+			}
 		}
 
 		// 7. Void tickets so QR scan rejects them
