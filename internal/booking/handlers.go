@@ -30,9 +30,11 @@ import (
 )
 
 var (
-	ErrLivePaymentExists    = errors.New("live payment already in progress")
-	ErrBookingNotPayable    = errors.New("booking is not in a payable status")
-	ErrHoldExpired          = errors.New("seat reservation hold has expired")
+	ErrLivePaymentExists     = errors.New("live payment already in progress")
+	ErrFlaggedPaymentPending = errors.New("flagged payment awaiting verification")
+	ErrBookingNotPayable     = errors.New("booking is not in a payable status")
+	ErrBookingAlreadyPaid    = errors.New("booking has already been paid in full")
+	ErrHoldExpired           = errors.New("seat reservation hold has expired")
 	ErrBalanceDeadlinePassed = errors.New("balance due deadline has passed")
 	ErrBookingNotCancellable = errors.New("booking cannot be cancelled from its current status")
 )
@@ -486,18 +488,46 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// 5. Insert payments row FIRST inside a transaction
-	// The partial unique index `payments_one_live_per_booking` stops a concurrent second live attempt!
+	// 5. Lock booking row and insert payments row inside a transaction
+	// Locking the booking row serializes concurrent attempts and catches unresolved flagged payments
+	// before inserting; `payments_one_live_per_booking` also guards initiated/pending duplicates.
 	var payment gen.Payment
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
-		livePayment, err := q.GetLivePaymentForBooking(r.Context(), booking.ID)
+		lockedBooking, err := q.GetBookingForUpdate(r.Context(), booking.ID)
+		if err != nil {
+			return fmt.Errorf("lock booking: %w", err)
+		}
+		if lockedBooking.Status != "pending_payment" && lockedBooking.Status != "reserved" {
+			return ErrBookingNotPayable
+		}
+		txNow := time.Now()
+		if lockedBooking.Status == "pending_payment" && lockedBooking.ExpiresAt.Valid && lockedBooking.ExpiresAt.Time.Before(txNow) {
+			return ErrHoldExpired
+		}
+		if lockedBooking.Status == "reserved" && lockedBooking.BalanceDueAt.Valid && lockedBooking.BalanceDueAt.Time.Before(txNow) {
+			return ErrBalanceDeadlinePassed
+		}
+		lockedRemaining := lockedBooking.TotalKes - lockedBooking.PaidKes
+		if lockedRemaining <= 0 {
+			return ErrBookingAlreadyPaid
+		}
+		if amountToPay > lockedRemaining {
+			amountToPay = lockedRemaining
+		}
+
+		blockingPayment, err := q.GetBlockingPaymentForBooking(r.Context(), lockedBooking.ID)
 		if err == nil {
-			payment = livePayment
+			payment = blockingPayment
+			if blockingPayment.Status == "flagged" {
+				return ErrFlaggedPaymentPending
+			}
 			return ErrLivePaymentExists
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return fmt.Errorf("check blocking payment: %w", err)
 		}
 
 		p, err := q.CreatePayment(r.Context(), gen.CreatePaymentParams{
-			BookingID: booking.ID,
+			BookingID: lockedBooking.ID,
 			AmountKes: amountToPay,
 			Phone:     normPhone,
 		})
@@ -526,10 +556,32 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	if errors.Is(err, ErrFlaggedPaymentPending) {
+		httpx.ErrorJSON(w, http.StatusConflict, "live_payment_exists",
+			"A previous payment for this booking is being verified. Please wait or contact support.",
+			httpx.GetRequestID(r))
+		return
+	}
 	if errors.Is(err, ErrLivePaymentExists) {
 		httpx.ErrorJSON(w, http.StatusConflict, "live_payment_exists",
 			"A payment prompt or verification is already in progress. Please check your phone or wait a few minutes.",
 			httpx.GetRequestID(r))
+		return
+	}
+	if errors.Is(err, ErrBookingNotPayable) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "not_payable", "This booking is not in a payable status", httpx.GetRequestID(r))
+		return
+	}
+	if errors.Is(err, ErrHoldExpired) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Seat reservation hold has expired. Please select seats again.", httpx.GetRequestID(r))
+		return
+	}
+	if errors.Is(err, ErrBalanceDeadlinePassed) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "deadline_passed", "The balance deadline has passed for this booking.", httpx.GetRequestID(r))
+		return
+	}
+	if errors.Is(err, ErrBookingAlreadyPaid) {
+		httpx.ErrorJSON(w, http.StatusBadRequest, "already_paid", "This booking has already been paid in full", httpx.GetRequestID(r))
 		return
 	}
 	if err != nil {

@@ -23,6 +23,15 @@ SELECT * FROM payments
 WHERE booking_id = $1 AND status IN ('initiated','pending')
 ORDER BY created_at DESC LIMIT 1;
 
+-- name: GetBlockingPaymentForBooking :one
+SELECT * FROM payments
+WHERE booking_id = $1
+  AND (
+    status IN ('initiated','pending')
+    OR (status = 'flagged' AND resolved_at IS NULL)
+  )
+ORDER BY created_at DESC LIMIT 1;
+
 -- name: GetLatestPaymentForBooking :one
 SELECT * FROM payments
 WHERE booking_id = $1

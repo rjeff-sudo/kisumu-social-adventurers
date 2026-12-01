@@ -250,6 +250,46 @@ func (q *Queries) GetLatestPaymentForBooking(ctx context.Context, bookingID uuid
 	return i, err
 }
 
+const getBlockingPaymentForBooking = `-- name: GetBlockingPaymentForBooking :one
+SELECT id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at FROM payments
+WHERE booking_id = $1
+  AND (
+    status IN ('initiated','pending')
+    OR (status = 'flagged' AND resolved_at IS NULL)
+  )
+ORDER BY created_at DESC LIMIT 1
+`
+
+func (q *Queries) GetBlockingPaymentForBooking(ctx context.Context, bookingID uuid.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getBlockingPaymentForBooking, bookingID)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.AmountKes,
+		&i.Phone,
+		&i.Status,
+		&i.MerchantRequestID,
+		&i.CheckoutRequestID,
+		&i.MpesaReceipt,
+		&i.ResultCode,
+		&i.ResultDesc,
+		&i.CallbackAmountKes,
+		&i.CallbackPhone,
+		&i.TransactionAt,
+		&i.FlaggedReason,
+		&i.ResolvedBy,
+		&i.ResolvedAt,
+		&i.ResolutionNote,
+		&i.QueryAttempts,
+		&i.LastQueriedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
 const getLivePaymentForBooking = `-- name: GetLivePaymentForBooking :one
 SELECT id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at FROM payments
 WHERE booking_id = $1 AND status IN ('initiated','pending')
