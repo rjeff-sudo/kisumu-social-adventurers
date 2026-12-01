@@ -441,6 +441,25 @@ func (h *Handler) ListReservedBookings(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// FlaggedPaymentView pairs a flagged payment queue row with computed view flags
+// so templates never perform pointer comparisons.
+type FlaggedPaymentView struct {
+	gen.ListFlaggedPaymentsAdminRow
+	IsQuerySuccessFlag bool
+}
+
+// BuildFlaggedPaymentViews wraps database flagged payment rows for safe template rendering.
+func BuildFlaggedPaymentViews(rows []gen.ListFlaggedPaymentsAdminRow) []FlaggedPaymentView {
+	views := make([]FlaggedPaymentView, len(rows))
+	for i, fp := range rows {
+		views[i] = FlaggedPaymentView{
+			ListFlaggedPaymentsAdminRow: fp,
+			IsQuerySuccessFlag:          fp.FlaggedReason != nil && *fp.FlaggedReason == payments.FlagReasonVerifyStatement,
+		}
+	}
+	return views
+}
+
 func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 	attentionBookings, err := h.db.Queries.ListAttentionBookingsAdmin(r.Context())
 	if err != nil {
@@ -451,6 +470,7 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		flaggedPayments = []gen.ListFlaggedPaymentsAdminRow{}
 	}
+	flaggedViews := BuildFlaggedPaymentViews(flaggedPayments)
 
 	dueRefunds, err := h.db.Queries.ListDueRefundsAdmin(r.Context())
 	if err != nil {
@@ -467,8 +487,8 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 		ActiveNav: "admin_attention",
 		Data: map[string]any{
 			"Bookings":        attentionBookings,
-			"Flagged":         flaggedPayments,
-			"FlaggedPayments": flaggedPayments,
+			"Flagged":         flaggedViews,
+			"FlaggedPayments": flaggedViews,
 			"Refunds":         dueRefunds,
 			"Notifications":   failedNotifications,
 		},
@@ -1335,7 +1355,7 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 2b. Query-success flagged payments require explicit confirmation that M-Pesa statement was checked
-		isQuerySuccessFlag := payment.FlaggedReason != nil && strings.Contains(strings.ToLower(*payment.FlaggedReason), "verify in the m-pesa statement")
+		isQuerySuccessFlag := payment.FlaggedReason != nil && *payment.FlaggedReason == payments.FlagReasonVerifyStatement
 		if isQuerySuccessFlag && statementConfirm != expectedStatementConfirm {
 			return domainErr("explicit confirmation is required before rejecting a query-success payment: %q", expectedStatementConfirm)
 		}

@@ -94,12 +94,50 @@ func funcMap() template.FuncMap {
 			}
 			return t.In(loc).Format("02 Jan 2006")
 		},
-		"formatMoney": func(amount int32) string {
+		"formatMoney": func(v any) string {
+			var amount int64
+			switch val := v.(type) {
+			case int:
+				amount = int64(val)
+			case *int:
+				if val == nil {
+					return ""
+				}
+				amount = int64(*val)
+			case int16:
+				amount = int64(val)
+			case *int16:
+				if val == nil {
+					return ""
+				}
+				amount = int64(*val)
+			case int32:
+				amount = int64(val)
+			case *int32:
+				if val == nil {
+					return ""
+				}
+				amount = int64(*val)
+			case int64:
+				amount = val
+			case *int64:
+				if val == nil {
+					return ""
+				}
+				amount = *val
+			default:
+				return ""
+			}
 			// e.g. 3500 -> "3,500"
 			s := fmt.Sprintf("%d", amount)
+			neg := ""
+			if strings.HasPrefix(s, "-") {
+				neg = "-"
+				s = s[1:]
+			}
 			n := len(s)
 			if n <= 3 {
-				return s
+				return neg + s
 			}
 			var res []byte
 			rem := n % 3
@@ -115,7 +153,7 @@ func funcMap() template.FuncMap {
 					res = append(res, ',')
 				}
 			}
-			return string(res)
+			return neg + string(res)
 		},
 		"sub": func(a, b int32) int32 {
 			return a - b

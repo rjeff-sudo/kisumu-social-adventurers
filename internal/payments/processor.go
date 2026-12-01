@@ -79,10 +79,14 @@ func NewProcessor(cfg *config.Config, database *db.DB, audit *audit.Service, not
 	}
 }
 
+// FlagReasonVerifyStatement is the flagged_reason assigned when an STK query
+// reports success without a real callback, requiring admin M-Pesa statement check.
+const FlagReasonVerifyStatement = "verify in the M-Pesa statement"
+
 // FlagUnconfirmedSuccess flags a payment as unconfirmed when the reconciliation worker
 // receives a success response from Daraja STK query without a real callback.
 // It only flags a payment that is still pending, sets the flagged reason to
-// "verify in the M-Pesa statement", does not touch the booking, and issues no tickets.
+// FlagReasonVerifyStatement, does not touch the booking, and issues no tickets.
 // If the real callback arrives later, it completes the payment with the genuine receipt.
 func (p *Processor) FlagUnconfirmedSuccess(ctx context.Context, checkoutRequestID string) error {
 	return p.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
@@ -98,7 +102,7 @@ func (p *Processor) FlagUnconfirmedSuccess(ctx context.Context, checkoutRequestI
 			return nil
 		}
 
-		flagReason := "verify in the M-Pesa statement"
+		flagReason := FlagReasonVerifyStatement
 		toStatus := "flagged"
 		_, err = q.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
 			ID:            payment.ID,

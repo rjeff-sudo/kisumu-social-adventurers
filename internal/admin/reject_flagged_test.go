@@ -588,7 +588,7 @@ func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransacti
 	}
 
 	checkoutID := fmt.Sprintf("ws_CO_QS_%d", randInt)
-	flagReason := "verify in the M-Pesa statement"
+	flagReason := payments.FlagReasonVerifyStatement
 	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         6000,
