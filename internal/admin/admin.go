@@ -1283,12 +1283,20 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	const expectedStatementConfirm = "I checked the M-Pesa statement and no money was received"
+
 	reason := strings.TrimSpace(r.FormValue("reason"))
 	if reason == "" {
 		reason = strings.TrimSpace(r.FormValue("note"))
 	}
 	if reason == "" {
-		reason = "Rejected by admin: payment not received"
+		h.respondDomainOrInternalError(w, r, errors.New("a typed rejection reason is required"), "Rejection reason is required")
+		return
+	}
+
+	statementConfirm := strings.TrimSpace(r.FormValue("statement_confirm"))
+	if statementConfirm == "" {
+		statementConfirm = strings.TrimSpace(r.FormValue("confirm_statement"))
 	}
 
 	clientIP := httpx.ClientIP(r)
@@ -1308,16 +1316,20 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("payment %s cannot be rejected in status '%s'", paymentID, payment.Status)
 		}
 
+		// 2b. Query-success flagged payments require explicit confirmation that M-Pesa statement was checked
+		isQuerySuccessFlag := payment.FlaggedReason != nil && strings.Contains(strings.ToLower(*payment.FlaggedReason), "verify in the m-pesa statement")
+		if isQuerySuccessFlag && statementConfirm != expectedStatementConfirm {
+			return fmt.Errorf("explicit confirmation is required before rejecting a query-success payment: %q", expectedStatementConfirm)
+		}
+
 		toStatus := "failed"
 		resNote := reason
 
-		// Update payment status to failed and record resolution
-		nowTime := time.Now()
+		// Update payment status to failed and record resolution (never set TransactionAt on failed rejection)
 		_, err = q.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-			ID:            payment.ID,
-			Status:        toStatus,
-			ResultDesc:    &resNote,
-			TransactionAt: pgtype.Timestamptz{Time: nowTime, Valid: true},
+			ID:         payment.ID,
+			Status:     toStatus,
+			ResultDesc: &resNote,
 		})
 		if err != nil {
 			return fmt.Errorf("update payment status: %w", err)
@@ -1348,15 +1360,18 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 
 		// Audit log
 		if h.audit != nil {
-			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "reject_flagged_payment", "payment", payment.ID.String(), map[string]any{
+			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "reject_flagged_payment", "payment", payment.ID.String(), map[string]any{
 				"previous_status": payment.Status,
 				"flagged_reason":  payment.FlaggedReason,
 			}, map[string]any{
 				"new_status":          toStatus,
 				"booking_id":          payment.BookingID,
 				"reason":              resNote,
+				"statement_confirmed": isQuerySuccessFlag,
 				"checkout_request_id": payment.CheckoutRequestID,
-			}, clientIP)
+			}, clientIP); err != nil {
+				return fmt.Errorf("audit log: %w", err)
+			}
 		}
 
 		// Check if the booking hold can now be expired since the blocking payment is failed

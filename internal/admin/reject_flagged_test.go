@@ -110,6 +110,7 @@ func TestRejectFlaggedPayment_UnblocksHoldExpiry(t *testing.T) {
 	// 2. Admin rejects the flagged payment
 	form := url.Values{}
 	form.Set("reason", "Customer never sent payment after 24h")
+	form.Set("statement_confirm", "I checked the M-Pesa statement and no money was received")
 
 	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -329,7 +330,10 @@ func TestLatePaymentArrivingAfterAdminReject_ExpiredBookingQueuesRefund(t *testi
 	})
 
 	// Admin rejects payment -> payment becomes failed, booking hold expires
-	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader("reason=Payment+timed+out"))
+	form := url.Values{}
+	form.Set("reason", "Payment timed out")
+	form.Set("statement_confirm", "I checked the M-Pesa statement and no money was received")
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
 		ID:    adminUser.ID,
@@ -471,7 +475,10 @@ func TestLatePaymentArrivingAfterAdminReject_ActiveBookingConfirmed(t *testing.T
 	})
 
 	// Admin rejects payment mistakenly
-	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader("reason=Mistaken+rejection"))
+	form := url.Values{}
+	form.Set("reason", "Mistaken rejection")
+	form.Set("statement_confirm", "I checked the M-Pesa statement and no money was received")
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
 		ID:    adminUser.ID,
@@ -527,5 +534,145 @@ func TestLatePaymentArrivingAfterAdminReject_ActiveBookingConfirmed(t *testing.T
 	tickets, _ := database.Queries.GetTicketsForBooking(ctx, bkg.ID)
 	if len(tickets) != 1 {
 		t.Errorf("expected 1 ticket issued, got %d", len(tickets))
+	}
+}
+
+func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransactionAtNull(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Query Success Reject Event %d", randInt),
+		Slug:         fmt.Sprintf("query-success-reject-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     3000,
+		Capacity:     20,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 2})
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           2,
+		UnitPriceKes:    3000,
+		TotalKes:        6000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	checkoutID := fmt.Sprintf("ws_CO_QS_%d", randInt)
+	flagReason := "verify in the M-Pesa statement"
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID:         bkg.ID,
+		AmountKes:         6000,
+		Phone:             *memberUser.Phone,
+		CheckoutRequestID: &checkoutID,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:            pmt.ID,
+		Status:        "flagged",
+		FlaggedReason: &flagReason,
+	})
+
+	ctxWithUser := context.WithValue(context.Background(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email,
+	})
+
+	// 1. Missing typed reason fails cleanly and changes nothing
+	reqNoReason := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader("statement_confirm=I+checked+the+M-Pesa+statement+and+no+money+was+received"))
+	reqNoReason.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqNoReason = reqNoReason.WithContext(ctxWithUser)
+	recNoReason := httptest.NewRecorder()
+	adminHandler.RejectFlaggedPayment(recNoReason, reqNoReason)
+	if recNoReason.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when reason is blank, got %d: %s", recNoReason.Code, recNoReason.Body.String())
+	}
+
+	// 2. Rejecting query-success payment WITHOUT explicit statement confirmation fails and changes nothing
+	formNoConfirm := url.Values{}
+	formNoConfirm.Set("reason", "Tried rejecting without statement check")
+	reqNoConfirm := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(formNoConfirm.Encode()))
+	reqNoConfirm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqNoConfirm = reqNoConfirm.WithContext(ctxWithUser)
+	recNoConfirm := httptest.NewRecorder()
+	adminHandler.RejectFlaggedPayment(recNoConfirm, reqNoConfirm)
+
+	if recNoConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 Bad Request when query-success confirmation is missing, got %d: %s", recNoConfirm.Code, recNoConfirm.Body.String())
+	}
+
+	// Verify nothing changed
+	pmtCheck1, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if pmtCheck1.Status != "flagged" || pmtCheck1.ResolvedAt.Valid {
+		t.Errorf("expected payment to remain unresolved flagged, got status=%s resolved_at=%v", pmtCheck1.Status, pmtCheck1.ResolvedAt)
+	}
+	bkgCheck1, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if bkgCheck1.Status != "pending_payment" {
+		t.Errorf("expected booking to remain pending_payment, got %s", bkgCheck1.Status)
+	}
+	evCheck1, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evCheck1.SeatsHeld != 2 {
+		t.Errorf("expected seats_held 2 unchanged, got %d", evCheck1.SeatsHeld)
+	}
+
+	// 3. Rejecting WITH typed reason + exact confirmation succeeds, leaves TransactionAt NULL, and writes audit log
+	formOk := url.Values{}
+	formOk.Set("reason", "Verified M-Pesa statement shows zero credit")
+	formOk.Set("statement_confirm", "I checked the M-Pesa statement and no money was received")
+	reqOk := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(formOk.Encode()))
+	reqOk.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqOk = reqOk.WithContext(ctxWithUser)
+	recOk := httptest.NewRecorder()
+	adminHandler.RejectFlaggedPayment(recOk, reqOk)
+
+	if recOk.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect with confirmation, got %d: %s", recOk.Code, recOk.Body.String())
+	}
+
+	pmtCheck2, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if pmtCheck2.Status != "failed" {
+		t.Errorf("expected payment status 'failed', got %s", pmtCheck2.Status)
+	}
+	if pmtCheck2.TransactionAt.Valid {
+		t.Errorf("expected TransactionAt to remain NULL on rejected/failed payment, got %v", pmtCheck2.TransactionAt.Time)
+	}
+
+	logs, _ := database.Queries.ListAuditLogs(ctx, gen.ListAuditLogsParams{Limit: 10, Offset: 0})
+	foundAudit := false
+	for _, l := range logs {
+		if l.Action == "reject_flagged_payment" && l.EntityID == pmt.ID.String() {
+			foundAudit = true
+			break
+		}
+	}
+	if !foundAudit {
+		t.Errorf("expected audit log entry for reject_flagged_payment")
 	}
 }
