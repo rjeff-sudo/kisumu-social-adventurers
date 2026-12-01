@@ -172,30 +172,37 @@ func (h *Handler) respondError(w http.ResponseWriter, r *http.Request, status in
 	http.Error(w, fmt.Sprintf("%s (Request ID: %s)", userMsg, reqID), status)
 }
 
+// DomainError marks a safe, user-facing validation or business-rule error whose
+// message may be shown to the admin browser client.
+type DomainError struct {
+	Msg string
+}
+
+func (e *DomainError) Error() string {
+	return e.Msg
+}
+
+func domainErr(format string, args ...any) error {
+	return &DomainError{Msg: fmt.Sprintf(format, args...)}
+}
+
 func (h *Handler) respondDomainOrInternalError(w http.ResponseWriter, r *http.Request, err error, defaultMsg string) {
 	if err == nil {
 		return
 	}
 	errMsg := err.Error()
-	if strings.Contains(errMsg, "payments_mpesa_receipt_key") || (strings.Contains(errMsg, "receipt") && strings.Contains(errMsg, "already been used")) {
+	if strings.Contains(errMsg, "payments_mpesa_receipt_key") {
 		h.respondError(w, r, http.StatusBadRequest, "This M-Pesa receipt has already been used on another payment", err)
 		return
 	}
 
-	isInternalDBError := strings.Contains(errMsg, "ERROR:") ||
-		strings.Contains(errMsg, "SQLSTATE") ||
-		strings.Contains(errMsg, "violates") ||
-		strings.Contains(errMsg, "relation") ||
-		strings.Contains(errMsg, "syntax error") ||
-		strings.Contains(errMsg, "driver:") ||
-		strings.Contains(errMsg, "connection") ||
-		strings.Contains(errMsg, "pgx")
-
-	if isInternalDBError {
-		h.respondError(w, r, http.StatusInternalServerError, defaultMsg+". An internal database error occurred.", err)
-	} else {
-		h.respondError(w, r, http.StatusBadRequest, errMsg, err)
+	var domErr *DomainError
+	if errors.As(err, &domErr) {
+		h.respondError(w, r, http.StatusBadRequest, domErr.Msg, err)
+		return
 	}
+
+	h.respondError(w, r, http.StatusInternalServerError, defaultMsg, err)
 }
 
 func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
@@ -490,7 +497,7 @@ func (h *Handler) ReinstateBooking(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if booking.Status != "forfeited" {
-			return fmt.Errorf("booking is in status '%s', only forfeited bookings can be reinstated", booking.Status)
+			return domainErr("booking is in status '%s', only forfeited bookings can be reinstated", booking.Status)
 		}
 
 		// Check if seats can be re-held
@@ -499,7 +506,10 @@ func (h *Handler) ReinstateBooking(w http.ResponseWriter, r *http.Request) {
 			SeatsHeld: int32(booking.Seats),
 		})
 		if err != nil {
-			return fmt.Errorf("cannot reinstate: event capacity full or event expired (%w)", err)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domainErr("cannot reinstate: event capacity full or event expired")
+			}
+			return fmt.Errorf("hold seats for reinstate: %w", err)
 		}
 
 		// Reinstate to reserved
@@ -552,12 +562,15 @@ func (h *Handler) TransferBooking(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if booking.Status != "confirmed" && booking.Status != "reserved" {
-			return fmt.Errorf("cannot transfer booking in status '%s'", booking.Status)
+			return domainErr("cannot transfer booking in status '%s'", booking.Status)
 		}
 
 		targetUser, err := q.GetUserByEmail(r.Context(), targetEmail)
 		if err != nil {
-			return fmt.Errorf("target user with email %s not found (%w)", targetEmail, err)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domainErr("target user with email %s not found", targetEmail)
+			}
+			return fmt.Errorf("lookup target user: %w", err)
 		}
 
 		// Update booking owner
@@ -811,11 +824,11 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		receipt = strings.ToUpper(strings.TrimSpace(r.FormValue("mpesa_receipt")))
 	}
 	if receipt == "" {
-		h.respondDomainOrInternalError(w, r, errors.New("M-Pesa receipt is required"), "Receipt is required to confirm payment")
+		h.respondDomainOrInternalError(w, r, domainErr("M-Pesa receipt is required"), "Receipt is required to confirm payment")
 		return
 	}
 	if !mpesaReceiptRegex.MatchString(receipt) {
-		h.respondDomainOrInternalError(w, r, fmt.Errorf("invalid M-Pesa receipt '%s': must be 10 uppercase alphanumeric characters", receipt), "Invalid receipt format")
+		h.respondDomainOrInternalError(w, r, domainErr("invalid M-Pesa receipt '%s': must be 10 uppercase alphanumeric characters", receipt), "Invalid receipt format")
 		return
 	}
 
@@ -824,18 +837,18 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		if v, err := strconv.Atoi(amtStr); err == nil && v > 0 {
 			verifiedAmount = int32(v)
 		} else {
-			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
+			h.respondDomainOrInternalError(w, r, domainErr("invalid verified amount"), "Verified amount must be a positive integer")
 			return
 		}
 	} else if amtStr := strings.TrimSpace(r.FormValue("amount_kes")); amtStr != "" {
 		if v, err := strconv.Atoi(amtStr); err == nil && v > 0 {
 			verifiedAmount = int32(v)
 		} else {
-			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
+			h.respondDomainOrInternalError(w, r, domainErr("invalid verified amount"), "Verified amount must be a positive integer")
 			return
 		}
 	} else {
-		h.respondDomainOrInternalError(w, r, errors.New("verified received amount is required"), "Verified received amount is required")
+		h.respondDomainOrInternalError(w, r, domainErr("verified received amount is required"), "Verified received amount is required")
 		return
 	}
 
@@ -848,7 +861,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		if t, ok := parseTransactionTime(transTimeInput); ok {
 			txnAt = pgtype.Timestamptz{Time: t, Valid: true}
 		} else {
-			h.respondDomainOrInternalError(w, r, errors.New("invalid transaction time format"), "Invalid transaction time")
+			h.respondDomainOrInternalError(w, r, domainErr("invalid transaction time format"), "Invalid transaction time")
 			return
 		}
 	}
@@ -859,7 +872,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		// 1. Refuse a receipt already used
 		existing, err := q.GetPaymentByReceipt(r.Context(), &receipt)
 		if err == nil && existing.ID != paymentID {
-			return fmt.Errorf("M-Pesa receipt %s has already been used on payment %s", receipt, existing.ID)
+			return domainErr("M-Pesa receipt %s has already been used on payment %s", receipt, existing.ID)
 		} else if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("check receipt: %w", err)
 		}
@@ -870,13 +883,13 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("lock payment: %w", err)
 		}
 		if payment.Status != "flagged" {
-			return fmt.Errorf("payment %s is no longer flagged (already processed: %s)", paymentID, payment.Status)
+			return domainErr("payment %s is no longer flagged (already processed: %s)", paymentID, payment.Status)
 		}
 
 		// Verified received amount is explicitly required (no silent defaults)
 		receivedAmount := verifiedAmount
 		if receivedAmount <= 0 {
-			return errors.New("verified received amount is required and must be greater than zero")
+			return domainErr("verified received amount is required and must be greater than zero")
 		}
 
 		// Determine TransactionAt: leave NULL unless admin entered real time or payment already had valid time from callback/statement
@@ -944,7 +957,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			})
 			if err != nil {
 				if strings.Contains(err.Error(), "payments_mpesa_receipt_key") || strings.Contains(err.Error(), "unique constraint") {
-					return fmt.Errorf("M-Pesa receipt %s has already been used on another payment", receipt)
+					return domainErr("M-Pesa receipt %s has already been used on another payment", receipt)
 				}
 				return fmt.Errorf("update payment status: %w", err)
 			}
@@ -977,7 +990,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			}
 			for _, rf := range existingRefunds {
 				if rf.PaymentID.Valid && rf.PaymentID.Bytes == payment.ID {
-					return fmt.Errorf("a refund for payment %s has already been queued", payment.ID)
+					return domainErr("a refund for payment %s has already been queued", payment.ID)
 				}
 			}
 
@@ -1065,13 +1078,13 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		// Apply plan underpayment and instalment deposit / minimum rules
 		if booking.Plan == "full" {
 			if receivedAmount < remainingBalance {
-				return fmt.Errorf("underpayment: full booking requires KES %d, but verified amount received is KES %d", remainingBalance, receivedAmount)
+				return domainErr("underpayment: full booking requires KES %d, but verified amount received is KES %d", remainingBalance, receivedAmount)
 			}
 		} else if booking.Plan == "instalment" {
 			if booking.PaidKes == 0 {
 				minDeposit := int32(math.Ceil(float64(booking.TotalKes) * float64(depositPercent) / 100.0))
 				if receivedAmount < minDeposit {
-					return fmt.Errorf("underpayment: initial instalment must be at least %d%% (KES %d), but verified amount received is KES %d", depositPercent, minDeposit, receivedAmount)
+					return domainErr("underpayment: initial instalment must be at least %d%% (KES %d), but verified amount received is KES %d", depositPercent, minDeposit, receivedAmount)
 				}
 			} else {
 				minAllowed := minInstalmentKes
@@ -1079,7 +1092,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 					minAllowed = remainingBalance
 				}
 				if receivedAmount < minAllowed {
-					return fmt.Errorf("underpayment: instalment must be at least KES %d or remaining balance (KES %d), but verified amount received is KES %d", minAllowed, remainingBalance, receivedAmount)
+					return domainErr("underpayment: instalment must be at least KES %d or remaining balance (KES %d), but verified amount received is KES %d", minAllowed, remainingBalance, receivedAmount)
 				}
 			}
 		}
@@ -1113,7 +1126,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		})
 		if err != nil {
 			if strings.Contains(err.Error(), "payments_mpesa_receipt_key") || strings.Contains(err.Error(), "unique constraint") {
-				return fmt.Errorf("M-Pesa receipt %s has already been used on another payment", receipt)
+				return domainErr("M-Pesa receipt %s has already been used on another payment", receipt)
 			}
 			return fmt.Errorf("update payment status succeeded: %w", err)
 		}
@@ -1139,7 +1152,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			}
 			for _, rf := range existingRefunds {
 				if rf.PaymentID.Valid && rf.PaymentID.Bytes == payment.ID {
-					return fmt.Errorf("a refund for payment %s has already been queued", payment.ID)
+					return domainErr("a refund for payment %s has already been queued", payment.ID)
 				}
 			}
 
@@ -1295,7 +1308,7 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 		reason = strings.TrimSpace(r.FormValue("note"))
 	}
 	if reason == "" {
-		h.respondDomainOrInternalError(w, r, errors.New("a typed rejection reason is required"), "Rejection reason is required")
+		h.respondDomainOrInternalError(w, r, domainErr("a typed rejection reason is required"), "Rejection reason is required")
 		return
 	}
 
@@ -1311,20 +1324,20 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 		payment, err := q.GetPaymentByIDForUpdate(r.Context(), paymentID)
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
-				return errors.New("payment not found")
+				return domainErr("payment not found")
 			}
 			return fmt.Errorf("lock payment: %w", err)
 		}
 
 		// 2. Allowed statuses: flagged, initiated, pending
 		if payment.Status != "flagged" && payment.Status != "initiated" && payment.Status != "pending" {
-			return fmt.Errorf("payment %s cannot be rejected in status '%s'", paymentID, payment.Status)
+			return domainErr("payment %s cannot be rejected in status '%s'", paymentID, payment.Status)
 		}
 
 		// 2b. Query-success flagged payments require explicit confirmation that M-Pesa statement was checked
 		isQuerySuccessFlag := payment.FlaggedReason != nil && strings.Contains(strings.ToLower(*payment.FlaggedReason), "verify in the m-pesa statement")
 		if isQuerySuccessFlag && statementConfirm != expectedStatementConfirm {
-			return fmt.Errorf("explicit confirmation is required before rejecting a query-success payment: %q", expectedStatementConfirm)
+			return domainErr("explicit confirmation is required before rejecting a query-success payment: %q", expectedStatementConfirm)
 		}
 
 		toStatus := "failed"
@@ -1443,14 +1456,17 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 
 		// 1a. Restrict allowed statuses: confirmed, reserved, pending_payment, needs_refund
 		if booking.Status != "confirmed" && booking.Status != "reserved" && booking.Status != "pending_payment" && booking.Status != "needs_refund" {
-			return fmt.Errorf("booking %s in status '%s' cannot be refunded and voided (only confirmed, reserved, pending_payment, or needs_refund bookings are allowed)", booking.Reference, booking.Status)
+			return domainErr("booking %s in status '%s' cannot be refunded and voided (only confirmed, reserved, pending_payment, or needs_refund bookings are allowed)", booking.Reference, booking.Status)
 		}
 
 		prevStatus := booking.Status
 
 		// 1b. Check carry-forward credits (prevent refund plus credit)
 		sourceCredits, err := q.GetCreditsBySourceBookingID(r.Context(), pgtype.UUID{Bytes: booking.ID, Valid: true})
-		if err == nil && len(sourceCredits) > 0 {
+		if err != nil {
+			return fmt.Errorf("get carry-forward credits: %w", err)
+		}
+		if len(sourceCredits) > 0 {
 			var activeOrUsedCredits int32
 			for _, sc := range sourceCredits {
 				if sc.Status != "cancelled" {
@@ -1458,7 +1474,7 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if activeOrUsedCredits > 0 {
-				return fmt.Errorf("cannot refund booking %s: carry-forward credit of KES %d was already issued from this booking", booking.Reference, activeOrUsedCredits)
+				return domainErr("cannot refund booking %s: carry-forward credit of KES %d was already issued from this booking", booking.Reference, activeOrUsedCredits)
 			}
 		}
 
@@ -1503,7 +1519,7 @@ func (h *Handler) RefundAndVoidBooking(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if totalAlreadyPaid > 0 && netCashRefundDue == 0 {
-			return fmt.Errorf("booking %s has already been fully refunded (KES %d paid)", booking.Reference, totalAlreadyPaid)
+			return domainErr("booking %s has already been fully refunded (KES %d paid)", booking.Reference, totalAlreadyPaid)
 		}
 
 		cashRefundDue = netCashRefundDue

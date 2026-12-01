@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -469,5 +470,69 @@ func TestAdminHandlersSanitizeRawDatabaseErrors(t *testing.T) {
 	}
 	if !strings.Contains(body, "Request ID: req-test-security-12345") {
 		t.Errorf("expected response to display Request ID, got: %s", body)
+	}
+}
+
+func TestRespondDomainOrInternalError_HidesNonDomainErrors(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
+
+	// ConfirmFlaggedPayment on a missing payment UUID triggers an internal non-DomainError
+	// ("lock payment: no rows in result set"). Browser must NOT see the raw internal text.
+	missingID := uuid.New()
+	form := url.Values{}
+	form.Set("receipt", "RCPT999999")
+	form.Set("amount", "2500")
+
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", missingID), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("X-Request-ID", "req-domain-err-check-1")
+	req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:    adminUser.ID,
+		Role:  "admin",
+		Email: adminUser.Email,
+	}))
+	rec := httptest.NewRecorder()
+
+	adminHandler.ConfirmFlaggedPayment(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected HTTP 500 for non-domain error, got %d: %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	for _, leaked := range []string{"lock payment", "no rows in result set", "pgx"} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("non-domain internal error leaked %q to browser: %s", leaked, body)
+		}
+	}
+	if !strings.Contains(body, "Failed to confirm flagged payment") {
+		t.Errorf("expected fixed fallback message, got: %s", body)
+	}
+	if !strings.Contains(body, "Request ID: req-domain-err-check-1") {
+		t.Errorf("expected Request ID in response, got: %s", body)
+	}
+
+	// Compare with explicit domain validation error (missing receipt -> 400 Bad Request, domain message shown)
+	formBad := url.Values{}
+	formBad.Set("amount", "2500")
+	reqBad := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", missingID), strings.NewReader(formBad.Encode()))
+	reqBad.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqBad.Header.Set("X-Request-ID", "req-domain-err-check-2")
+	reqBad = reqBad.WithContext(req.Context())
+	recBad := httptest.NewRecorder()
+
+	adminHandler.ConfirmFlaggedPayment(recBad, reqBad)
+
+	if recBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 for domain validation error, got %d: %s", recBad.Code, recBad.Body.String())
+	}
+	if !strings.Contains(recBad.Body.String(), "M-Pesa receipt is required") {
+		t.Errorf("expected domain error message, got: %s", recBad.Body.String())
 	}
 }
