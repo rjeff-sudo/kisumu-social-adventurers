@@ -49,7 +49,8 @@ func getTestDB(t *testing.T) *db.DB {
 
 func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
 	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("testuser%d@example.com", randInt)
+	uniq := uuid.NewString()[:8]
+	email := fmt.Sprintf("testuser%d_%s@example.com", randInt, uniq)
 	phone := fmt.Sprintf("2547%08d", randInt%100000000)
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
@@ -67,7 +68,7 @@ func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User
 
 func createTestEvent(ctx context.Context, t *testing.T, database *db.DB, capacity int32, allowInstalments bool) gen.Event {
 	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-event-%d", randInt)
+	slug := fmt.Sprintf("test-event-%d-%s", randInt, uuid.NewString()[:8])
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	cover := "lake-cruise.jpg"
 
