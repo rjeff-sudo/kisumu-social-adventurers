@@ -434,6 +434,11 @@ func TestNotificationWorkerRetryAndBackoffWithDB(t *testing.T) {
 	svc.SetEmailSender(client)
 	svc.SetMaxAttempts(2) // Max attempts: 2 to test transition to dead
 
+	// Ensure this test notification is ordered first ahead of any leftover rows from prior runs.
+	if _, err := database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 year' WHERE id = $1", notif.ID); err != nil {
+		t.Fatalf("prioritize test notification: %v", err)
+	}
+
 	// Attempt 1: should fail and enter 'failed' status with attempts = 1
 	svc.dispatchDue(ctx)
 
@@ -459,8 +464,8 @@ func TestNotificationWorkerRetryAndBackoffWithDB(t *testing.T) {
 		t.Errorf("expected next_attempt_at to be in future, got: %v", nextAttemptAt)
 	}
 
-	// Reset next_attempt_at to now() to simulate backoff passing
-	_, _ = database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 second' WHERE id = $1", notif.ID)
+	// Reset next_attempt_at well in the past to simulate backoff passing and keep ordering deterministic
+	_, _ = database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 year' WHERE id = $1", notif.ID)
 
 	// Attempt 2: since maxAttempts is 2, attempts + 1 >= 2 will trigger status = 'dead'
 	svc.dispatchDue(ctx)
@@ -538,6 +543,10 @@ func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
 			t.Fatalf("queue notification: %v", err)
 		}
 
+		if _, err := database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 year' WHERE id = $1", notif.ID); err != nil {
+			t.Fatalf("prioritize sent scrub notification: %v", err)
+		}
+
 		svc.dispatchDue(ctx)
 
 		var status string
@@ -586,6 +595,10 @@ func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
 		})
 		if err != nil {
 			t.Fatalf("queue notification: %v", err)
+		}
+
+		if _, err := database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 year' WHERE id = $1", notif.ID); err != nil {
+			t.Fatalf("prioritize sent scrub notification: %v", err)
 		}
 
 		svc.dispatchDue(ctx)
