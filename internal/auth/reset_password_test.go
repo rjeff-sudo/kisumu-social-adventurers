@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,26 +24,16 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
-func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "auth"))
+}
 
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	t.Cleanup(func() {
-		database.Close()
-	})
-	return database
+func getTestDB(t *testing.T) *db.DB {
+	return testutil.ConnectTestDB(t)
 }
 
 func getTestEngine(t *testing.T) *web.Engine {
@@ -60,9 +49,9 @@ func getTestEngine(t *testing.T) *web.Engine {
 }
 
 func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("testuser%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	t.Helper()
+	email := testutil.NextEmail("testuser")
+	phone := testutil.NextPhone()
 	pwHash, _ := auth.HashPassword("InitialPassword123!")
 
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
@@ -75,6 +64,12 @@ func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User
 	if err != nil {
 		t.Fatalf("create test user: %v", err)
 	}
+	t.Cleanup(func() {
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = database.Pool.Exec(cleanCtx, "DELETE FROM notifications WHERE user_id = $1 OR to_address = $2", user.ID, user.Email)
+		_, _ = database.Pool.Exec(cleanCtx, "DELETE FROM users WHERE id = $1", user.ID)
+	})
 	return user
 }
 
@@ -94,7 +89,7 @@ func TestForgotPassword_RateLimiting(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 
 	// Use unique test IP to avoid interference with other tests
-	testIP := fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1)
+	testIP := testutil.NextIP()
 
 	// Send 5 forgot password requests
 	for i := 0; i < 5; i++ {
@@ -144,7 +139,7 @@ func TestForgotPassword_GeneratesSingleUseTokenAndQueuesNotification(t *testing.
 	form := url.Values{"email": {user.Email}}
 	req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1))
+	req.Header.Set("CF-Connecting-IP", testutil.NextIP())
 	rec := httptest.NewRecorder()
 
 	handler.SubmitForgotPassword(rec, req)
@@ -544,7 +539,7 @@ func TestResetPassword_OlderLinkInvalidatedByNewRequestAndByReset(t *testing.T) 
 	}
 
 	// 1. First forgot-password request -> token 1
-	ip1 := fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1)
+	ip1 := testutil.NextIP()
 	form := url.Values{"email": {user.Email}}
 	req1 := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -670,7 +665,7 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 		form := url.Values{"email": {user.Email}}
 		req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", rand.Intn(200)+1))
+		req.Header.Set("CF-Connecting-IP", testutil.NextIP())
 		rec := httptest.NewRecorder()
 		hNoBase.SubmitForgotPassword(rec, req)
 
@@ -697,7 +692,7 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 		form := url.Values{"email": {logUser.Email}}
 		req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", rand.Intn(200)+1))
+		req.Header.Set("CF-Connecting-IP", testutil.NextIP())
 		rec := httptest.NewRecorder()
 		h.SubmitForgotPassword(rec, req)
 
@@ -719,8 +714,8 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 		for _, badPw := range []string{tooShort, tooLong} {
 			form := url.Values{
 				"full_name": {"Test Register Bounds"},
-				"email":     {fmt.Sprintf("bounds%d@example.com", rand.Intn(1000000))},
-				"phone":     {fmt.Sprintf("07%08d", rand.Intn(100000000))},
+				"email":     {testutil.NextEmail("bounds")},
+				"phone":     {testutil.NextLocalPhone()},
 				"password":  {badPw},
 				"terms":     {"true"},
 			}
@@ -771,22 +766,21 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 	t.Run("per-email rate limit blocks mail-bombing from many IPs with identical known/unknown response", func(t *testing.T) {
 		h := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 		targetUser := createTestUser(ctx, t, database)
-		unknownEmail := fmt.Sprintf("unknown_%d@example.com", rand.Intn(1000000))
-		baseOctet := rand.Intn(200) + 10
+		unknownEmail := testutil.NextEmail("unknown")
 
 		// 5 requests from 5 distinct IPs -> 5 notifications queued
 		for i := 1; i <= 5; i++ {
 			formKnown := url.Values{"email": {targetUser.Email}}
 			reqK := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formKnown.Encode()))
 			reqK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			reqK.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i))
+			reqK.Header.Set("CF-Connecting-IP", testutil.NextIP())
 			recK := httptest.NewRecorder()
 			h.SubmitForgotPassword(recK, reqK)
 
 			formUnk := url.Values{"email": {unknownEmail}}
 			reqU := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formUnk.Encode()))
 			reqU.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			reqU.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+10))
+			reqU.Header.Set("CF-Connecting-IP", testutil.NextIP())
 			recU := httptest.NewRecorder()
 			h.SubmitForgotPassword(recU, reqU)
 
@@ -800,14 +794,14 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 			formKnown := url.Values{"email": {targetUser.Email}}
 			reqK := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formKnown.Encode()))
 			reqK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			reqK.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+20))
+			reqK.Header.Set("CF-Connecting-IP", testutil.NextIP())
 			recK := httptest.NewRecorder()
 			h.SubmitForgotPassword(recK, reqK)
 
 			formUnk := url.Values{"email": {unknownEmail}}
 			reqU := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formUnk.Encode()))
 			reqU.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			reqU.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+30))
+			reqU.Header.Set("CF-Connecting-IP", testutil.NextIP())
 			recU := httptest.NewRecorder()
 			h.SubmitForgotPassword(recU, reqU)
 

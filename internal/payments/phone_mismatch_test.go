@@ -5,17 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestPhoneMismatch_FlaggedNotRejected(t *testing.T) {
@@ -34,7 +33,7 @@ func TestPhoneMismatch_FlaggedNotRejected(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(15 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -52,9 +51,8 @@ func TestPhoneMismatch_FlaggedNotRejected(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	randInt := rand.Intn(1000000)
-	checkoutID := fmt.Sprintf("ws_CO_MISMATCH_%d", randInt)
-	merchantID := fmt.Sprintf("MR_MISMATCH_%d", randInt)
+	checkoutID := testutil.NextCheckoutID("MISMATCH")
+	merchantID := testutil.NextMerchantID("MISMATCH")
 	expectedPhone := "254712345678"
 	mismatchedPhone := "254799887766"
 
@@ -77,7 +75,7 @@ func TestPhoneMismatch_FlaggedNotRejected(t *testing.T) {
 		t.Fatalf("update payment pending: %v", err)
 	}
 
-	receipt := fmt.Sprintf("MISMATCH%05d", randInt%100000)
+	receipt := testutil.NextReceipt10()
 	res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 		CheckoutRequestID: checkoutID,
 		MerchantRequestID: merchantID,
@@ -172,7 +170,7 @@ func TestPhoneMismatch_WebhookAcceptedNotRejected(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -189,9 +187,8 @@ func TestPhoneMismatch_WebhookAcceptedNotRejected(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	randInt := rand.Intn(1000000)
-	checkoutID := fmt.Sprintf("ws_CO_WH_%d", randInt)
-	merchantID := fmt.Sprintf("MR_WH_%d", randInt)
+	checkoutID := testutil.NextCheckoutID("WH")
+	merchantID := testutil.NextMerchantID("WH")
 	expectedPhone := "254712345678"
 	mismatchedPhone := "254722113344"
 
@@ -215,7 +212,7 @@ func TestPhoneMismatch_WebhookAcceptedNotRejected(t *testing.T) {
 	}
 
 	// Prepare Daraja STK callback payload with mismatched phone
-	receipt := fmt.Sprintf("WHMIS%05d", randInt%100000)
+	receipt := testutil.NextReceipt10()
 	payload := map[string]any{
 		"Body": map[string]any{
 			"stkCallback": map[string]any{
@@ -275,7 +272,7 @@ func TestPhoneMatching_NormalizedPhonesMatch(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -292,9 +289,8 @@ func TestPhoneMatching_NormalizedPhonesMatch(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	randInt := rand.Intn(1000000)
-	checkoutID := fmt.Sprintf("ws_CO_NORM_%d", randInt)
-	merchantID := fmt.Sprintf("MR_NORM_%d", randInt)
+	checkoutID := testutil.NextCheckoutID("NORM")
+	merchantID := testutil.NextMerchantID("NORM")
 
 	// Payment record in DB has normalized '254712345678', callback sends local '0712345678'
 	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
@@ -316,7 +312,7 @@ func TestPhoneMatching_NormalizedPhonesMatch(t *testing.T) {
 		t.Fatalf("update payment pending: %v", err)
 	}
 
-	receipt := fmt.Sprintf("NORM%05d", randInt%100000)
+	receipt := testutil.NextReceipt10()
 	res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 		CheckoutRequestID: checkoutID,
 		MerchantRequestID: merchantID,

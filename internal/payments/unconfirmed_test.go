@@ -3,7 +3,6 @@ package payments_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,10 +10,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestFlagUnconfirmedSuccess_Flow(t *testing.T) {
@@ -34,7 +33,7 @@ func TestFlagUnconfirmedSuccess_Flow(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -52,7 +51,7 @@ func TestFlagUnconfirmedSuccess_Flow(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_FLAG_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("FLAG")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         5500,
@@ -115,7 +114,7 @@ func TestFlagUnconfirmedSuccess_Flow(t *testing.T) {
 	}
 
 	// 2. Genuine callback arrives later -> completes payment
-	receipt := fmt.Sprintf("RCPTGEN%d", rand.Intn(100000))
+	receipt := testutil.NextReceipt10()
 	procRes, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 		CheckoutRequestID: checkoutID,
 		ResultCode:        0,
@@ -178,7 +177,7 @@ func TestWebhook_SuccessWithoutReceiptOrAmountIgnored(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -196,7 +195,7 @@ func TestWebhook_SuccessWithoutReceiptOrAmountIgnored(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_NO_RCPT_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("NO_RCPT")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         3000,
@@ -280,7 +279,7 @@ func TestWebhook_TransactionDateParsedInNairobiTime(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -298,7 +297,7 @@ func TestWebhook_TransactionDateParsedInNairobiTime(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_TIME_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("TIME")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         4000,
@@ -311,7 +310,7 @@ func TestWebhook_TransactionDateParsedInNairobiTime(t *testing.T) {
 
 	// 2026-11-30 15:04:05 Nairobi time is UTC+3, so 12:04:05 UTC.
 	dateStr := "20261130150405"
-	receipt := fmt.Sprintf("RCPTTIME%d", rand.Intn(100000))
+	receipt := testutil.NextReceipt10()
 
 	payload := fmt.Sprintf(`{
 		"Body": {

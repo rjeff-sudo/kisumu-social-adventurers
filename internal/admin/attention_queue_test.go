@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
@@ -28,10 +27,10 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	adminUser := createTestAdminUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	seq := testutil.NextSeq()
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Attention Queue Event %d", randInt),
-		Slug:         fmt.Sprintf("attention-queue-event-%d", randInt),
+		Title:        fmt.Sprintf("Attention Queue Event %d", seq),
+		Slug:         testutil.NextSlug("attention-queue-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -47,7 +46,7 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	createBkg := func() (gen.Booking, gen.User) {
 		user := createTestMemberUser(ctx, t, database)
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		b, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          user.ID,
@@ -73,7 +72,7 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	// P1: Unresolved flagged payment (status = 'flagged', resolved_at IS NULL)
 	flagReason1 := "phone mismatch"
-	co1 := fmt.Sprintf("ws_CO_ATT1_%d", randInt)
+	co1 := testutil.NextCheckoutID("ATT1")
 	p1, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg1.ID,
 		AmountKes:         2500,
@@ -91,8 +90,8 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	// P2: Unresolved duplicate payment (status = 'succeeded', flagged_reason = 'duplicate_or_overpayment', resolved_at IS NULL)
 	flagReason2 := "duplicate_or_overpayment"
-	co2 := fmt.Sprintf("ws_CO_ATT2_%d", randInt)
-	rcpt2 := fmt.Sprintf("RCPTATT2_%d", randInt)
+	co2 := testutil.NextCheckoutID("ATT2")
+	rcpt2 := testutil.NextReceipt10()
 	p2, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg2.ID,
 		AmountKes:         2500,
@@ -111,8 +110,8 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	// P3: Resolved payment with flagged_reason (status = 'succeeded', flagged_reason = 'Amount mismatch', resolved_at = now())
 	flagReason3 := "Amount mismatch: expected 2500, received 2000"
-	co3 := fmt.Sprintf("ws_CO_ATT3_%d", randInt)
-	rcpt3 := fmt.Sprintf("RCPTATT3_%d", randInt)
+	co3 := testutil.NextCheckoutID("ATT3")
+	rcpt3 := testutil.NextReceipt10()
 	p3, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg3.ID,
 		AmountKes:         2500,
@@ -138,7 +137,7 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	// P4: Resolved rejected payment (status = 'failed', flagged_reason = 'verify in statement', resolved_at = now())
 	flagReason4 := "verify in the M-Pesa statement"
-	co4 := fmt.Sprintf("ws_CO_ATT4_%d", randInt)
+	co4 := testutil.NextCheckoutID("ATT4")
 	p4, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg4.ID,
 		AmountKes:         2500,
@@ -190,7 +189,7 @@ func TestListFlaggedPaymentsAdmin_ShowsOnlyUnresolved(t *testing.T) {
 
 	// 2. Resolve P1 and verify it disappears from the queue
 	resNote1 := "Resolved P1"
-	rcpt1 := fmt.Sprintf("RCPTATT1_%d", randInt)
+	rcpt1 := testutil.NextReceipt10()
 	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
 		ID:           p1.ID,
 		Status:       "succeeded",
@@ -225,10 +224,10 @@ func TestAttentionQueue_AdminResolvedHiddenWhileUnresolvedDuplicateVisible(t *te
 	auditSvc := audit.NewService(database.Queries)
 	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
 
-	randInt := rand.Intn(1000000)
+	seq2 := testutil.NextSeq()
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Queue E2E Event %d", randInt),
-		Slug:         fmt.Sprintf("queue-e2e-event-%d", randInt),
+		Title:        fmt.Sprintf("Queue E2E Event %d", seq2),
+		Slug:         testutil.NextSlug("queue-e2e-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -244,7 +243,7 @@ func TestAttentionQueue_AdminResolvedHiddenWhileUnresolvedDuplicateVisible(t *te
 
 	// 1. Booking A has a flagged payment resolved by Admin via ConfirmFlaggedPayment
 	u1 := createTestMemberUser(ctx, t, database)
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	_, err = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 	if err != nil {
 		t.Fatalf("hold seat: %v", err)
@@ -278,7 +277,7 @@ func TestAttentionQueue_AdminResolvedHiddenWhileUnresolvedDuplicateVisible(t *te
 		t.Fatalf("flag pmtResolved: %v", err)
 	}
 
-	receipt := fmt.Sprintf("QAD%07d", randInt%10000000)
+	receipt := testutil.NextReceipt10()
 	form := url.Values{
 		"receipt": {receipt},
 		"amount":  {"3000"},
@@ -296,7 +295,7 @@ func TestAttentionQueue_AdminResolvedHiddenWhileUnresolvedDuplicateVisible(t *te
 
 	// 2. Booking B has an unresolved duplicate_or_overpayment payment (status='succeeded', flagged_reason='duplicate_or_overpayment', resolved_at NULL)
 	u2 := createTestMemberUser(ctx, t, database)
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          u2.ID,
@@ -313,7 +312,7 @@ func TestAttentionQueue_AdminResolvedHiddenWhileUnresolvedDuplicateVisible(t *te
 		t.Fatalf("create bkg2: %v", err)
 	}
 	dupReason := "duplicate_or_overpayment"
-	dupRcpt := fmt.Sprintf("QDUP%06d", randInt%1000000)
+	dupRcpt := testutil.NextReceipt10()
 	pmtDup, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkg2.ID, AmountKes: 3000, Phone: *u2.Phone,
 	})

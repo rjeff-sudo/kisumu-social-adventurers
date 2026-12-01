@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,10 +14,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
@@ -161,10 +160,10 @@ func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {
 	memberUser := createTestMemberUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, engine, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
+	seq := testutil.NextSeq()
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Render Test Event %d", randInt),
-		Slug:         fmt.Sprintf("render-test-event-%d", randInt),
+		Title:        fmt.Sprintf("Render Test Event %d", seq),
+		Slug:         testutil.NextSlug("render-test-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Main Pier",
@@ -179,7 +178,7 @@ func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {
 	}
 
 	// Reserved instalment booking (covers admin/reserved and admin/bookings)
-	refRes, _ := booking.GenerateReference()
+	refRes := testutil.NextBookingRef()
 	bkgRes, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       refRes,
 		UserID:          memberUser.ID,
@@ -195,7 +194,7 @@ func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create reserved booking: %v", err)
 	}
-	rcptRes := fmt.Sprintf("RND%07d", randInt%10000000)
+	rcptRes := testutil.NextReceipt10()
 	pmtRes, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkgRes.ID, AmountKes: 1500, Phone: *memberUser.Phone,
 	})
@@ -216,7 +215,7 @@ func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {
 	}
 
 	// Attention queue items: needs_refund booking + query-success flagged payment + due refund + dead notification
-	refAtt, _ := booking.GenerateReference()
+	refAtt := testutil.NextBookingRef()
 	bkgAtt, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       refAtt,
 		UserID:          memberUser.ID,
@@ -268,7 +267,7 @@ func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {
 		t.Fatalf("insert due refund: %v", err)
 	}
 
-	dedupe := fmt.Sprintf("render:dead:%d", time.Now().UnixNano())
+	dedupe := testutil.NextDedupeKey("render-dead")
 	notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
 		Kind:      "booking_confirmed",
 		Channel:   "email",

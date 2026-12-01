@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,11 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestRejectFlaggedPayment_UnblocksHoldExpiry(t *testing.T) {
@@ -35,10 +34,10 @@ func TestRejectFlaggedPayment_UnblocksHoldExpiry(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Reject Test Event %d", randInt),
-		Slug:         fmt.Sprintf("reject-test-event-%d", randInt),
+		Slug:         testutil.NextSlug("reject-test-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -60,7 +59,7 @@ func TestRejectFlaggedPayment_UnblocksHoldExpiry(t *testing.T) {
 		t.Fatalf("hold seats: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiredAt := time.Now().Add(-10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -172,10 +171,10 @@ func TestRejectPayment_StaleInitiatedWithNoCheckoutID(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Stale Initiated Event %d", randInt),
-		Slug:         fmt.Sprintf("stale-initiated-event-%d", randInt),
+		Slug:         testutil.NextSlug("stale-initiated-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -189,7 +188,7 @@ func TestRejectPayment_StaleInitiatedWithNoCheckoutID(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -278,10 +277,10 @@ func TestLatePaymentArrivingAfterAdminReject_ExpiredBookingQueuesRefund(t *testi
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Late Payment Event %d", randInt),
-		Slug:         fmt.Sprintf("late-payment-event-%d", randInt),
+		Slug:         testutil.NextSlug("late-payment-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -297,7 +296,7 @@ func TestLatePaymentArrivingAfterAdminReject_ExpiredBookingQueuesRefund(t *testi
 
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiredAt := time.Now().Add(-20 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -424,10 +423,10 @@ func TestLatePaymentArrivingAfterAdminReject_ActiveBookingConfirmed(t *testing.T
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Active Late Payment Event %d", randInt),
-		Slug:         fmt.Sprintf("active-late-event-%d", randInt),
+		Slug:         testutil.NextSlug("active-late-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -443,7 +442,7 @@ func TestLatePaymentArrivingAfterAdminReject_ActiveBookingConfirmed(t *testing.T
 
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -552,10 +551,10 @@ func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransacti
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Query Success Reject Event %d", randInt),
-		Slug:         fmt.Sprintf("query-success-reject-%d", randInt),
+		Slug:         testutil.NextSlug("query-success-reject"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -570,7 +569,7 @@ func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransacti
 	}
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 2})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -692,10 +691,10 @@ func TestRejectFlaggedPayment_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Rollback Reject Event %d", randInt),
-		Slug:         fmt.Sprintf("rollback-reject-%d", randInt),
+		Slug:         testutil.NextSlug("rollback-reject"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -710,7 +709,7 @@ func TestRejectFlaggedPayment_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	}
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 2})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,

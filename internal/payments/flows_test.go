@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -25,33 +24,20 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "payments"))
+}
+
 func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	t.Cleanup(func() {
-		database.Close()
-	})
-	return database
+	return testutil.ConnectTestDB(t)
 }
 
 func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
-	randInt := rand.Intn(1000000)
-	uniq := uuid.NewString()[:8]
-	email := fmt.Sprintf("testuser%d_%s@example.com", randInt, uniq)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	email := testutil.NextEmail("testuser")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
 		PasswordHash:    "dummy_hash",
@@ -67,14 +53,14 @@ func createTestUser(ctx context.Context, t *testing.T, database *db.DB) gen.User
 }
 
 func createTestEvent(ctx context.Context, t *testing.T, database *db.DB, capacity int32, allowInstalments bool) gen.Event {
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-event-%d-%s", randInt, uuid.NewString()[:8])
+	seq := testutil.NextSeq()
+	slug := testutil.NextSlug("test-event")
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	cover := "lake-cruise.jpg"
 
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Slug:             slug,
-		Title:            fmt.Sprintf("Test Adventure %d", randInt),
+		Title:            fmt.Sprintf("Test Adventure %d", seq),
 		Category:         "safari",
 		Description:      "Test event description",
 		Included:         []string{"Transport", "Guide"},
@@ -98,8 +84,8 @@ func createTestEvent(ctx context.Context, t *testing.T, database *db.DB, capacit
 }
 
 func createSucceededPayment(ctx context.Context, t *testing.T, database *db.DB, bookingID uuid.UUID, amountKes int32) gen.Payment {
-	randReceipt := fmt.Sprintf("QA%08d%c%c", rand.Intn(100000000), 'A'+rand.Intn(26), 'A'+rand.Intn(26))
-	phone := "254712345678"
+	randReceipt := testutil.NextReceipt10()
+	phone := testutil.NextPhone()
 	p, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bookingID,
 		AmountKes: amountKes,
@@ -187,7 +173,7 @@ func TestDuplicatePaymentCallback(t *testing.T) {
 	event := createTestEvent(ctx, t, database, 10, false)
 
 	// Create a booking for 1 seat at 5,500
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -205,7 +191,7 @@ func TestDuplicatePaymentCallback(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_TEST_DUP_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("TEST_DUP")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         5500,
@@ -221,7 +207,7 @@ func TestDuplicatePaymentCallback(t *testing.T) {
 		CheckoutRequestID: checkoutID,
 		ResultCode:        0,
 		ResultDesc:        "Success",
-		MpesaReceipt:      fmt.Sprintf("RCPTDUP%d", rand.Intn(100000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		AmountPaid:        5500,
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
@@ -272,7 +258,7 @@ func TestLatePaymentWhenSoldOut(t *testing.T) {
 	event := createTestEvent(ctx, t, database, 1, false) // Capacity = 1
 
 	// Create booking that is EXPIRED
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	pastExpired := time.Now().Add(-5 * time.Minute)
 	booking, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -299,7 +285,7 @@ func TestLatePaymentWhenSoldOut(t *testing.T) {
 		t.Fatalf("hold remaining seat: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_TEST_EXP_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("TEST_EXP")
 	_, err = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         5500,
@@ -314,7 +300,7 @@ func TestLatePaymentWhenSoldOut(t *testing.T) {
 		CheckoutRequestID: checkoutID,
 		ResultCode:        0,
 		ResultDesc:        "Success",
-		MpesaReceipt:      fmt.Sprintf("RCPTEXP%d", rand.Intn(100000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		AmountPaid:        5500,
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
@@ -371,7 +357,7 @@ func TestWrongAmountCallback(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	booking, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -389,7 +375,7 @@ func TestWrongAmountCallback(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_TEST_AMT_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("TEST_AMT")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         5500, // Expected 5,500
@@ -405,7 +391,7 @@ func TestWrongAmountCallback(t *testing.T) {
 		CheckoutRequestID: checkoutID,
 		ResultCode:        0,
 		ResultDesc:        "Success",
-		MpesaReceipt:      fmt.Sprintf("RCPTWRG%d", rand.Intn(100000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		AmountPaid:        3000,
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
@@ -448,7 +434,7 @@ func TestInstalmentFlow(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, true) // Allow instalments
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	balanceDueAt := time.Now().Add(48 * time.Hour)
 
@@ -471,7 +457,7 @@ func TestInstalmentFlow(t *testing.T) {
 	}
 
 	// Step 1: Pay 3,000 (Deposit >= 50%)
-	co1 := fmt.Sprintf("co_lipa_1_%d", rand.Intn(100000))
+	co1 := testutil.NextCheckoutID("LIPA1")
 	_, _ = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         3000,
@@ -482,7 +468,7 @@ func TestInstalmentFlow(t *testing.T) {
 		CheckoutRequestID: co1,
 		ResultCode:        0,
 		AmountPaid:        3000,
-		MpesaReceipt:      fmt.Sprintf("RLIPA1%06d", rand.Intn(1000000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
 		Source:            "callback",
@@ -504,7 +490,7 @@ func TestInstalmentFlow(t *testing.T) {
 	}
 
 	// Step 2: Pay 1,500
-	co2 := fmt.Sprintf("co_lipa_2_%d", rand.Intn(100000))
+	co2 := testutil.NextCheckoutID("LIPA2")
 	_, _ = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         1500,
@@ -515,7 +501,7 @@ func TestInstalmentFlow(t *testing.T) {
 		CheckoutRequestID: co2,
 		ResultCode:        0,
 		AmountPaid:        1500,
-		MpesaReceipt:      fmt.Sprintf("RLIPA2%06d", rand.Intn(1000000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
 		Source:            "callback",
@@ -533,7 +519,7 @@ func TestInstalmentFlow(t *testing.T) {
 	}
 
 	// Step 3: Pay 700
-	co3 := fmt.Sprintf("co_lipa_3_%d", rand.Intn(100000))
+	co3 := testutil.NextCheckoutID("LIPA3")
 	_, _ = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         700,
@@ -544,7 +530,7 @@ func TestInstalmentFlow(t *testing.T) {
 		CheckoutRequestID: co3,
 		ResultCode:        0,
 		AmountPaid:        700,
-		MpesaReceipt:      fmt.Sprintf("RLIPA3%06d", rand.Intn(1000000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
 		Source:            "callback",
@@ -562,7 +548,7 @@ func TestInstalmentFlow(t *testing.T) {
 	}
 
 	// Step 4: Pay final 300 (Reaches 5,500 total) -> Transitions to CONFIRMED!
-	co4 := fmt.Sprintf("co_lipa_4_%d", rand.Intn(100000))
+	co4 := testutil.NextCheckoutID("LIPA4")
 	_, _ = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         300,
@@ -573,7 +559,7 @@ func TestInstalmentFlow(t *testing.T) {
 		CheckoutRequestID: co4,
 		ResultCode:        0,
 		AmountPaid:        300,
-		MpesaReceipt:      fmt.Sprintf("RLIPA4%06d", rand.Intn(1000000)),
+		MpesaReceipt:      testutil.NextReceipt10(),
 		PhonePaid:         "254712345678",
 		TransactionAt:     time.Now(),
 		Source:            "callback",
@@ -609,7 +595,7 @@ func TestDoubleSTKTap(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	booking, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -627,7 +613,7 @@ func TestDoubleSTKTap(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	co1 := fmt.Sprintf("co_tap_1_%d", rand.Intn(100000))
+	co1 := testutil.NextCheckoutID("TAP1")
 	// Insert 1st live payment (status defaults to 'initiated')
 	_, err = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
@@ -640,7 +626,7 @@ func TestDoubleSTKTap(t *testing.T) {
 	}
 
 	// Attempt second live payment while first is still initiated/pending
-	co2 := fmt.Sprintf("co_tap_2_%d", rand.Intn(100000))
+	co2 := testutil.NextCheckoutID("TAP2")
 	_, err = database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         booking.ID,
 		AmountKes:         5500,
@@ -754,7 +740,7 @@ func TestForfeitReservedBooking(t *testing.T) {
 	// Create reserved booking whose balance_due_at was 5 hours ago
 	pastDeadline := time.Now().Add(-5 * time.Hour)
 	expiresAt := time.Now().Add(10 * time.Minute)
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -869,7 +855,7 @@ func TestCancellationWith48hNotice(t *testing.T) {
 	}
 
 	// Create confirmed booking with 5,500 paid
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -1012,7 +998,7 @@ func TestDoubleCancelOnSameBooking(t *testing.T) {
 		SeatsHeld: 1,
 	})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -1109,7 +1095,7 @@ func TestGateCheckInReservedBooking(t *testing.T) {
 	})
 
 	// Create reserved booking (deposit paid, not confirmed)
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -1194,7 +1180,7 @@ func TestGateCheckInConfirmedBooking(t *testing.T) {
 	})
 
 	// Create confirmed booking
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -1256,9 +1242,8 @@ func TestGateCheckInConfirmedBooking(t *testing.T) {
 }
 
 func createTestAdminUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("testadmin%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	email := testutil.NextEmail("testadmin")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
 		PasswordHash:    "dummy_hash",
@@ -1291,7 +1276,7 @@ func TestEventCancellationByKSA(t *testing.T) {
 	event := createTestEvent(ctx, t, database, 10, true)
 
 	// Booking 1: Confirmed (5500 KES paid, 1 seat, ticket issued)
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref1,
 		UserID:          member1.ID,
@@ -1326,7 +1311,7 @@ func TestEventCancellationByKSA(t *testing.T) {
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
 	// Booking 2: Reserved (3000 KES deposit paid out of 5500 KES, 1 seat)
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          member2.ID,
@@ -1353,7 +1338,7 @@ func TestEventCancellationByKSA(t *testing.T) {
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
 	// Booking 3: Pending Payment (0 KES paid, 1 seat held)
-	ref3, _ := booking.GenerateReference()
+	ref3 := testutil.NextBookingRef()
 	bkg3, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref3,
 		UserID:          member3.ID,
@@ -1514,7 +1499,7 @@ func TestEventPostponeMovesBalanceDeadline(t *testing.T) {
 		Status: "published",
 	})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          member.ID,
@@ -1598,7 +1583,7 @@ func TestRevertToDraftBlockedWithLiveBookings(t *testing.T) {
 	event := createTestEvent(ctx, t, database, 10, false)
 
 	// Create a live confirmed booking
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          member.ID,

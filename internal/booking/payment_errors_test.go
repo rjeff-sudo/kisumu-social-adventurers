@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -30,26 +29,16 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/jobs"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
-func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "booking"))
+}
 
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	t.Cleanup(func() {
-		database.Close()
-	})
-	return database
+func getTestDB(t *testing.T) *db.DB {
+	return testutil.ConnectTestDB(t)
 }
 
 func getTestEngine(t *testing.T) *web.Engine {
@@ -119,9 +108,9 @@ func TestStartPayment_NetworkTimeoutLeavesPaymentInitiated(t *testing.T) {
 	auditSvc := audit.NewService(database.Queries)
 	handler := booking.NewHandler(bookingSvc, database, engine, darajaClient, auditSvc, nil)
 
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("stktimeout%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("stktimeout")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:        email,
 		PasswordHash: "hash",
@@ -134,8 +123,8 @@ func TestStartPayment_NetworkTimeoutLeavesPaymentInitiated(t *testing.T) {
 	}
 
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Timeout Event %d", randInt),
-		Slug:         fmt.Sprintf("timeout-event-%d", randInt),
+		Title:        fmt.Sprintf("Timeout Event %d", seq),
+		Slug:         testutil.NextSlug("timeout-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -149,7 +138,7 @@ func TestStartPayment_NetworkTimeoutLeavesPaymentInitiated(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -276,9 +265,9 @@ func TestStartPayment_ExplicitDarajaRejectionMarksFailedWithRedactedText(t *test
 	auditSvc := audit.NewService(database.Queries)
 	handler := booking.NewHandler(bookingSvc, database, engine, darajaClient, auditSvc, nil)
 
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("stkreject%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("stkreject")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:        email,
 		PasswordHash: "hash",
@@ -291,8 +280,8 @@ func TestStartPayment_ExplicitDarajaRejectionMarksFailedWithRedactedText(t *test
 	}
 
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Reject Event %d", randInt),
-		Slug:         fmt.Sprintf("reject-event-%d", randInt),
+		Title:        fmt.Sprintf("Reject Event %d", seq),
+		Slug:         testutil.NextSlug("reject-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -306,7 +295,7 @@ func TestStartPayment_ExplicitDarajaRejectionMarksFailedWithRedactedText(t *test
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -432,9 +421,9 @@ func TestStartPayment_SecondAttemptRefusedWhileInitiatedYoung_ThenFlaggedAfter3M
 	auditSvc := audit.NewService(database.Queries)
 	handler := booking.NewHandler(bookingSvc, database, engine, darajaClient, auditSvc, nil)
 
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("stkyoung%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("stkyoung")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:        email,
 		PasswordHash: "hash",
@@ -447,8 +436,8 @@ func TestStartPayment_SecondAttemptRefusedWhileInitiatedYoung_ThenFlaggedAfter3M
 	}
 
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Young Event %d", randInt),
-		Slug:         fmt.Sprintf("young-event-%d", randInt),
+		Title:        fmt.Sprintf("Young Event %d", seq),
+		Slug:         testutil.NextSlug("young-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -462,7 +451,7 @@ func TestStartPayment_SecondAttemptRefusedWhileInitiatedYoung_ThenFlaggedAfter3M
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -583,8 +572,8 @@ func setupStartPaymentTestEnv(t *testing.T, stkHandler func(calls int64) (*http.
 				return stkHandler(n)
 			}
 			b, _ := json.Marshal(map[string]any{
-				"MerchantRequestID":   fmt.Sprintf("MRQ_%d_%d", time.Now().UnixNano(), n),
-				"CheckoutRequestID":   fmt.Sprintf("ws_CO_%d_%d", time.Now().UnixNano(), n),
+				"MerchantRequestID":   testutil.NextMerchantID("PAY"),
+				"CheckoutRequestID":   testutil.NextCheckoutID("PAY"),
 				"ResponseCode":        "0",
 				"ResponseDescription": "Success. Request accepted for processing",
 				"CustomerMessage":     "Success. Request accepted for processing",
@@ -606,10 +595,9 @@ func setupStartPaymentTestEnv(t *testing.T, stkHandler func(calls int64) (*http.
 
 func createBookingTestMemberAndEvent(ctx context.Context, t *testing.T, database *db.DB, priceKes int32, allowInstalments bool) (gen.User, gen.Event) {
 	t.Helper()
-	randInt := rand.Intn(1000000)
-	uniq := time.Now().UnixNano() % 100000000
-	email := fmt.Sprintf("paytest%d_%d@example.com", randInt, uniq)
-	phone := fmt.Sprintf("2547%08d", uniq)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("paytest")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:        email,
 		PasswordHash: "hash",
@@ -621,8 +609,8 @@ func createBookingTestMemberAndEvent(ctx context.Context, t *testing.T, database
 		t.Fatalf("create user: %v", err)
 	}
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:            fmt.Sprintf("Pay Test Event %d_%d", randInt, uniq),
-		Slug:             fmt.Sprintf("pay-test-event-%d-%d", randInt, uniq),
+		Title:            fmt.Sprintf("Pay Test Event %d", seq),
+		Slug:             testutil.NextSlug("pay-test-event"),
 		Category:         "social",
 		LocationName:     "Kisumu Port",
 		MeetingPoint:     "Pier",
@@ -658,10 +646,9 @@ func postStartPayment(handler *booking.Handler, user gen.User, ref string, phone
 
 func createBookingTestAdmin(ctx context.Context, t *testing.T, database *db.DB) gen.User {
 	t.Helper()
-	uniq := time.Now().UnixNano()
-	phone := fmt.Sprintf("2547%08d", uniq%100000000)
+	phone := testutil.NextPhone()
 	adm, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
-		Email:           fmt.Sprintf("adm_%d@example.com", uniq),
+		Email:           testutil.NextEmail("adm"),
 		PasswordHash:    "hash",
 		FullName:        "Admin Reviewer",
 		Phone:           &phone,
@@ -685,7 +672,7 @@ func TestStartPayment_UnresolvedFlaggedPaymentBlocked_ThenAllowedAfterAdminRejec
 	if err != nil {
 		t.Fatalf("hold seat: %v", err)
 	}
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          user.ID,
@@ -703,7 +690,7 @@ func TestStartPayment_UnresolvedFlaggedPaymentBlocked_ThenAllowedAfterAdminRejec
 	}
 
 	// Simulate query-success flagged payment (status='flagged', resolved_at IS NULL)
-	coID := fmt.Sprintf("ws_CO_FLAGBLK_%d", time.Now().UnixNano())
+	coID := testutil.NextCheckoutID("FLAGBLK")
 	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         3000,
@@ -801,7 +788,7 @@ func TestStartPayment_AfterAdminConfirm_FullConfirmedAndInstalmentReservedFollow
 	t.Run("full_plan_confirmed_blocks_new_payment", func(t *testing.T) {
 		user, event := createBookingTestMemberAndEvent(ctx, t, database, 3000, false)
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: user.ID, EventID: event.ID, Seats: 1,
 			UnitPriceKes: 3000, TotalKes: 3000,
@@ -819,7 +806,7 @@ func TestStartPayment_AfterAdminConfirm_FullConfirmedAndInstalmentReservedFollow
 			ID: pmt.ID, Status: "flagged", FlaggedReason: &reason,
 		})
 
-		rcpt := fmt.Sprintf("CFULL%05d", time.Now().UnixNano()%100000)
+		rcpt := testutil.NextReceipt10()
 		form := url.Values{"receipt": {rcpt}, "amount": {"3000"}}
 		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode())).WithContext(adminCtx)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -847,7 +834,7 @@ func TestStartPayment_AfterAdminConfirm_FullConfirmedAndInstalmentReservedFollow
 	t.Run("instalment_plan_reserved_follows_instalment_rules", func(t *testing.T) {
 		user, event := createBookingTestMemberAndEvent(ctx, t, database, 4000, true)
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: user.ID, EventID: event.ID, Seats: 1,
 			UnitPriceKes: 4000, TotalKes: 4000,
@@ -866,7 +853,7 @@ func TestStartPayment_AfterAdminConfirm_FullConfirmedAndInstalmentReservedFollow
 			ID: pmt.ID, Status: "flagged", FlaggedReason: &reason,
 		})
 
-		rcpt := fmt.Sprintf("CRES%06d", time.Now().UnixNano()%1000000)
+		rcpt := testutil.NextReceipt10()
 		form := url.Values{"receipt": {rcpt}, "amount": {"2000"}}
 		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode())).WithContext(adminCtx)
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -905,7 +892,7 @@ func TestStartPayment_ConcurrentRequestsCreateAtMostOneLivePayment(t *testing.T)
 
 	user, event := createBookingTestMemberAndEvent(ctx, t, database, 3000, false)
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference: ref, UserID: user.ID, EventID: event.ID, Seats: 1,
 		UnitPriceKes: 3000, TotalKes: 3000,

@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,31 +17,20 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
-func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "admin"))
+}
 
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	t.Cleanup(func() {
-		database.Close()
-	})
-	return database
+func getTestDB(t *testing.T) *db.DB {
+	return testutil.ConnectTestDB(t)
 }
 
 func createTestAdminUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("testadmin%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	email := testutil.NextEmail("testadmin")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
 		PasswordHash:    "dummy_hash",
@@ -58,9 +46,8 @@ func createTestAdminUser(ctx context.Context, t *testing.T, database *db.DB) gen
 }
 
 func createTestMemberUser(ctx context.Context, t *testing.T, database *db.DB) gen.User {
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("testmember%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	email := testutil.NextEmail("testmember")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
 		PasswordHash:    "dummy_hash",
@@ -87,12 +74,12 @@ func TestCreateEventWithAllOptionalFieldsEmpty(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-opt-empty-%d", randInt)
+	seq := testutil.NextSeq()
+	slug := testutil.NextSlug("test-opt-empty")
 	startsAt := time.Now().Add(7 * 24 * time.Hour).Format("2006-01-02T15:04")
 
 	form := url.Values{}
-	form.Set("title", fmt.Sprintf("Test Adventure %d", randInt))
+	form.Set("title", fmt.Sprintf("Test Adventure %d", seq))
 	form.Set("slug", slug)
 	form.Set("category", "social")
 	form.Set("location_name", "Dunga Beach")
@@ -129,7 +116,7 @@ func TestCreateEventWithAllOptionalFieldsEmpty(t *testing.T) {
 		t.Fatalf("failed to retrieve created event: %v", err)
 	}
 
-	if event.Title != fmt.Sprintf("Test Adventure %d", randInt) {
+	if event.Title != fmt.Sprintf("Test Adventure %d", seq) {
 		t.Errorf("unexpected event title: %s", event.Title)
 	}
 	// Verify included and to_bring are non-nil empty arrays
@@ -162,12 +149,12 @@ func TestCreateEventWithIncludedAndToBring(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-included-%d", randInt)
+	seq := testutil.NextSeq()
+	slug := testutil.NextSlug("test-included")
 	startsAt := time.Now().Add(10 * 24 * time.Hour).Format("2006-01-02T15:04")
 
 	form := url.Values{}
-	form.Set("title", fmt.Sprintf("Safari Adventure %d", randInt))
+	form.Set("title", fmt.Sprintf("Safari Adventure %d", seq))
 	form.Set("slug", slug)
 	form.Set("category", "safari")
 	form.Set("location_name", "Ruma National Park")
@@ -227,15 +214,15 @@ func TestCreateEventBalanceDueDeadlineValidation(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-deadline-val-%d", randInt)
+	seq := testutil.NextSeq()
+	slug := testutil.NextSlug("test-deadline-val")
 	loc, _ := time.LoadLocation("Africa/Nairobi")
 	startsAtTime := time.Now().In(loc).Add(7 * 24 * time.Hour)
 	startsAtStr := startsAtTime.Format("2006-01-02T15:04")
 
 	baseForm := func() url.Values {
 		f := url.Values{}
-		f.Set("title", fmt.Sprintf("Deadline Test %d", randInt))
+		f.Set("title", fmt.Sprintf("Deadline Test %d", seq))
 		f.Set("slug", slug)
 		f.Set("category", "adventure")
 		f.Set("location_name", "Kakamega Forest")
@@ -326,13 +313,13 @@ func TestEventSavedWithEmptyDeadlineGetsDefaultOnInstalmentBooking(t *testing.T)
 	member := createTestMemberUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-instalment-default-%d", randInt)
+	seq := testutil.NextSeq()
+	slug := testutil.NextSlug("test-instalment-default")
 	loc, _ := time.LoadLocation("Africa/Nairobi")
 	startsAtTime := time.Now().In(loc).Add(10 * 24 * time.Hour).Truncate(time.Minute)
 
 	form := url.Values{}
-	form.Set("title", fmt.Sprintf("Instalment Default Test %d", randInt))
+	form.Set("title", fmt.Sprintf("Instalment Default Test %d", seq))
 	form.Set("slug", slug)
 	form.Set("category", "adventure")
 	form.Set("location_name", "Kit Mikayi")
@@ -408,8 +395,7 @@ func TestAdminHandlersSanitizeRawDatabaseErrors(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	adminHandler := admin.NewHandler(database, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	slug := fmt.Sprintf("test-leak-guard-%d", randInt)
+	slug := testutil.NextSlug("test-leak-guard")
 	startsAt := time.Now().Add(5 * 24 * time.Hour).Format("2006-01-02T15:04")
 
 	form := url.Values{}

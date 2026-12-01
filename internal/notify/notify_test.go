@@ -18,22 +18,15 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
-func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "notify"))
+}
 
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	return database
+func getTestDB(t *testing.T) *db.DB {
+	return testutil.ConnectTestDB(t)
 }
 
 func TestNotifyServiceInitialization(t *testing.T) {
@@ -398,7 +391,7 @@ func TestNotificationWorkerRetryAndBackoffWithDB(t *testing.T) {
 
 	// Create test notification in database
 	payload := []byte(`{"reference":"KSA-BACKOFF1","event_title":"Boat Safari"}`)
-	dedupe := fmt.Sprintf("test:backoff:%d", time.Now().UnixNano())
+	dedupe := testutil.NextDedupeKey("backoff")
 
 	notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
 		Kind:      "booking_confirmed",
@@ -528,9 +521,9 @@ func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
 		svc := NewService(database.Queries, cfg)
 		svc.SetEmailSender(client)
 
-		secretToken := fmt.Sprintf("RESET_TOK_SENT_%d", time.Now().UnixNano())
+		secretToken := fmt.Sprintf("RESET_TOK_SENT_%s_%d", testutil.RunID(), testutil.NextSeq())
 		resetURL := "https://test.example.com/reset-password?token=" + secretToken
-		dedupe := fmt.Sprintf("test:scrub:sent:%d", time.Now().UnixNano())
+		dedupe := testutil.NextDedupeKey("scrub-sent")
 		notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
 			Kind:      "password_reset",
 			Channel:   "email",
@@ -582,9 +575,9 @@ func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
 		svc.SetEmailSender(client)
 		svc.SetMaxAttempts(1)
 
-		secretToken := fmt.Sprintf("RESET_TOK_DEAD_%d", time.Now().UnixNano())
+		secretToken := fmt.Sprintf("RESET_TOK_DEAD_%s_%d", testutil.RunID(), testutil.NextSeq())
 		resetURL := "https://test.example.com/reset-password?token=" + secretToken
-		dedupe := fmt.Sprintf("test:scrub:dead:%d", time.Now().UnixNano())
+		dedupe := testutil.NextDedupeKey("scrub-dead")
 		notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
 			Kind:      "password_reset",
 			Channel:   "email",

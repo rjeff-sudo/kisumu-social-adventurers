@@ -3,17 +3,14 @@ package payments_test
 import (
 	"context"
 	"errors"
-	"fmt"
-	"math/rand"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestPaymentCallback_FinalizedBookings_DuplicateOrOverpayment(t *testing.T) {
@@ -42,7 +39,7 @@ func TestPaymentCallback_FinalizedBookings_DuplicateOrOverpayment(t *testing.T) 
 				t.Fatalf("get event: %v", err)
 			}
 
-			ref, _ := booking.GenerateReference()
+			ref := testutil.NextBookingRef()
 			expiresAt := time.Now().Add(10 * time.Minute)
 			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 				Reference:       ref,
@@ -89,7 +86,7 @@ func TestPaymentCallback_FinalizedBookings_DuplicateOrOverpayment(t *testing.T) 
 			statusBefore := bkgUpdated.Status
 
 			// A new payment arrives (e.g. overpayment or late second payment)
-			checkoutID := fmt.Sprintf("ws_CO_OVERPAY_%s_%d", bStatus, rand.Intn(1000000))
+			checkoutID := testutil.NextCheckoutID("OVERPAY_" + bStatus)
 			payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 				BookingID:         bkg.ID,
 				AmountKes:         5000,
@@ -112,7 +109,7 @@ func TestPaymentCallback_FinalizedBookings_DuplicateOrOverpayment(t *testing.T) 
 			}
 
 			// Send success callback
-			receipt := fmt.Sprintf("RCPT%s%d", bStatus[:3], rand.Intn(100000))
+			receipt := testutil.NextReceipt10()
 			res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 				CheckoutRequestID: checkoutID,
 				MerchantRequestID: merchantID,
@@ -237,7 +234,7 @@ func TestIdempotentTicketCreation(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 	event := createTestEvent(ctx, t, database, 10, false)
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	expiresAt := time.Now().Add(10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -255,7 +252,7 @@ func TestIdempotentTicketCreation(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	checkoutID := fmt.Sprintf("ws_CO_IDEM_%d", rand.Intn(1000000))
+	checkoutID := testutil.NextCheckoutID("IDEM")
 	payment, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID:         bkg.ID,
 		AmountKes:         6000,
@@ -276,7 +273,7 @@ func TestIdempotentTicketCreation(t *testing.T) {
 		t.Fatalf("update payment pending: %v", err)
 	}
 
-	receipt := fmt.Sprintf("RCPTIDEM%d", rand.Intn(100000))
+	receipt := testutil.NextReceipt10()
 	res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 		CheckoutRequestID: checkoutID,
 		MerchantRequestID: merchantID,
@@ -325,7 +322,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 			user := createTestUser(ctx, t, database)
 			event := createTestEvent(ctx, t, database, 10, false)
 
-			ref, _ := booking.GenerateReference()
+			ref := testutil.NextBookingRef()
 			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 				Reference:       ref,
 				UserID:          user.ID,
@@ -352,7 +349,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 				t.Fatalf("update booking status: %v", err)
 			}
 
-			checkoutID := fmt.Sprintf("ws_CO_CLR_%s_%d", bStatus, rand.Intn(1000000))
+			checkoutID := testutil.NextCheckoutID("CLR_" + bStatus)
 			pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 				BookingID:         bkg.ID,
 				AmountKes:         3000,
@@ -384,7 +381,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 				nil,
 			)
 
-			receipt := fmt.Sprintf("CLR%s%d", strings.ToUpper(bStatus[:3]), time.Now().UnixNano())
+			receipt := testutil.NextReceipt10()
 			res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 				CheckoutRequestID: checkoutID,
 				ResultCode:        0,
@@ -459,7 +456,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 		event := createTestEvent(ctx, t, database, 10, false)
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          user.ID,
@@ -473,7 +470,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		})
 
-		checkoutID := fmt.Sprintf("ws_CO_RESFAIL_%d", rand.Intn(1000000))
+		checkoutID := testutil.NextCheckoutID("RESFAIL")
 		pmt, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 			BookingID: bkg.ID, AmountKes: 2500, Phone: "254712345678", CheckoutRequestID: &checkoutID,
 		})
@@ -494,7 +491,7 @@ func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *
 			CheckoutRequestID: checkoutID,
 			ResultCode:        0,
 			ResultDesc:        "Success",
-			MpesaReceipt:      fmt.Sprintf("RFERR%05d", rand.Intn(100000)),
+			MpesaReceipt:      testutil.NextReceipt10(),
 			AmountPaid:        2500,
 			PhonePaid:         "254712345678",
 			TransactionAt:     time.Now(),

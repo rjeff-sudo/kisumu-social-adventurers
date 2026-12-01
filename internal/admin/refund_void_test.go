@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -15,10 +14,10 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestRefundAndVoidBooking_Success(t *testing.T) {
@@ -33,11 +32,11 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Refund Void Event %d", randInt),
-		Slug:         fmt.Sprintf("refund-void-event-%d", randInt),
+		Slug:         testutil.NextSlug("refund-void-event"),
 		Category:     "social",
 		LocationName: "Dunga Hill Camp",
 		MeetingPoint: "Camp Gate",
@@ -64,7 +63,7 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		t.Fatalf("expected seats_held %d, got %d", seatsToHold, heldRow.SeatsHeld)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -82,7 +81,7 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 	}
 
 	// Create matching succeeded payment BEFORE updating booking to confirmed+paid
-	rcptMain := fmt.Sprintf("RVMAIN%d", time.Now().UnixNano()%1000000000)
+	rcptMain := testutil.NextReceipt10()
 	pmtMain, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkg.ID,
 		AmountKes: 7000,
@@ -273,10 +272,10 @@ func TestRefundAndVoidBooking_DisallowedStatuses(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Disallowed Status Event %d", randInt),
-		Slug:         fmt.Sprintf("disallowed-status-event-%d", randInt),
+		Slug:         testutil.NextSlug("disallowed-status-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -294,7 +293,7 @@ func TestRefundAndVoidBooking_DisallowedStatuses(t *testing.T) {
 
 	for _, st := range disallowed {
 		t.Run("Status_"+st, func(t *testing.T) {
-			ref, _ := booking.GenerateReference()
+			ref := testutil.NextBookingRef()
 			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 				Reference:       ref,
 				UserID:          memberUser.ID,
@@ -354,10 +353,10 @@ func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Credit Double Event %d", randInt),
-		Slug:         fmt.Sprintf("credit-double-event-%d", randInt),
+		Slug:         testutil.NextSlug("credit-double-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -372,7 +371,7 @@ func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing
 	}
 
 	// 1. Test carry-forward credit check: Booking has a credit issued from it
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref1,
 		UserID:          memberUser.ID,
@@ -389,7 +388,7 @@ func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing
 		t.Fatalf("create booking 1: %v", err)
 	}
 	// Succeeded payment to satisfy CheckBookingPaidInvariant
-	rcpt1 := fmt.Sprintf("RCPTBKG1_%d", randInt%100000)
+	rcpt1 := testutil.NextReceipt10()
 	pmt1, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkg1.ID,
 		AmountKes: 5000,
@@ -437,7 +436,7 @@ func TestRefundAndVoidBooking_PreventsDoubleRefundAndRefundPlusCredit(t *testing
 	}
 
 	// 2. Test already paid refund: Booking had a refund row that was marked 'paid'
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          memberUser.ID,
@@ -506,10 +505,10 @@ func TestRefundAndVoidBooking_RestoresCreditUsesAndRefundsCashOnly(t *testing.T)
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Credit Restore Event %d", randInt),
-		Slug:         fmt.Sprintf("credit-restore-event-%d", randInt),
+		Slug:         testutil.NextSlug("credit-restore-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -524,7 +523,7 @@ func TestRefundAndVoidBooking_RestoresCreditUsesAndRefundsCashOnly(t *testing.T)
 	}
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -563,7 +562,7 @@ func TestRefundAndVoidBooking_RestoresCreditUsesAndRefundsCashOnly(t *testing.T)
 	}
 
 	// Booking total net is 4000 and paid_kes counts the 4000 cash paid via M-Pesa
-	rcptCr := fmt.Sprintf("RVCR%d", time.Now().UnixNano()%1000000000)
+	rcptCr := testutil.NextReceipt10()
 	pmtCr, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkg.ID, AmountKes: 4000, Phone: *memberUser.Phone,
 	})
@@ -654,9 +653,9 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 
 	t.Run("5000_ticket_2000_credit_3000_cash", func(t *testing.T) {
 		member := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-			Title: fmt.Sprintf("Mixed Credit Event %d", randInt), Slug: fmt.Sprintf("mixed-credit-%d", randInt),
+			Title: fmt.Sprintf("Mixed Credit Event %d", randInt), Slug: testutil.NextSlug("mixed-credit"),
 			Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 5000, Capacity: 10,
 			StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published", CreatedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		})
@@ -665,7 +664,7 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 		}
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: member.ID, EventID: ev.ID, Seats: 1,
 			UnitPriceKes: 5000, DiscountKes: 2000, TotalKes: 3000,
@@ -680,7 +679,7 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 			UserID: member.ID, AmountKes: 2000, RemainingKes: 0, ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
 		})
 		_, _ = database.Queries.CreateCreditUse(ctx, gen.CreateCreditUseParams{CreditID: cr.ID, BookingID: bkg.ID, AmountKes: 2000})
-		rcptS1 := fmt.Sprintf("RVS1%d", time.Now().UnixNano()%1000000000)
+		rcptS1 := testutil.NextReceipt10()
 		pmtS1, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 3000, Phone: *member.Phone})
 		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS1.ID, Status: "succeeded", MpesaReceipt: &rcptS1})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 3000})
@@ -699,22 +698,22 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 
 	t.Run("paid_fully_in_cash", func(t *testing.T) {
 		member := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		ev, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-			Title: fmt.Sprintf("Full Cash Event %d", randInt), Slug: fmt.Sprintf("full-cash-%d", randInt),
+			Title: fmt.Sprintf("Full Cash Event %d", randInt), Slug: testutil.NextSlug("full-cash"),
 			Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 5000, Capacity: 10,
 			StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published", CreatedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		})
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: member.ID, EventID: ev.ID, Seats: 1,
 			UnitPriceKes: 5000, DiscountKes: 0, TotalKes: 5000,
 			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
 			Plan: "full", TermsVersion: member.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		})
-		rcptS2 := fmt.Sprintf("RVS2%d", time.Now().UnixNano()%1000000000)
+		rcptS2 := testutil.NextReceipt10()
 		pmtS2, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 5000, Phone: *member.Phone})
 		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS2.ID, Status: "succeeded", MpesaReceipt: &rcptS2})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 5000})
@@ -733,15 +732,15 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 
 	t.Run("paid_fully_by_credit_no_cash_refund", func(t *testing.T) {
 		member := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		ev, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-			Title: fmt.Sprintf("Full Credit Event %d", randInt), Slug: fmt.Sprintf("full-credit-%d", randInt),
+			Title: fmt.Sprintf("Full Credit Event %d", randInt), Slug: testutil.NextSlug("full-credit"),
 			Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 5000, Capacity: 10,
 			StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published", CreatedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		})
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: member.ID, EventID: ev.ID, Seats: 1,
 			UnitPriceKes: 5000, DiscountKes: 5000, TotalKes: 0,
@@ -772,22 +771,22 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 
 	t.Run("partial_earlier_refund", func(t *testing.T) {
 		member := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		ev, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-			Title: fmt.Sprintf("Partial Refund Event %d", randInt), Slug: fmt.Sprintf("partial-refund-%d", randInt),
+			Title: fmt.Sprintf("Partial Refund Event %d", randInt), Slug: testutil.NextSlug("partial-refund"),
 			Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 5000, Capacity: 10,
 			StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published", CreatedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		})
 		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference: ref, UserID: member.ID, EventID: ev.ID, Seats: 1,
 			UnitPriceKes: 5000, DiscountKes: 0, TotalKes: 5000,
 			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
 			Plan: "full", TermsVersion: member.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		})
-		rcptS4 := fmt.Sprintf("RVS4%d", time.Now().UnixNano()%1000000000)
+		rcptS4 := testutil.NextReceipt10()
 		pmtS4, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 5000, Phone: *member.Phone})
 		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS4.ID, Status: "succeeded", MpesaReceipt: &rcptS4})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 5000})
@@ -797,7 +796,7 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 			BookingID: bkg.ID, AmountKes: 2000, Reason: "Partial price adjustment",
 		})
 		mpesaMethod := "mpesa_manual"
-		mpesaCode := fmt.Sprintf("PARTIAL%03d", randInt%1000)
+		mpesaCode := testutil.NextReceipt10()
 		note := "Partial refund paid"
 		_, err := database.Queries.MarkRefundPaid(ctx, gen.MarkRefundPaidParams{
 			ID: rf.ID, RecordedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},

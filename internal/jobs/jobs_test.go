@@ -4,33 +4,24 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math/rand"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/jobs"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
-func getTestDB(t *testing.T) *db.DB {
-	dbURL := os.Getenv("DATABASE_URL")
-	if dbURL == "" {
-		dbURL = "postgres://ksa_owner:ksa_dev_password@localhost:5435/ksa?sslmode=disable"
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+func TestMain(m *testing.M) {
+	os.Exit(testutil.RunTestMain(m, "jobs"))
+}
 
-	database, err := db.Connect(ctx, dbURL)
-	if err != nil {
-		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
-		return nil
-	}
-	return database
+func getTestDB(t *testing.T) *db.DB {
+	return testutil.ConnectTestDB(t)
 }
 
 func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
@@ -43,9 +34,9 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 
 	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
 
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("staleuser%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("staleuser")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email:           email,
 		PasswordHash:    "dummy_hash",
@@ -60,8 +51,8 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title:        fmt.Sprintf("Stale Payment Event %d", randInt),
-		Slug:         fmt.Sprintf("stale-payment-event-%d", randInt),
+		Title:        fmt.Sprintf("Stale Payment Event %d", seq),
+		Slug:         testutil.NextSlug("stale-payment-event"),
 		Category:     "social",
 		LocationName: "Kisumu Yacht Club",
 		MeetingPoint: "Club House",
@@ -76,7 +67,7 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 	}
 
 	// 1. Create a booking and an initiated payment that is older than 3 minutes (simulated 5 minutes old)
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref1,
 		UserID:          user.ID,
@@ -109,9 +100,9 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 	}
 
 	// 2. Create another user, booking and fresh initiated payment (created just now, < 3 minutes)
-	phone2 := fmt.Sprintf("2547%08d", (randInt+1)%100000000)
+	phone2 := testutil.NextPhone()
 	user2, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
-		Email:           fmt.Sprintf("freshuser%d@example.com", randInt),
+		Email:           testutil.NextEmail("freshuser"),
 		PasswordHash:    "dummy_hash",
 		FullName:        "Fresh Test User",
 		Phone:           &phone2,
@@ -122,7 +113,7 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 		t.Fatalf("create user 2: %v", err)
 	}
 
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          user2.ID,
@@ -199,9 +190,9 @@ func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	defer database.Close()
 	ctx := context.Background()
 
-	randInt := rand.Intn(1000000)
-	email := fmt.Sprintf("expfail%d@example.com", randInt)
-	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	seq := testutil.NextSeq()
+	email := testutil.NextEmail("expfail")
+	phone := testutil.NextPhone()
 	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email: email, PasswordHash: "dummy_hash", FullName: "Expire Rollback User",
 		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
@@ -211,7 +202,7 @@ func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	}
 
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
-		Title: fmt.Sprintf("Expire Rollback Event %d", randInt), Slug: fmt.Sprintf("expire-rollback-%d", randInt),
+		Title: fmt.Sprintf("Expire Rollback Event %d", seq), Slug: testutil.NextSlug("expire-rollback"),
 		Category: "social", LocationName: "Kisumu", MeetingPoint: "Gate", PriceKes: 2000, Capacity: 10,
 		StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published",
 		CreatedBy: pgtype.UUID{Bytes: user.ID, Valid: true},
@@ -221,7 +212,7 @@ func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	}
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 3})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference: ref, UserID: user.ID, EventID: event.ID, Seats: 3,
 		UnitPriceKes: 2000, TotalKes: 6000,

@@ -3,7 +3,6 @@ package admin_test
 import (
 	"context"
 	"fmt"
-	"math/rand"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -14,9 +13,9 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
-	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
 func TestConfirmFlaggedPayment_Success(t *testing.T) {
@@ -31,11 +30,11 @@ func TestConfirmFlaggedPayment_Success(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Confirm Test Event %d", randInt),
-		Slug:         fmt.Sprintf("confirm-test-event-%d", randInt),
+		Slug:         testutil.NextSlug("confirm-test-event"),
 		Category:     "social",
 		LocationName: "Kisumu Port",
 		MeetingPoint: "Pier",
@@ -58,7 +57,7 @@ func TestConfirmFlaggedPayment_Success(t *testing.T) {
 		t.Fatalf("hold seats: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -99,7 +98,7 @@ func TestConfirmFlaggedPayment_Success(t *testing.T) {
 		t.Fatalf("update payment flagged: %v", err)
 	}
 
-	receipt := fmt.Sprintf("CONF%06d", randInt%1000000)
+	receipt := testutil.NextReceipt10()
 	form := url.Values{}
 	form.Set("receipt", receipt)
 	form.Set("amount", "6000")
@@ -190,11 +189,11 @@ func TestConfirmFlaggedPayment_RefuseAlreadyUsedReceipt(t *testing.T) {
 	memberUser := createTestMemberUser(ctx, t, database)
 	memberUser2 := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Receipt Invariant Event %d", randInt),
-		Slug:         fmt.Sprintf("receipt-invariant-event-%d", randInt),
+		Slug:         testutil.NextSlug("receipt-invariant-event"),
 		Category:     "social",
 		LocationName: "Kisumu Beach",
 		MeetingPoint: "Gate",
@@ -208,7 +207,7 @@ func TestConfirmFlaggedPayment_RefuseAlreadyUsedReceipt(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref1,
 		UserID:          memberUser.ID,
@@ -246,7 +245,7 @@ func TestConfirmFlaggedPayment_RefuseAlreadyUsedReceipt(t *testing.T) {
 	}
 
 	// Create flagged payment for another booking
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          memberUser2.ID,
@@ -321,11 +320,11 @@ func TestHoldExpiry_ProtectedWhenPaymentFlagged(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Hold Expiry Event %d", randInt),
-		Slug:         fmt.Sprintf("hold-expiry-event-%d", randInt),
+		Slug:         testutil.NextSlug("hold-expiry-event"),
 		Category:     "social",
 		LocationName: "Kisumu Beach",
 		MeetingPoint: "Gate",
@@ -340,7 +339,7 @@ func TestHoldExpiry_ProtectedWhenPaymentFlagged(t *testing.T) {
 	}
 
 	// Create a booking whose expires_at is 10 minutes in the past
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	pastExpiry := time.Now().Add(-10 * time.Minute)
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
@@ -453,12 +452,12 @@ func TestConfirmFlaggedPayment_NeverReactivateInactiveBookings(t *testing.T) {
 	for _, bStatus := range inactiveStatuses {
 		t.Run("Status_"+bStatus, func(t *testing.T) {
 			memberUser := createTestMemberUser(ctx, t, database)
-			randInt := rand.Intn(1000000)
+			randInt := int(testutil.NextSeq())
 			slugStatus := strings.ReplaceAll(bStatus, "_", "-")
 			startsAt := time.Now().Add(7 * 24 * time.Hour)
 			event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 				Title:        fmt.Sprintf("Inactive Booking Event %s %d", bStatus, randInt),
-				Slug:         fmt.Sprintf("inactive-booking-%s-%d", slugStatus, randInt),
+				Slug:         testutil.NextSlug("inactive-booking-" + slugStatus),
 				Category:     "social",
 				LocationName: "Kisumu Point",
 				MeetingPoint: "Gate",
@@ -472,7 +471,7 @@ func TestConfirmFlaggedPayment_NeverReactivateInactiveBookings(t *testing.T) {
 				t.Fatalf("create event: %v", err)
 			}
 
-			ref, _ := booking.GenerateReference()
+			ref := testutil.NextBookingRef()
 			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 				Reference:       ref,
 				UserID:          memberUser.ID,
@@ -600,11 +599,11 @@ func TestConfirmFlaggedPayment_VerifiedAmount_FullPlan_UnderpaymentRejected(t *t
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Underpay Event %d", randInt),
-		Slug:         fmt.Sprintf("underpay-event-%d", randInt),
+		Slug:         testutil.NextSlug("underpay-event"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -620,7 +619,7 @@ func TestConfirmFlaggedPayment_VerifiedAmount_FullPlan_UnderpaymentRejected(t *t
 
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -691,11 +690,11 @@ func TestConfirmFlaggedPayment_VerifiedAmount_Overpayment_QueuesRefund(t *testin
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Overpay Event %d", randInt),
-		Slug:         fmt.Sprintf("overpay-event-%d", randInt),
+		Slug:         testutil.NextSlug("overpay-event"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -711,7 +710,7 @@ func TestConfirmFlaggedPayment_VerifiedAmount_Overpayment_QueuesRefund(t *testin
 
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -808,11 +807,11 @@ func TestConfirmFlaggedPayment_Instalment_DepositAndMinimumRules(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:            fmt.Sprintf("Instalment Deposit Event %d", randInt),
-		Slug:             fmt.Sprintf("instalment-deposit-%d", randInt),
+		Slug:             testutil.NextSlug("instalment-deposit"),
 		Category:         "social",
 		LocationName:     "Kisumu Point",
 		MeetingPoint:     "Gate",
@@ -829,7 +828,7 @@ func TestConfirmFlaggedPayment_Instalment_DepositAndMinimumRules(t *testing.T) {
 
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -970,11 +969,11 @@ func TestConfirmFlaggedPayment_ExpiredHold_ReleasesSeatsAndDoesNotLeak(t *testin
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Expired Hold Seat Release Event %d", randInt),
-		Slug:         fmt.Sprintf("expired-hold-seat-release-%d", randInt),
+		Slug:         testutil.NextSlug("expired-hold-seat-release"),
 		Category:     "social",
 		LocationName: "Kisumu Shores",
 		MeetingPoint: "Gate",
@@ -1006,7 +1005,7 @@ func TestConfirmFlaggedPayment_ExpiredHold_ReleasesSeatsAndDoesNotLeak(t *testin
 	}
 
 	// Create booking with expired hold (expires_at is 15 minutes in the past)
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -1130,11 +1129,11 @@ func TestConfirmFlaggedPayment_DoubleSubmit_SafeAndIdempotent(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Double Submit Event %d", randInt),
-		Slug:         fmt.Sprintf("double-submit-%d", randInt),
+		Slug:         testutil.NextSlug("double-submit"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -1148,7 +1147,7 @@ func TestConfirmFlaggedPayment_DoubleSubmit_SafeAndIdempotent(t *testing.T) {
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -1246,10 +1245,10 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 
 	t.Run("WithoutProvidedTime_LeavesNull", func(t *testing.T) {
 		memberUser := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 			Title:        fmt.Sprintf("TxnAt Null Event %d", randInt),
-			Slug:         fmt.Sprintf("txnat-null-%d", randInt),
+			Slug:         testutil.NextSlug("txnat-null"),
 			Category:     "social",
 			LocationName: "Kisumu Point",
 			MeetingPoint: "Gate",
@@ -1263,7 +1262,7 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 			t.Fatalf("create event: %v", err)
 		}
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          memberUser.ID,
@@ -1331,10 +1330,10 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 
 	t.Run("WithEnteredTime_RecordsAccurateTimestamp", func(t *testing.T) {
 		memberUser := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 			Title:        fmt.Sprintf("TxnAt Set Event %d", randInt),
-			Slug:         fmt.Sprintf("txnat-set-%d", randInt),
+			Slug:         testutil.NextSlug("txnat-set"),
 			Category:     "social",
 			LocationName: "Kisumu Point",
 			MeetingPoint: "Gate",
@@ -1348,7 +1347,7 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 			t.Fatalf("create event: %v", err)
 		}
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          memberUser.ID,
@@ -1421,10 +1420,10 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 
 	t.Run("NairobiStatementTime_StoredAsCorrectUTC", func(t *testing.T) {
 		memberUser := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 			Title:        fmt.Sprintf("TxnAt Nairobi Event %d", randInt),
-			Slug:         fmt.Sprintf("txnat-nairobi-%d", randInt),
+			Slug:         testutil.NextSlug("txnat-nairobi"),
 			Category:     "social",
 			LocationName: "Kisumu Point",
 			MeetingPoint: "Gate",
@@ -1438,7 +1437,7 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 			t.Fatalf("create event: %v", err)
 		}
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          memberUser.ID,
@@ -1501,10 +1500,10 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 
 	t.Run("PreservesExistingCallbackTime", func(t *testing.T) {
 		memberUser := createTestMemberUser(ctx, t, database)
-		randInt := rand.Intn(1000000)
+		randInt := int(testutil.NextSeq())
 		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 			Title:        fmt.Sprintf("TxnAt Pres Event %d", randInt),
-			Slug:         fmt.Sprintf("txnat-pres-%d", randInt),
+			Slug:         testutil.NextSlug("txnat-pres"),
 			Category:     "social",
 			LocationName: "Kisumu Point",
 			MeetingPoint: "Gate",
@@ -1518,7 +1517,7 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 			t.Fatalf("create event: %v", err)
 		}
 
-		ref, _ := booking.GenerateReference()
+		ref := testutil.NextBookingRef()
 		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 			Reference:       ref,
 			UserID:          memberUser.ID,
@@ -1601,10 +1600,10 @@ func TestConfirmFlaggedPayment_BadOrDuplicateReceipt_FriendlyError(t *testing.T)
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Receipt Err Event %d", randInt),
-		Slug:         fmt.Sprintf("receipt-err-%d", randInt),
+		Slug:         testutil.NextSlug("receipt-err"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -1618,7 +1617,7 @@ func TestConfirmFlaggedPayment_BadOrDuplicateReceipt_FriendlyError(t *testing.T)
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -1779,11 +1778,11 @@ func TestConfirmFlaggedPayment_InactiveWithPriorCarryForwardCredit_NeverDuplicat
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	startsAt := time.Now().Add(7 * 24 * time.Hour)
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Credit Duplicate Check Event %d", randInt),
-		Slug:         fmt.Sprintf("credit-dup-check-%d", randInt),
+		Slug:         testutil.NextSlug("credit-dup-check"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -1797,7 +1796,7 @@ func TestConfirmFlaggedPayment_InactiveWithPriorCarryForwardCredit_NeverDuplicat
 		t.Fatalf("create event: %v", err)
 	}
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -1943,10 +1942,10 @@ func TestConfirmFlaggedPayment_BlankAmountRejected(t *testing.T) {
 	adminUser := createTestAdminUser(ctx, t, database)
 	memberUser := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Blank Amt Event %d", randInt),
-		Slug:         fmt.Sprintf("blank-amt-%d", randInt),
+		Slug:         testutil.NextSlug("blank-amt"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -1961,7 +1960,7 @@ func TestConfirmFlaggedPayment_BlankAmountRejected(t *testing.T) {
 	}
 	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
 
-	ref, _ := booking.GenerateReference()
+	ref := testutil.NextBookingRef()
 	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref,
 		UserID:          memberUser.ID,
@@ -2049,10 +2048,10 @@ func TestConfirmFlaggedPayment_ExpiredHoldWithOtherBookingsHoldingSeats_DoesNotI
 	member1 := createTestMemberUser(ctx, t, database)
 	member2 := createTestMemberUser(ctx, t, database)
 
-	randInt := rand.Intn(1000000)
+	randInt := int(testutil.NextSeq())
 	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title:        fmt.Sprintf("Other Seats Event %d", randInt),
-		Slug:         fmt.Sprintf("other-seats-%d", randInt),
+		Slug:         testutil.NextSlug("other-seats"),
 		Category:     "social",
 		LocationName: "Kisumu Point",
 		MeetingPoint: "Gate",
@@ -2071,7 +2070,7 @@ func TestConfirmFlaggedPayment_ExpiredHoldWithOtherBookingsHoldingSeats_DoesNotI
 	if err != nil {
 		t.Fatalf("hold seats member2: %v", err)
 	}
-	ref2, _ := booking.GenerateReference()
+	ref2 := testutil.NextBookingRef()
 	bkg2, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref2,
 		UserID:          member2.ID,
@@ -2108,7 +2107,7 @@ func TestConfirmFlaggedPayment_ExpiredHoldWithOtherBookingsHoldingSeats_DoesNotI
 
 	// member1's booking had its hold expired and released (status = 'expired'),
 	// while member2 still holds 4 seats on the event (event.SeatsHeld == 4 >= member1's 2 seats!)
-	ref1, _ := booking.GenerateReference()
+	ref1 := testutil.NextBookingRef()
 	bkg1, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
 		Reference:       ref1,
 		UserID:          member1.ID,
