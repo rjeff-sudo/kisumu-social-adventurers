@@ -1419,6 +1419,86 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 		}
 	})
 
+	t.Run("NairobiStatementTime_StoredAsCorrectUTC", func(t *testing.T) {
+		memberUser := createTestMemberUser(ctx, t, database)
+		randInt := rand.Intn(1000000)
+		event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title:        fmt.Sprintf("TxnAt Nairobi Event %d", randInt),
+			Slug:         fmt.Sprintf("txnat-nairobi-%d", randInt),
+			Category:     "social",
+			LocationName: "Kisumu Point",
+			MeetingPoint: "Gate",
+			PriceKes:     2000,
+			Capacity:     10,
+			StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+			Status:       "published",
+			CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+
+		ref, _ := booking.GenerateReference()
+		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference:       ref,
+			UserID:          memberUser.ID,
+			EventID:         event.ID,
+			Seats:           1,
+			UnitPriceKes:    2000,
+			TotalKes:        2000,
+			ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-5 * time.Minute), Valid: true},
+			Plan:            "full",
+			TermsVersion:    memberUser.TermsVersion,
+			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+
+		pmt, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID,
+			AmountKes: 2000,
+			Phone:     *memberUser.Phone,
+		})
+		flagReason := "nairobi tz test"
+		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID:            pmt.ID,
+			Status:        "flagged",
+			FlaggedReason: &flagReason,
+		})
+
+		// Statement shows Nairobi local time 13:57 -> must be stored as 10:57 UTC
+		receipt := fmt.Sprintf("NBO%07d", randInt%10000000)
+		form := url.Values{}
+		form.Set("receipt", receipt)
+		form.Set("amount", "2000")
+		form.Set("transaction_at", "2026-11-30 13:57")
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		})
+		req = req.WithContext(ctxWithUser)
+		rec := httptest.NewRecorder()
+
+		adminHandler.ConfirmFlaggedPayment(rec, req)
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		pmtCheck, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if err != nil {
+			t.Fatalf("get payment: %v", err)
+		}
+		if !pmtCheck.TransactionAt.Valid {
+			t.Fatalf("expected TransactionAt to be valid")
+		}
+		expectedUTC := time.Date(2026, 11, 30, 10, 57, 0, 0, time.UTC)
+		if !pmtCheck.TransactionAt.Time.UTC().Equal(expectedUTC) {
+			t.Errorf("expected stored UTC %v, got %v", expectedUTC, pmtCheck.TransactionAt.Time.UTC())
+		}
+	})
+
 	t.Run("PreservesExistingCallbackTime", func(t *testing.T) {
 		memberUser := createTestMemberUser(ctx, t, database)
 		randInt := rand.Intn(1000000)

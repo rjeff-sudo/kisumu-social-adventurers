@@ -33,8 +33,14 @@ func parseTransactionTime(s string) (time.Time, bool) {
 	if s == "" {
 		return time.Time{}, false
 	}
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t, true
+	}
+	nairobiLoc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		nairobiLoc = time.FixedZone("EAT", 3*3600)
+	}
 	formats := []string{
-		time.RFC3339,
 		"2006-01-02 15:04:05",
 		"2006-01-02T15:04:05",
 		"2006-01-02 15:04",
@@ -43,7 +49,7 @@ func parseTransactionTime(s string) (time.Time, bool) {
 		"2006-01-02",
 	}
 	for _, fmtStr := range formats {
-		if t, err := time.Parse(fmtStr, s); err == nil {
+		if t, err := time.ParseInLocation(fmtStr, s, nairobiLoc); err == nil {
 			return t, true
 		}
 	}
