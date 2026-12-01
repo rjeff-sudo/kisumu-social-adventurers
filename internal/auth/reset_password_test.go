@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -11,9 +12,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -84,7 +87,7 @@ func TestForgotPassword_RateLimiting(t *testing.T) {
 	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
 	notifySvc := notify.NewService(database.Queries, cfg)
 	authSvc := auth.NewService(database.Queries, "ksa_session", false)
-	handler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 
 	user := createTestUser(ctx, t, database)
 
@@ -132,7 +135,7 @@ func TestForgotPassword_GeneratesSingleUseTokenAndQueuesNotification(t *testing.
 	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
 	notifySvc := notify.NewService(database.Queries, cfg)
 	authSvc := auth.NewService(database.Queries, "ksa_session", false)
-	handler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 
 	user := createTestUser(ctx, t, database)
 
@@ -177,7 +180,7 @@ func TestResetPassword_SuccessAndSessionInvalidation(t *testing.T) {
 	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
 	notifySvc := notify.NewService(database.Queries, cfg)
 	authSvc := auth.NewService(database.Queries, "ksa_session", false)
-	handler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 
 	user := createTestUser(ctx, t, database)
 
@@ -290,7 +293,7 @@ func TestResetPassword_InvalidOrExpiredToken(t *testing.T) {
 	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
 	notifySvc := notify.NewService(database.Queries, cfg)
 	authSvc := auth.NewService(database.Queries, "ksa_session", false)
-	handler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 
 	user := createTestUser(ctx, t, database)
 
@@ -334,5 +337,308 @@ func TestResetPassword_InvalidOrExpiredToken(t *testing.T) {
 	handler.SubmitResetPassword(postRecExp, postReqExp)
 	if !strings.Contains(postRecExp.Body.String(), "invalid or has expired") {
 		t.Errorf("expected error for expired token on submit, got: %s", postRecExp.Body.String())
+	}
+}
+
+func TestResetPassword_ConcurrentDoubleSubmit_OnlyOneWins(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
+	notifySvc := notify.NewService(database.Queries, cfg)
+	authSvc := auth.NewService(database.Queries, "ksa_session", false)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+
+	user := createTestUser(ctx, t, database)
+
+	rawToken, _ := httpx.GenerateRandomToken(32)
+	tokenHash := sha256.Sum256([]byte(rawToken))
+	_, err := database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "password_reset",
+		TokenHash: tokenHash[:],
+		ExpiresAt: time.Now().Add(60 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("create auth token: %v", err)
+	}
+
+	const n = 2
+	var wg sync.WaitGroup
+	wg.Add(n)
+	start := make(chan struct{})
+	codes := make([]int, n)
+	bodies := make([]string, n)
+
+	for i := 0; i < n; i++ {
+		idx := i
+		go func() {
+			defer wg.Done()
+			<-start
+			pw := fmt.Sprintf("ConcurrentPass-%d-999!", idx)
+			form := url.Values{
+				"token":            {rawToken},
+				"password":         {pw},
+				"confirm_password": {pw},
+			}
+			req := httptest.NewRequest("POST", "/reset-password", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			handler.SubmitResetPassword(rec, req)
+			codes[idx] = rec.Code
+			bodies[idx] = rec.Body.String()
+		}()
+	}
+
+	close(start)
+	wg.Wait()
+
+	wins := 0
+	losses := 0
+	for i := 0; i < n; i++ {
+		if codes[i] == http.StatusSeeOther {
+			wins++
+		} else if strings.Contains(bodies[i], "invalid or has expired") {
+			losses++
+		} else {
+			t.Errorf("unexpected response %d: code=%d body=%s", i, codes[i], bodies[i])
+		}
+	}
+
+	if wins != 1 || losses != 1 {
+		t.Fatalf("expected exactly 1 win and 1 rejection, got wins=%d losses=%d (codes=%v)", wins, losses, codes)
+	}
+}
+
+func TestResetPassword_RevokeFailureRollsBackPasswordAndToken(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
+	notifySvc := notify.NewService(database.Queries, cfg)
+	authSvc := auth.NewService(database.Queries, "ksa_session", false)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+	handler.SetSessionRevokerForTest(func(ctx context.Context, q *gen.Queries, userID uuid.UUID) error {
+		return errors.New("simulated session store outage")
+	})
+
+	user := createTestUser(ctx, t, database)
+	originalHash := user.PasswordHash
+
+	sessionToken, _ := httpx.GenerateRandomToken(32)
+	sessionHash := sha256.Sum256([]byte(sessionToken))
+	_, err := database.Queries.CreateSession(ctx, gen.CreateSessionParams{
+		UserID:    user.ID,
+		TokenHash: sessionHash[:],
+		ExpiresAt: time.Now().Add(24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	rawToken, _ := httpx.GenerateRandomToken(32)
+	tokenHash := sha256.Sum256([]byte(rawToken))
+	_, err = database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "password_reset",
+		TokenHash: tokenHash[:],
+		ExpiresAt: time.Now().Add(60 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("create auth token: %v", err)
+	}
+
+	form := url.Values{
+		"token":            {rawToken},
+		"password":         {"RolledBackPassword123!"},
+		"confirm_password": {"RolledBackPassword123!"},
+	}
+	req := httptest.NewRequest("POST", "/reset-password", strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+
+	handler.SubmitResetPassword(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 Internal Server Error when revoke fails, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "simulated session store outage") {
+		t.Errorf("raw error text leaked to browser: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Request ID:") {
+		t.Errorf("expected fixed message with Request ID, got: %s", rec.Body.String())
+	}
+
+	// Verify password was rolled back
+	userAfter, err := database.Queries.GetUserByID(ctx, user.ID)
+	if err != nil {
+		t.Fatalf("get user after failure: %v", err)
+	}
+	if userAfter.PasswordHash != originalHash {
+		t.Errorf("password hash changed despite revoke failure! expected rollback")
+	}
+
+	// Verify token was rolled back (still unused)
+	if _, err := database.Queries.GetAuthTokenByHash(ctx, gen.GetAuthTokenByHashParams{
+		TokenHash: tokenHash[:],
+		Purpose:   "password_reset",
+	}); err != nil {
+		t.Errorf("expected auth token to remain unused after rollback, got: %v", err)
+	}
+}
+
+func TestResetPassword_OlderLinkInvalidatedByNewRequestAndByReset(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
+	notifySvc := notify.NewService(database.Queries, cfg)
+	authSvc := auth.NewService(database.Queries, "ksa_session", false)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+
+	user := createTestUser(ctx, t, database)
+
+	extractTokenFromNotifications := func(sinceCount int) string {
+		// Query notifications for this user directly ordered by created_at DESC
+		var payload []byte
+		err := database.Pool.QueryRow(ctx,
+			`SELECT payload FROM notifications WHERE user_id = $1 AND kind = 'password_reset' ORDER BY created_at DESC LIMIT 1`,
+			user.ID,
+		).Scan(&payload)
+		if err != nil {
+			t.Fatalf("query notification (%d): %v", sinceCount, err)
+		}
+		s := string(payload)
+		marker := "reset-password?token="
+		idx := strings.Index(s, marker)
+		if idx == -1 {
+			t.Fatalf("token not found in payload: %s", s)
+		}
+		rest := s[idx+len(marker):]
+		end := strings.Index(rest, `"`)
+		if end == -1 {
+			t.Fatalf("closing quote not found in payload: %s", s)
+		}
+		return rest[:end]
+	}
+
+	// 1. First forgot-password request -> token 1
+	ip1 := fmt.Sprintf("198.51.100.%d", rand.Intn(200)+1)
+	form := url.Values{"email": {user.Email}}
+	req1 := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
+	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req1.Header.Set("CF-Connecting-IP", ip1)
+	rec1 := httptest.NewRecorder()
+	handler.SubmitForgotPassword(rec1, req1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("first forgot-password failed: %d", rec1.Code)
+	}
+	token1 := extractTokenFromNotifications(1)
+
+	req2 := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req2.Header.Set("CF-Connecting-IP", ip1)
+	rec2 := httptest.NewRecorder()
+	handler.SubmitForgotPassword(rec2, req2)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("second forgot-password failed: %d", rec2.Code)
+	}
+	token2 := extractTokenFromNotifications(2)
+	if token2 == token1 {
+		t.Fatalf("expected second reset request to generate a fresh token")
+	}
+
+	// Older token1 must now be invalidated in auth_tokens
+	h1 := sha256.Sum256([]byte(token1))
+	if _, err := database.Queries.GetAuthTokenByHash(ctx, gen.GetAuthTokenByHashParams{
+		TokenHash: h1[:],
+		Purpose:   "password_reset",
+	}); err == nil {
+		t.Fatalf("expected older reset token1 to be invalidated when a new reset was requested")
+	}
+
+	// Trying to submit token1 must fail
+	submitOld := url.Values{
+		"token":            {token1},
+		"password":         {"ShouldFailOldLink123!"},
+		"confirm_password": {"ShouldFailOldLink123!"},
+	}
+	reqOld := httptest.NewRequest("POST", "/reset-password", strings.NewReader(submitOld.Encode()))
+	reqOld.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recOld := httptest.NewRecorder()
+	handler.SubmitResetPassword(recOld, reqOld)
+	if !strings.Contains(recOld.Body.String(), "invalid or has expired") {
+		t.Errorf("expected older link submit to fail with invalid or expired, got: %s", recOld.Body.String())
+	}
+
+	// Submitting newest token2 succeeds!
+	submitNew := url.Values{
+		"token":            {token2},
+		"password":         {"NewestLinkWorks999!"},
+		"confirm_password": {"NewestLinkWorks999!"},
+	}
+	reqNew := httptest.NewRequest("POST", "/reset-password", strings.NewReader(submitNew.Encode()))
+	reqNew.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recNew := httptest.NewRecorder()
+	handler.SubmitResetPassword(recNew, reqNew)
+	if recNew.Code != http.StatusSeeOther {
+		t.Fatalf("expected newest link submit to succeed (303), got %d: %s", recNew.Code, recNew.Body.String())
+	}
+
+	// 2. Also test: if a user somehow has another unused token, completing reset invalidates ALL unused tokens for user
+	extraRaw, _ := httpx.GenerateRandomToken(32)
+	extraHash := sha256.Sum256([]byte(extraRaw))
+	_, err := database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "password_reset",
+		TokenHash: extraHash[:],
+		ExpiresAt: time.Now().Add(60 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("create extra token: %v", err)
+	}
+	activeRaw, _ := httpx.GenerateRandomToken(32)
+	activeHash := sha256.Sum256([]byte(activeRaw))
+	_, err = database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+		UserID:    user.ID,
+		Purpose:   "password_reset",
+		TokenHash: activeHash[:],
+		ExpiresAt: time.Now().Add(60 * time.Minute),
+	})
+	if err != nil {
+		t.Fatalf("create active token: %v", err)
+	}
+
+	submitActive := url.Values{
+		"token":            {activeRaw},
+		"password":         {"FinalValidResetPass99!"},
+		"confirm_password": {"FinalValidResetPass99!"},
+	}
+	reqActive := httptest.NewRequest("POST", "/reset-password", strings.NewReader(submitActive.Encode()))
+	reqActive.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recActive := httptest.NewRecorder()
+	handler.SubmitResetPassword(recActive, reqActive)
+	if recActive.Code != http.StatusSeeOther {
+		t.Fatalf("expected active reset to succeed with 303, got %d: %s", recActive.Code, recActive.Body.String())
+	}
+
+	// Extra token must also be invalidated
+	if _, err := database.Queries.GetAuthTokenByHash(ctx, gen.GetAuthTokenByHashParams{
+		TokenHash: extraHash[:],
+		Purpose:   "password_reset",
+	}); err == nil {
+		t.Errorf("expected all unused password_reset tokens to be invalidated after a successful reset")
 	}
 }

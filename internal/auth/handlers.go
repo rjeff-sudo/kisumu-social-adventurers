@@ -1,13 +1,18 @@
 package auth
 
 import (
+	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
@@ -15,21 +20,32 @@ import (
 )
 
 type Handler struct {
-	auth       *Service
-	q          *gen.Queries
-	engine     *web.Engine
-	notify     *notify.Service
-	appBaseURL string
+	auth           *Service
+	db             *db.DB
+	q              *gen.Queries
+	engine         *web.Engine
+	notify         *notify.Service
+	appBaseURL     string
+	revokeSessions func(ctx context.Context, q *gen.Queries, userID uuid.UUID) error
 }
 
-func NewHandler(auth *Service, q *gen.Queries, engine *web.Engine, notify *notify.Service, appBaseURL string) *Handler {
+func NewHandler(auth *Service, database *db.DB, engine *web.Engine, notify *notify.Service, appBaseURL string) *Handler {
+	var q *gen.Queries
+	if database != nil {
+		q = database.Queries
+	}
 	return &Handler{
 		auth:       auth,
+		db:         database,
 		q:          q,
 		engine:     engine,
 		notify:     notify,
 		appBaseURL: appBaseURL,
 	}
+}
+
+func (h *Handler) SetSessionRevokerForTest(fn func(ctx context.Context, q *gen.Queries, userID uuid.UUID) error) {
+	h.revokeSessions = fn
 }
 
 func (h *Handler) ShowRegister(w http.ResponseWriter, r *http.Request) {
@@ -297,23 +313,39 @@ func (h *Handler) SubmitForgotPassword(w http.ResponseWriter, r *http.Request) {
 		token, err := httpx.GenerateRandomToken(32)
 		if err == nil {
 			hash := sha256.Sum256([]byte(token))
-			_, err = h.q.CreateAuthToken(r.Context(), gen.CreateAuthTokenParams{
-				UserID:    user.ID,
-				Purpose:   "password_reset",
-				TokenHash: hash[:],
-				ExpiresAt: time.Now().Add(60 * time.Minute),
+			txErr := h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+				// Invalidate older unused password reset tokens so only the newest link works
+				if err := q.InvalidateUserAuthTokens(r.Context(), gen.InvalidateUserAuthTokensParams{
+					UserID:  user.ID,
+					Purpose: "password_reset",
+				}); err != nil {
+					return fmt.Errorf("invalidate older reset tokens: %w", err)
+				}
+				if _, err := q.CreateAuthToken(r.Context(), gen.CreateAuthTokenParams{
+					UserID:    user.ID,
+					Purpose:   "password_reset",
+					TokenHash: hash[:],
+					ExpiresAt: time.Now().Add(60 * time.Minute),
+				}); err != nil {
+					return fmt.Errorf("create auth token: %w", err)
+				}
+				return nil
 			})
-			if err == nil && h.notify != nil {
+			if txErr != nil {
+				slog.ErrorContext(r.Context(), "failed to create password reset token", "error", txErr, "user_id", user.ID.String())
+			} else if h.notify != nil {
 				baseURL := h.appBaseURL
 				if baseURL == "" {
 					baseURL = "https://kisumusocialadventurers.com"
 				}
 				resetURL := fmt.Sprintf("%s/reset-password?token=%s", baseURL, token)
-				h.notify.SendPasswordReset(r.Context(), user.ID, user.Email, resetURL)
+				if err := h.notify.SendPasswordReset(r.Context(), user.ID, user.Email, resetURL); err != nil {
+					slog.ErrorContext(r.Context(), "failed to queue password reset notification", "error", err, "user_id", user.ID.String())
+				}
+				// Do NOT log the token!
+				slog.InfoContext(r.Context(), "password reset token created", "user_id", user.ID.String(), "email", email)
 			}
 		}
-		// Do NOT log the token!
-		slog.InfoContext(r.Context(), "password reset token created", "user_id", user.ID.String(), "email", email)
 	}
 
 	h.engine.Render(w, r, "auth/forgot_password", web.PageData{
@@ -413,33 +445,71 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1. Update password
-	_, err = h.q.UpdateUserPassword(r.Context(), gen.UpdateUserPasswordParams{
-		ID:           authToken.UserID,
-		PasswordHash: newHash,
+	var errInvalidResetToken = errors.New("invalid or expired password reset token")
+	var consumedUserID uuid.UUID
+
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		// 1. Atomically consume token in this transaction (gates concurrent double submits)
+		consumed, err := q.ConsumeAuthToken(r.Context(), authToken.ID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return errInvalidResetToken
+			}
+			return fmt.Errorf("consume auth token: %w", err)
+		}
+		consumedUserID = consumed.UserID
+
+		// 2. Update password
+		_, err = q.UpdateUserPassword(r.Context(), gen.UpdateUserPasswordParams{
+			ID:           consumed.UserID,
+			PasswordHash: newHash,
+		})
+		if err != nil {
+			return fmt.Errorf("update user password: %w", err)
+		}
+
+		// 3. Invalidate all existing user sessions
+		if h.revokeSessions != nil {
+			err = h.revokeSessions(r.Context(), q, consumed.UserID)
+		} else {
+			err = q.RevokeAllUserSessions(r.Context(), consumed.UserID)
+		}
+		if err != nil {
+			return fmt.Errorf("revoke user sessions: %w", err)
+		}
+
+		// 4. Invalidate all remaining unused password_reset tokens for this user
+		if err := q.InvalidateUserAuthTokens(r.Context(), gen.InvalidateUserAuthTokensParams{
+			UserID:  consumed.UserID,
+			Purpose: "password_reset",
+		}); err != nil {
+			return fmt.Errorf("invalidate user reset tokens: %w", err)
+		}
+
+		return nil
 	})
 	if err != nil {
-		h.engine.Render(w, r, "auth/reset_password", web.PageData{
-			Title: "Reset Password",
-			Error: "Failed to update password. Please try again.",
-			Data: map[string]string{
-				"Token": token,
-			},
-		})
+		if errors.Is(err, errInvalidResetToken) {
+			h.engine.Render(w, r, "auth/reset_password", web.PageData{
+				Title: "Reset Password",
+				Error: "This password reset link is invalid or has expired. Please request a new one.",
+			})
+			return
+		}
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.New().String()
+		}
+		slog.ErrorContext(r.Context(), "password reset transaction failed", "error", err, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Failed to reset password. Please try again. (Request ID: %s)", reqID), http.StatusInternalServerError)
 		return
 	}
 
-	// 2. Mark token used (single-use)
-	_ = h.q.MarkAuthTokenUsed(r.Context(), authToken.ID)
-
-	// 3. Invalidate all existing user sessions
-	_ = h.q.RevokeAllUserSessions(r.Context(), authToken.UserID)
-
-	// 4. Clear current session cookie if present
+	// Clear current session cookie if present
 	h.auth.ClearSessionCookie(w)
 
 	// Log completion without logging the token
-	slog.InfoContext(r.Context(), "password reset completed successfully", "user_id", authToken.UserID.String())
+	slog.InfoContext(r.Context(), "password reset completed successfully", "user_id", consumedUserID.String())
 
 	// Redirect to login page
 	http.SetCookie(w, &http.Cookie{

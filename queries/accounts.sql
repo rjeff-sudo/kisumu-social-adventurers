@@ -57,6 +57,15 @@ WHERE token_hash = $1 AND purpose = $2 AND used_at IS NULL AND expires_at > now(
 -- name: MarkAuthTokenUsed :exec
 UPDATE auth_tokens SET used_at = now() WHERE id = $1;
 
+-- name: ConsumeAuthToken :one
+UPDATE auth_tokens SET used_at = now()
+WHERE id = $1 AND used_at IS NULL AND expires_at > now()
+RETURNING *;
+
+-- name: InvalidateUserAuthTokens :exec
+UPDATE auth_tokens SET used_at = now()
+WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL;
+
 -- name: VerifyUserEmail :one
 UPDATE users SET email_verified_at = now() WHERE id = $1 RETURNING *;
 

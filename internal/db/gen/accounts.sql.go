@@ -307,6 +307,42 @@ func (q *Queries) MarkAuthTokenUsed(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const consumeAuthToken = `-- name: ConsumeAuthToken :one
+UPDATE auth_tokens SET used_at = now()
+WHERE id = $1 AND used_at IS NULL AND expires_at > now()
+RETURNING id, user_id, purpose, token_hash, expires_at, used_at, created_at
+`
+
+func (q *Queries) ConsumeAuthToken(ctx context.Context, id uuid.UUID) (AuthToken, error) {
+	row := q.db.QueryRow(ctx, consumeAuthToken, id)
+	var i AuthToken
+	err := row.Scan(
+		&i.ID,
+		&i.UserID,
+		&i.Purpose,
+		&i.TokenHash,
+		&i.ExpiresAt,
+		&i.UsedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const invalidateUserAuthTokens = `-- name: InvalidateUserAuthTokens :exec
+UPDATE auth_tokens SET used_at = now()
+WHERE user_id = $1 AND purpose = $2 AND used_at IS NULL
+`
+
+type InvalidateUserAuthTokensParams struct {
+	UserID  uuid.UUID
+	Purpose string
+}
+
+func (q *Queries) InvalidateUserAuthTokens(ctx context.Context, arg InvalidateUserAuthTokensParams) error {
+	_, err := q.db.Exec(ctx, invalidateUserAuthTokens, arg.UserID, arg.Purpose)
+	return err
+}
+
 const recordRateLimit = `-- name: RecordRateLimit :exec
 INSERT INTO rate_limit_events (bucket, key) VALUES ($1, $2)
 `

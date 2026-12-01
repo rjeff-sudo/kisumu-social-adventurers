@@ -75,7 +75,7 @@ func main() {
 	notifySvc := notify.NewService(database.Queries, cfg)
 	notifySvc.StartWorker(ctx, 5*time.Second)
 
-	authHandler := auth.NewHandler(authSvc, database.Queries, engine, notifySvc, cfg.AppBaseURL)
+	authHandler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
 
 	eventsHandler := events.NewHandler(database.Queries, engine)
 	darajaClient := payments.NewDarajaClient(cfg)
