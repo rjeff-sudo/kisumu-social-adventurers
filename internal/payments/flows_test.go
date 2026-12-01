@@ -38,7 +38,7 @@ func getTestDB(t *testing.T) *db.DB {
 
 	database, err := db.Connect(ctx, dbURL)
 	if err != nil {
-		t.Skipf("Skipping integration test: cannot connect to Postgres at %s: %v", dbURL, err)
+		t.Fatalf("cannot connect to Postgres at %s: %v", dbURL, err)
 		return nil
 	}
 	t.Cleanup(func() {
