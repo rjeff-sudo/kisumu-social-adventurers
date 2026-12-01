@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"strings"
 	"time"
 
@@ -55,10 +54,20 @@ type PaymentInput struct {
 }
 
 type Processor struct {
-	cfg    *config.Config
-	db     *db.DB
-	audit  *audit.Service
-	notify *notify.Service
+	cfg             *config.Config
+	db              *db.DB
+	audit           *audit.Service
+	notify          *notify.Service
+	clearResolution func(ctx context.Context, q *gen.Queries, arg gen.ClearPaymentResolutionParams) (gen.Payment, error)
+	resolveFlag     func(ctx context.Context, q *gen.Queries, arg gen.ResolvePaymentFlagParams) (gen.Payment, error)
+}
+
+func (p *Processor) SetResolutionHooksForTest(
+	clearFn func(ctx context.Context, q *gen.Queries, arg gen.ClearPaymentResolutionParams) (gen.Payment, error),
+	resolveFn func(ctx context.Context, q *gen.Queries, arg gen.ResolvePaymentFlagParams) (gen.Payment, error),
+) {
+	p.clearResolution = clearFn
+	p.resolveFlag = resolveFn
 }
 
 func NewProcessor(cfg *config.Config, database *db.DB, audit *audit.Service, notify *notify.Service) *Processor {
@@ -108,7 +117,7 @@ func (p *Processor) FlagUnconfirmedSuccess(ctx context.Context, checkoutRequestI
 			Detail:     jsonDetail(flagReason),
 		})
 		if err != nil {
-			slog.Error("failed to log payment event", "error", err, "payment_id", payment.ID)
+			return fmt.Errorf("log payment event flagged: %w", err)
 		}
 
 		return nil
@@ -167,7 +176,8 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				Detail:     jsonDetail(resultDesc),
 			})
 			if err != nil {
-				slog.Error("failed to log payment event", "error", err, "payment_id", payment.ID)
+				finalResult = ResultError
+				return fmt.Errorf("log payment event %s: %w", toStatus, err)
 			}
 
 			finalResult = ResultApplied
@@ -297,10 +307,19 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 
 			if payment.ResolvedAt.Valid {
 				clearNote := fmt.Sprintf("Late payment received for %s booking %s; queued for refund review", booking.Status, booking.Reference)
-				_, _ = q.ClearPaymentResolution(ctx, gen.ClearPaymentResolutionParams{
+				clearArg := gen.ClearPaymentResolutionParams{
 					ID:             payment.ID,
 					ResolutionNote: &clearNote,
-				})
+				}
+				if p.clearResolution != nil {
+					_, err = p.clearResolution(ctx, q, clearArg)
+				} else {
+					_, err = q.ClearPaymentResolution(ctx, clearArg)
+				}
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("clear payment resolution: %w", err)
+				}
 			}
 
 			// Create a refund-due row
@@ -450,12 +469,21 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 
 		if payment.Status == "failed" || payment.Status == "flagged" {
 			resNote := fmt.Sprintf("M-Pesa callback confirmed payment (Receipt: %s)", input.MpesaReceipt)
-			_, _ = q.ResolvePaymentFlag(ctx, gen.ResolvePaymentFlagParams{
+			resolveArg := gen.ResolvePaymentFlagParams{
 				ID:             payment.ID,
 				Status:         "succeeded",
 				ResolvedBy:     pgtype.UUID{Valid: false},
 				ResolutionNote: &resNote,
-			})
+			}
+			if p.resolveFlag != nil {
+				_, err = p.resolveFlag(ctx, q, resolveArg)
+			} else {
+				_, err = q.ResolvePaymentFlag(ctx, resolveArg)
+			}
+			if err != nil {
+				finalResult = ResultError
+				return fmt.Errorf("resolve payment flag: %w", err)
+			}
 		}
 
 		// Log payment status event

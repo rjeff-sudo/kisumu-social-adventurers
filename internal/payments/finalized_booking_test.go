@@ -2,8 +2,10 @@ package payments_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -305,4 +307,211 @@ func TestIdempotentTicketCreation(t *testing.T) {
 	if len(seatMap) != 2 || seatMap[1] == "" || seatMap[2] == "" {
 		t.Fatalf("unexpected seats map: %+v", seatMap)
 	}
+}
+
+func TestLateSuccessCallback_ClearAndResolveErrorsRollBackAndQueueUnresolved(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	cfg := &config.Config{AppEnv: "development"}
+	adminUser := createTestUser(ctx, t, database)
+
+	for _, bStatus := range []string{"expired", "cancelled"} {
+		t.Run("PreviouslyResolvedPaymentOn_"+bStatus+"_Booking", func(t *testing.T) {
+			user := createTestUser(ctx, t, database)
+			event := createTestEvent(ctx, t, database, 10, false)
+
+			ref, _ := booking.GenerateReference()
+			bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+				Reference:       ref,
+				UserID:          user.ID,
+				EventID:         event.ID,
+				Seats:           1,
+				UnitPriceKes:    3000,
+				TotalKes:        3000,
+				ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-15 * time.Minute), Valid: true},
+				Plan:            "full",
+				TermsVersion:    user.TermsVersion,
+				TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+			})
+			if err != nil {
+				t.Fatalf("create booking: %v", err)
+			}
+
+			reason := "setup status " + bStatus
+			_, err = database.Queries.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+				ID:           bkg.ID,
+				Status:       bStatus,
+				CancelReason: &reason,
+			})
+			if err != nil {
+				t.Fatalf("update booking status: %v", err)
+			}
+
+			checkoutID := fmt.Sprintf("ws_CO_CLR_%s_%d", bStatus, rand.Intn(1000000))
+			pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+				BookingID:         bkg.ID,
+				AmountKes:         3000,
+				Phone:             "254712345678",
+				CheckoutRequestID: &checkoutID,
+			})
+			if err != nil {
+				t.Fatalf("create payment: %v", err)
+			}
+
+			// Simulate admin previously rejecting & resolving the flagged payment
+			resNote := "Rejected before late callback arrived"
+			_, err = database.Queries.ResolvePaymentFlag(ctx, gen.ResolvePaymentFlagParams{
+				ID:             pmt.ID,
+				Status:         "failed",
+				ResolvedBy:     pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+				ResolutionNote: &resNote,
+			})
+			if err != nil {
+				t.Fatalf("resolve payment flag: %v", err)
+			}
+
+			// 1. Force ClearPaymentResolution failure -> entire transaction MUST roll back
+			processor := payments.NewProcessor(cfg, database, nil, nil)
+			processor.SetResolutionHooksForTest(
+				func(ctx context.Context, q *gen.Queries, arg gen.ClearPaymentResolutionParams) (gen.Payment, error) {
+					return gen.Payment{}, errors.New("simulated ClearPaymentResolution DB error")
+				},
+				nil,
+			)
+
+			receipt := fmt.Sprintf("CLR%s%d", strings.ToUpper(bStatus[:3]), time.Now().UnixNano())
+			res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+				CheckoutRequestID: checkoutID,
+				ResultCode:        0,
+				ResultDesc:        "Success",
+				MpesaReceipt:      receipt,
+				AmountPaid:        3000,
+				PhonePaid:         "254712345678",
+				TransactionAt:     time.Now(),
+				Source:            "callback",
+				ClientIP:          "127.0.0.1",
+			})
+			if err == nil || res != payments.ResultError {
+				t.Fatalf("expected ResultError when ClearPaymentResolution fails, got res=%v err=%v", res, err)
+			}
+
+			// Verify full rollback: payment stayed 'failed', no refund created
+			pmtRolled, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+			if pmtRolled.Status != "failed" || !pmtRolled.ResolvedAt.Valid {
+				t.Errorf("expected full rollback to failed & resolved, got status=%s resolved_at=%v", pmtRolled.Status, pmtRolled.ResolvedAt)
+			}
+			refundsBefore, _ := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+			if len(refundsBefore) != 0 {
+				t.Errorf("expected 0 refunds after rolled-back callback, got %d", len(refundsBefore))
+			}
+
+			// 2. Retry cleanly without failure hook -> payment is succeeded, UNRESOLVED (resolved_at NULL), in attention queue with refund row
+			processor.SetResolutionHooksForTest(nil, nil)
+			res2, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+				CheckoutRequestID: checkoutID,
+				ResultCode:        0,
+				ResultDesc:        "Success",
+				MpesaReceipt:      receipt,
+				AmountPaid:        3000,
+				PhonePaid:         "254712345678",
+				TransactionAt:     time.Now(),
+				Source:            "callback",
+				ClientIP:          "127.0.0.1",
+			})
+			if err != nil || res2 != payments.ResultApplied {
+				t.Fatalf("expected clean retry to succeed, got res=%v err=%v", res2, err)
+			}
+
+			pmtAfter, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+			if pmtAfter.Status != "succeeded" || pmtAfter.ResolvedAt.Valid {
+				t.Errorf("expected succeeded payment with resolved_at NULL so it appears in queue, got status=%s resolved_at=%v", pmtAfter.Status, pmtAfter.ResolvedAt)
+			}
+
+			flaggedQueue, err := database.Queries.ListFlaggedPaymentsAdmin(ctx)
+			if err != nil {
+				t.Fatalf("ListFlaggedPaymentsAdmin: %v", err)
+			}
+			inQueue := false
+			for _, item := range flaggedQueue {
+				if item.ID == pmt.ID {
+					inQueue = true
+					break
+				}
+			}
+			if !inQueue {
+				t.Errorf("expected late callback payment %s to appear unresolved in attention queue", pmt.ID)
+			}
+
+			refundsAfter, _ := database.Queries.GetRefundsForBooking(ctx, bkg.ID)
+			if len(refundsAfter) != 1 || refundsAfter[0].Status != "due" || refundsAfter[0].AmountKes != 3000 {
+				t.Errorf("expected 1 due refund of 3000 KES, got %+v", refundsAfter)
+			}
+		})
+	}
+
+	t.Run("ResolvePaymentFlagErrorRollsBackConfirmation", func(t *testing.T) {
+		user := createTestUser(ctx, t, database)
+		event := createTestEvent(ctx, t, database, 10, false)
+		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+
+		ref, _ := booking.GenerateReference()
+		bkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference:       ref,
+			UserID:          user.ID,
+			EventID:         event.ID,
+			Seats:           1,
+			UnitPriceKes:    2500,
+			TotalKes:        2500,
+			ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+			Plan:            "full",
+			TermsVersion:    user.TermsVersion,
+			TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+
+		checkoutID := fmt.Sprintf("ws_CO_RESFAIL_%d", rand.Intn(1000000))
+		pmt, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID, AmountKes: 2500, Phone: "254712345678", CheckoutRequestID: &checkoutID,
+		})
+		flagReason := "verify in the M-Pesa statement"
+		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+			ID: pmt.ID, Status: "flagged", FlaggedReason: &flagReason,
+		})
+
+		processor := payments.NewProcessor(cfg, database, nil, nil)
+		processor.SetResolutionHooksForTest(
+			nil,
+			func(ctx context.Context, q *gen.Queries, arg gen.ResolvePaymentFlagParams) (gen.Payment, error) {
+				return gen.Payment{}, errors.New("simulated ResolvePaymentFlag DB error")
+			},
+		)
+
+		res, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: checkoutID,
+			ResultCode:        0,
+			ResultDesc:        "Success",
+			MpesaReceipt:      fmt.Sprintf("RFERR%05d", rand.Intn(100000)),
+			AmountPaid:        2500,
+			PhonePaid:         "254712345678",
+			TransactionAt:     time.Now(),
+			Source:            "callback",
+			ClientIP:          "127.0.0.1",
+		})
+		if err == nil || res != payments.ResultError {
+			t.Fatalf("expected ResultError on ResolvePaymentFlag failure, got res=%v err=%v", res, err)
+		}
+
+		pmtAfter, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if pmtAfter.Status != "flagged" {
+			t.Errorf("expected payment rolled back to 'flagged', got %s", pmtAfter.Status)
+		}
+		bkgAfter, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+		if bkgAfter.Status != "pending_payment" || bkgAfter.PaidKes != 0 {
+			t.Errorf("expected booking rolled back to pending_payment / paid=0, got status=%s paid=%d", bkgAfter.Status, bkgAfter.PaidKes)
+		}
+	})
 }
