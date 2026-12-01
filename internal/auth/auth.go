@@ -17,11 +17,27 @@ import (
 	"golang.org/x/crypto/argon2"
 )
 
-var (
-	ErrInvalidPhone    = errors.New("invalid Kenyan phone number (must be 07... or 01...)")
-	ErrPasswordTooShort = errors.New("password must be at least 8 characters")
-	phoneRegex         = regexp.MustCompile(`^254[17][0-9]{8}$`)
+const (
+	MinPasswordLength = 8
+	MaxPasswordLength = 128
 )
+
+var (
+	ErrInvalidPhone     = errors.New("invalid Kenyan phone number (must be 07... or 01...)")
+	ErrPasswordTooShort = errors.New("password must be at least 8 characters")
+	ErrPasswordTooLong  = errors.New("password must not exceed 128 characters")
+	phoneRegex          = regexp.MustCompile(`^254[17][0-9]{8}$`)
+)
+
+func ValidatePassword(password string) error {
+	if len(password) < MinPasswordLength {
+		return ErrPasswordTooShort
+	}
+	if len(password) > MaxPasswordLength {
+		return ErrPasswordTooLong
+	}
+	return nil
+}
 
 func NormalizePhone(input string) (string, error) {
 	cleaned := strings.Map(func(r rune) rune {
@@ -58,8 +74,8 @@ const (
 )
 
 func HashPassword(password string) (string, error) {
-	if len(password) < 8 {
-		return "", ErrPasswordTooShort
+	if err := ValidatePassword(password); err != nil {
+		return "", err
 	}
 
 	salt := make([]byte, 16)

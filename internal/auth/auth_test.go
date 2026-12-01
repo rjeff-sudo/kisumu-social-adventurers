@@ -1,8 +1,25 @@
 package auth
 
 import (
+	"errors"
+	"strings"
 	"testing"
 )
+
+func TestValidatePasswordBounds(t *testing.T) {
+	if err := ValidatePassword(strings.Repeat("a", MinPasswordLength-1)); !errors.Is(err, ErrPasswordTooShort) {
+		t.Errorf("expected ErrPasswordTooShort for length %d, got %v", MinPasswordLength-1, err)
+	}
+	if err := ValidatePassword(strings.Repeat("a", MinPasswordLength)); err != nil {
+		t.Errorf("expected valid min length %d, got %v", MinPasswordLength, err)
+	}
+	if err := ValidatePassword(strings.Repeat("a", MaxPasswordLength)); err != nil {
+		t.Errorf("expected valid max length %d, got %v", MaxPasswordLength, err)
+	}
+	if _, err := HashPassword(strings.Repeat("a", MaxPasswordLength+1)); !errors.Is(err, ErrPasswordTooLong) {
+		t.Errorf("expected ErrPasswordTooLong for length %d, got %v", MaxPasswordLength+1, err)
+	}
+}
 
 func TestHashAndCheckPassword(t *testing.T) {
 	password := "Member1234!"

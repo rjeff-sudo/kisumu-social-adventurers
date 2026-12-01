@@ -1,10 +1,12 @@
 package auth_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -92,7 +94,7 @@ func TestForgotPassword_RateLimiting(t *testing.T) {
 	user := createTestUser(ctx, t, database)
 
 	// Use unique test IP to avoid interference with other tests
-	testIP := fmt.Sprintf("198.51.100.%d", rand.Intn(250)+1)
+	testIP := fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1)
 
 	// Send 5 forgot password requests
 	for i := 0; i < 5; i++ {
@@ -142,6 +144,7 @@ func TestForgotPassword_GeneratesSingleUseTokenAndQueuesNotification(t *testing.
 	form := url.Values{"email": {user.Email}}
 	req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1))
 	rec := httptest.NewRecorder()
 
 	handler.SubmitForgotPassword(rec, req)
@@ -541,7 +544,7 @@ func TestResetPassword_OlderLinkInvalidatedByNewRequestAndByReset(t *testing.T) 
 	}
 
 	// 1. First forgot-password request -> token 1
-	ip1 := fmt.Sprintf("198.51.100.%d", rand.Intn(200)+1)
+	ip1 := fmt.Sprintf("10.%d.%d.%d", rand.Intn(250)+1, rand.Intn(250)+1, rand.Intn(250)+1)
 	form := url.Values{"email": {user.Email}}
 	req1 := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -647,4 +650,236 @@ func TestResetPassword_OlderLinkInvalidatedByNewRequestAndByReset(t *testing.T) 
 	}); err == nil {
 		t.Errorf("expected all unused password_reset tokens to be invalidated after a successful reset")
 	}
+}
+
+func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_ChangedEmail_FlashCookie(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
+	notifySvc := notify.NewService(database.Queries, cfg)
+	authSvc := auth.NewService(database.Queries, "ksa_session", false)
+	user := createTestUser(ctx, t, database)
+
+	t.Run("empty APP_BASE_URL refuses to send", func(t *testing.T) {
+		hNoBase := auth.NewHandler(authSvc, database, engine, notifySvc, "")
+		form := url.Values{"email": {user.Email}}
+		req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", rand.Intn(200)+1))
+		rec := httptest.NewRecorder()
+		hNoBase.SubmitForgotPassword(rec, req)
+
+		if rec.Code == http.StatusOK {
+			t.Fatalf("expected non-200 error when APP_BASE_URL is empty, got 200")
+		}
+		var notifCount int
+		if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND kind = 'password_reset'", user.ID).Scan(&notifCount); err != nil {
+			t.Fatalf("query notifications: %v", err)
+		}
+		if notifCount != 0 {
+			t.Errorf("expected 0 notifications when APP_BASE_URL is empty, got %d", notifCount)
+		}
+	})
+
+	t.Run("forgot password log omits member email and logs user_id only", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		origLogger := slog.Default()
+		slog.SetDefault(slog.New(slog.NewJSONHandler(&logBuf, nil)))
+		defer slog.SetDefault(origLogger)
+
+		h := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+		logUser := createTestUser(ctx, t, database)
+		form := url.Values{"email": {logUser.Email}}
+		req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("CF-Connecting-IP", fmt.Sprintf("203.0.113.%d", rand.Intn(200)+1))
+		rec := httptest.NewRecorder()
+		h.SubmitForgotPassword(rec, req)
+
+		out := logBuf.String()
+		if strings.Contains(out, logUser.Email) {
+			t.Fatalf("member email leaked to log: %s", out)
+		}
+		if !strings.Contains(out, logUser.ID.String()) {
+			t.Errorf("expected user_id %s in log output: %s", logUser.ID.String(), out)
+		}
+	})
+
+	t.Run("max 128 and min 8 password enforced on register and reset", func(t *testing.T) {
+		h := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+		tooLong := strings.Repeat("A", 129)
+		tooShort := "short7!"
+
+		// Register rejects >128 and <8
+		for _, badPw := range []string{tooShort, tooLong} {
+			form := url.Values{
+				"full_name": {"Test Register Bounds"},
+				"email":     {fmt.Sprintf("bounds%d@example.com", rand.Intn(1000000))},
+				"phone":     {fmt.Sprintf("07%08d", rand.Intn(100000000))},
+				"password":  {badPw},
+				"terms":     {"true"},
+			}
+			req := httptest.NewRequest("POST", "/register", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.SubmitRegister(rec, req)
+			if rec.Code == http.StatusSeeOther {
+				t.Errorf("expected register to reject password of len %d", len(badPw))
+			}
+			if !strings.Contains(rec.Body.String(), "Password must") {
+				t.Errorf("expected password length validation message on register for len %d", len(badPw))
+			}
+		}
+
+		// Reset rejects >128 and <8
+		rawToken, _ := httpx.GenerateRandomToken(32)
+		tokenHash := sha256.Sum256([]byte(rawToken))
+		_, err := database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+			UserID:    user.ID,
+			Purpose:   "password_reset",
+			TokenHash: tokenHash[:],
+			ExpiresAt: time.Now().Add(60 * time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("create auth token: %v", err)
+		}
+
+		for _, badPw := range []string{tooShort, tooLong} {
+			form := url.Values{
+				"token":            {rawToken},
+				"password":         {badPw},
+				"confirm_password": {badPw},
+			}
+			req := httptest.NewRequest("POST", "/reset-password", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			rec := httptest.NewRecorder()
+			h.SubmitResetPassword(rec, req)
+			if rec.Code == http.StatusSeeOther {
+				t.Errorf("expected reset to reject password of len %d", len(badPw))
+			}
+			if !strings.Contains(rec.Body.String(), "Password must") {
+				t.Errorf("expected password length validation message on reset for len %d", len(badPw))
+			}
+		}
+	})
+
+	t.Run("per-email rate limit blocks mail-bombing from many IPs with identical known/unknown response", func(t *testing.T) {
+		h := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+		targetUser := createTestUser(ctx, t, database)
+		unknownEmail := fmt.Sprintf("unknown_%d@example.com", rand.Intn(1000000))
+		baseOctet := rand.Intn(200) + 10
+
+		// 5 requests from 5 distinct IPs -> 5 notifications queued
+		for i := 1; i <= 5; i++ {
+			formKnown := url.Values{"email": {targetUser.Email}}
+			reqK := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formKnown.Encode()))
+			reqK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			reqK.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i))
+			recK := httptest.NewRecorder()
+			h.SubmitForgotPassword(recK, reqK)
+
+			formUnk := url.Values{"email": {unknownEmail}}
+			reqU := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formUnk.Encode()))
+			reqU.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			reqU.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+10))
+			recU := httptest.NewRecorder()
+			h.SubmitForgotPassword(recU, reqU)
+
+			if recK.Code != recU.Code || recK.Body.String() != recU.Body.String() {
+				t.Fatalf("attempt %d: response differed between known and unknown email", i)
+			}
+		}
+
+		// 6th & 7th requests from fresh IPs must NOT queue more notifications
+		for i := 6; i <= 7; i++ {
+			formKnown := url.Values{"email": {targetUser.Email}}
+			reqK := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formKnown.Encode()))
+			reqK.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			reqK.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+20))
+			recK := httptest.NewRecorder()
+			h.SubmitForgotPassword(recK, reqK)
+
+			formUnk := url.Values{"email": {unknownEmail}}
+			reqU := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(formUnk.Encode()))
+			reqU.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			reqU.Header.Set("CF-Connecting-IP", fmt.Sprintf("10.%d.%d.%d", baseOctet, rand.Intn(250)+1, i+30))
+			recU := httptest.NewRecorder()
+			h.SubmitForgotPassword(recU, reqU)
+
+			if recK.Code != recU.Code || recK.Body.String() != recU.Body.String() {
+				t.Fatalf("blocked attempt %d: response differed between known and unknown email", i)
+			}
+		}
+
+		var sentCount int
+		if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND kind = 'password_reset'", targetUser.ID).Scan(&sentCount); err != nil {
+			t.Fatalf("count notifications: %v", err)
+		}
+		if sentCount != 5 {
+			t.Errorf("expected exactly 5 password_reset emails queued before per-email limit kicked in, got %d", sentCount)
+		}
+	})
+
+	t.Run("successful reset queues password_changed email and sets Secure+SameSite=Lax flash cookie", func(t *testing.T) {
+		h := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+		resetUser := createTestUser(ctx, t, database)
+
+		rawToken, _ := httpx.GenerateRandomToken(32)
+		tokenHash := sha256.Sum256([]byte(rawToken))
+		_, err := database.Queries.CreateAuthToken(ctx, gen.CreateAuthTokenParams{
+			UserID:    resetUser.ID,
+			Purpose:   "password_reset",
+			TokenHash: tokenHash[:],
+			ExpiresAt: time.Now().Add(60 * time.Minute),
+		})
+		if err != nil {
+			t.Fatalf("create token: %v", err)
+		}
+
+		form := url.Values{
+			"token":            {rawToken},
+			"password":         {"ValidNewPass999!"},
+			"confirm_password": {"ValidNewPass999!"},
+		}
+		req := httptest.NewRequest("POST", "/reset-password", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		h.SubmitResetPassword(rec, req)
+
+		if rec.Code != http.StatusSeeOther {
+			t.Fatalf("expected 303 redirect, got %d: %s", rec.Code, rec.Body.String())
+		}
+
+		// Verify flash cookie attributes
+		var flashCookie *http.Cookie
+		for _, c := range rec.Result().Cookies() {
+			if c.Name == "flash" {
+				flashCookie = c
+				break
+			}
+		}
+		if flashCookie == nil {
+			t.Fatalf("expected flash cookie to be set")
+		}
+		if !flashCookie.Secure {
+			t.Errorf("expected flash cookie Secure=true")
+		}
+		if flashCookie.SameSite != http.SameSiteLaxMode {
+			t.Errorf("expected flash cookie SameSite=Lax, got %v", flashCookie.SameSite)
+		}
+
+		// Verify password_changed email notification was queued
+		var changedCount int
+		if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM notifications WHERE user_id = $1 AND kind = 'password_changed'", resetUser.ID).Scan(&changedCount); err != nil {
+			t.Fatalf("count password_changed notifications: %v", err)
+		}
+		if changedCount != 1 {
+			t.Errorf("expected 1 password_changed email queued, got %d", changedCount)
+		}
+	})
 }

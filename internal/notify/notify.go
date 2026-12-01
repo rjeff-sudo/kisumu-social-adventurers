@@ -257,3 +257,13 @@ func (s *Service) SendPasswordReset(ctx context.Context, userID uuid.UUID, email
 	dedupeKey := fmt.Sprintf("email:password_reset:%s:%s", userID.String(), uuid.NewString())
 	return s.Queue(ctx, "password_reset", "email", &userID, email, payload, dedupeKey)
 }
+
+// SendPasswordChanged queues a confirmation email notification after a password change.
+func (s *Service) SendPasswordChanged(ctx context.Context, userID uuid.UUID, email string) error {
+	payload := map[string]any{
+		"message": "Your Kisumu Social Adventures account password was recently changed. If you did not make this change, please contact support immediately.",
+	}
+
+	dedupeKey := fmt.Sprintf("email:password_changed:%s:%s", userID.String(), uuid.NewString())
+	return s.Queue(ctx, "password_changed", "email", &userID, email, payload, dedupeKey)
+}

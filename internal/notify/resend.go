@@ -252,6 +252,15 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		textBody = fmt.Sprintf("Hello,\n\nUse the link below to reset your password:\n%s\n\nIf you did not request this, you can ignore this email.", resetURL)
 		htmlBody = fmt.Sprintf("<p>Hello,</p><p>Use the link below to reset your password:</p><p><a href=\"%s\">Reset Password</a></p><p>If you did not request this, you can safely ignore this email.</p>", html.EscapeString(resetURL))
 
+	case "password_changed":
+		msg := getStr("message")
+		if msg == "" {
+			msg = "Your password was changed."
+		}
+		subject = "Your Password Was Changed - Kisumu Social Adventures"
+		textBody = fmt.Sprintf("Hello,\n\n%s\n\nKisumu Social Adventures", msg)
+		htmlBody = fmt.Sprintf("<p>Hello,</p><p>%s</p><p>Kisumu Social Adventures</p>", html.EscapeString(msg))
+
 	case "verify_email":
 		verifyURL := getStr("verify_url")
 		subject = "Verify Your Email - Kisumu Social Adventures"

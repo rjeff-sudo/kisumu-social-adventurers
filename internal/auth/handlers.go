@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -104,10 +105,14 @@ func (h *Handler) SubmitRegister(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(password) < 8 {
+	if err := ValidatePassword(password); err != nil {
+		msg := fmt.Sprintf("Password must be at least %d characters.", MinPasswordLength)
+		if errors.Is(err, ErrPasswordTooLong) {
+			msg = fmt.Sprintf("Password must not exceed %d characters.", MaxPasswordLength)
+		}
 		h.engine.Render(w, r, "auth/register", web.PageData{
 			Title: "Create an Account",
-			Error: "Password must be at least 8 characters.",
+			Error: msg,
 		})
 		return
 	}
@@ -286,14 +291,28 @@ func (h *Handler) ShowForgotPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) SubmitForgotPassword(w http.ResponseWriter, r *http.Request) {
+	const forgotGenericSuccess = "If that email is registered, we have sent a password reset link. It is valid for 60 minutes."
+
+	baseURL := strings.TrimRight(strings.TrimSpace(h.appBaseURL), "/")
+	if baseURL == "" {
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.New().String()
+		}
+		slog.ErrorContext(r.Context(), "APP_BASE_URL is empty; refusing to send password reset", "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Password reset service is temporarily unavailable. (Request ID: %s)", reqID), http.StatusServiceUnavailable)
+		return
+	}
+
 	clientIP := httpx.ClientIP(r)
 	rateKey := clientIP
 
 	// Rate limit: 5 requests per 15 minutes per IP
+	windowStart := time.Now().Add(-15 * time.Minute)
 	count, err := h.q.CountRateLimit(r.Context(), gen.CountRateLimitParams{
 		Bucket:    "forgot_password",
 		Key:       rateKey,
-		CreatedAt: time.Now().Add(-15 * time.Minute),
+		CreatedAt: windowStart,
 	})
 	if err == nil && count >= 5 {
 		h.engine.Render(w, r, "auth/forgot_password", web.PageData{
@@ -302,12 +321,45 @@ func (h *Handler) SubmitForgotPassword(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	_ = h.q.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{
+	if err := h.q.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{
 		Bucket: "forgot_password",
 		Key:    rateKey,
-	})
+	}); err != nil {
+		slog.ErrorContext(r.Context(), "failed to record forgot_password ip rate limit", "error", err)
+	}
 
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
+	if email == "" || !strings.Contains(email, "@") || len(email) > 254 {
+		h.engine.Render(w, r, "auth/forgot_password", web.PageData{
+			Title:   "Forgot Password",
+			Success: forgotGenericSuccess,
+		})
+		return
+	}
+
+	// Per-email rate limit (max 5 per 15 minutes regardless of IP) using hashed key to keep PII out of rate_limit_events
+	emailDigest := sha256.Sum256([]byte(email))
+	emailRateKey := hex.EncodeToString(emailDigest[:])
+	emailCount, err := h.q.CountRateLimit(r.Context(), gen.CountRateLimitParams{
+		Bucket:    "forgot_password:email",
+		Key:       emailRateKey,
+		CreatedAt: windowStart,
+	})
+	if err == nil && emailCount >= 5 {
+		// Return identical response whether email exists or not so attackers get no oracle and cannot mail-bomb
+		h.engine.Render(w, r, "auth/forgot_password", web.PageData{
+			Title:   "Forgot Password",
+			Success: forgotGenericSuccess,
+		})
+		return
+	}
+	if err := h.q.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{
+		Bucket: "forgot_password:email",
+		Key:    emailRateKey,
+	}); err != nil {
+		slog.ErrorContext(r.Context(), "failed to record forgot_password email rate limit", "error", err)
+	}
+
 	user, err := h.q.GetUserByEmail(r.Context(), email)
 	if err == nil && user.IsActive {
 		token, err := httpx.GenerateRandomToken(32)
@@ -334,23 +386,19 @@ func (h *Handler) SubmitForgotPassword(w http.ResponseWriter, r *http.Request) {
 			if txErr != nil {
 				slog.ErrorContext(r.Context(), "failed to create password reset token", "error", txErr, "user_id", user.ID.String())
 			} else if h.notify != nil {
-				baseURL := h.appBaseURL
-				if baseURL == "" {
-					baseURL = "https://kisumusocialadventurers.com"
-				}
 				resetURL := fmt.Sprintf("%s/reset-password?token=%s", baseURL, token)
 				if err := h.notify.SendPasswordReset(r.Context(), user.ID, user.Email, resetURL); err != nil {
 					slog.ErrorContext(r.Context(), "failed to queue password reset notification", "error", err, "user_id", user.ID.String())
 				}
-				// Do NOT log the token!
-				slog.InfoContext(r.Context(), "password reset token created", "user_id", user.ID.String(), "email", email)
+				// Log user ID only (never log token or email)
+				slog.InfoContext(r.Context(), "password reset token created", "user_id", user.ID.String())
 			}
 		}
 	}
 
 	h.engine.Render(w, r, "auth/forgot_password", web.PageData{
 		Title:   "Forgot Password",
-		Success: "If that email is registered, we have sent a password reset link. It is valid for 60 minutes.",
+		Success: forgotGenericSuccess,
 	})
 }
 
@@ -418,10 +466,14 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 	password := r.FormValue("password")
 	confirmPassword := r.FormValue("confirm_password")
 
-	if len(password) < 8 {
+	if err := ValidatePassword(password); err != nil {
+		msg := fmt.Sprintf("Password must be at least %d characters long.", MinPasswordLength)
+		if errors.Is(err, ErrPasswordTooLong) {
+			msg = fmt.Sprintf("Password must not exceed %d characters.", MaxPasswordLength)
+		}
 		h.engine.Render(w, r, "auth/reset_password", web.PageData{
 			Title: "Reset Password",
-			Error: "Password must be at least 8 characters long.",
+			Error: msg,
 			Data: map[string]string{
 				"Token": token,
 			},
@@ -454,6 +506,7 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 
 	var errInvalidResetToken = errors.New("invalid or expired password reset token")
 	var consumedUserID uuid.UUID
+	var updatedUserEmail string
 
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
 		// 1. Atomically consume token in this transaction (gates concurrent double submits)
@@ -467,13 +520,14 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 		consumedUserID = consumed.UserID
 
 		// 2. Update password
-		_, err = q.UpdateUserPassword(r.Context(), gen.UpdateUserPasswordParams{
+		updatedUser, err := q.UpdateUserPassword(r.Context(), gen.UpdateUserPasswordParams{
 			ID:           consumed.UserID,
 			PasswordHash: newHash,
 		})
 		if err != nil {
 			return fmt.Errorf("update user password: %w", err)
 		}
+		updatedUserEmail = updatedUser.Email
 
 		// 3. Invalidate all existing user sessions
 		if h.revokeSessions != nil {
@@ -512,6 +566,13 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Send "your password was changed" notification email
+	if h.notify != nil && updatedUserEmail != "" {
+		if err := h.notify.SendPasswordChanged(r.Context(), consumedUserID, updatedUserEmail); err != nil {
+			slog.ErrorContext(r.Context(), "failed to queue password changed notification", "error", err, "user_id", consumedUserID.String())
+		}
+	}
+
 	// Clear current session cookie if present
 	h.auth.ClearSessionCookie(w)
 
@@ -525,6 +586,8 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 		Path:     "/",
 		MaxAge:   10,
 		HttpOnly: true,
+		Secure:   true,
+		SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
 }
