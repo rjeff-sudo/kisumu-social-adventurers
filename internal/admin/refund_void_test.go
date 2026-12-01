@@ -81,7 +81,24 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	// Update booking to confirmed and paid
+	// Create matching succeeded payment BEFORE updating booking to confirmed+paid
+	rcptMain := fmt.Sprintf("RVMAIN%d", time.Now().UnixNano()%1000000000)
+	pmtMain, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 7000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	_, err = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID:           pmtMain.ID,
+		Status:       "succeeded",
+		MpesaReceipt: &rcptMain,
+	})
+	if err != nil {
+		t.Fatalf("mark payment succeeded: %v", err)
+	}
 	_, err = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
 		ID:      bkg.ID,
 		Status:  "confirmed",
@@ -546,6 +563,13 @@ func TestRefundAndVoidBooking_RestoresCreditUsesAndRefundsCashOnly(t *testing.T)
 	}
 
 	// Booking total net is 4000 and paid_kes counts the 4000 cash paid via M-Pesa
+	rcptCr := fmt.Sprintf("RVCR%d", time.Now().UnixNano()%1000000000)
+	pmtCr, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID, AmountKes: 4000, Phone: *memberUser.Phone,
+	})
+	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID: pmtCr.ID, Status: "succeeded", MpesaReceipt: &rcptCr,
+	})
 	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
 		ID:      bkg.ID,
 		Status:  "confirmed",
@@ -656,6 +680,9 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 			UserID: member.ID, AmountKes: 2000, RemainingKes: 0, ExpiresAt: time.Now().Add(90 * 24 * time.Hour),
 		})
 		_, _ = database.Queries.CreateCreditUse(ctx, gen.CreateCreditUseParams{CreditID: cr.ID, BookingID: bkg.ID, AmountKes: 2000})
+		rcptS1 := fmt.Sprintf("RVS1%d", time.Now().UnixNano()%1000000000)
+		pmtS1, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 3000, Phone: *member.Phone})
+		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS1.ID, Status: "succeeded", MpesaReceipt: &rcptS1})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 3000})
 
 		invokeRefundVoid(t, bkg.ID)
@@ -687,6 +714,9 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
 			Plan: "full", TermsVersion: member.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		})
+		rcptS2 := fmt.Sprintf("RVS2%d", time.Now().UnixNano()%1000000000)
+		pmtS2, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 5000, Phone: *member.Phone})
+		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS2.ID, Status: "succeeded", MpesaReceipt: &rcptS2})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 5000})
 
 		invokeRefundVoid(t, bkg.ID)
@@ -757,6 +787,9 @@ func TestRefundAndVoidBooking_CreditAndCashScenarios(t *testing.T) {
 			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
 			Plan: "full", TermsVersion: member.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
 		})
+		rcptS4 := fmt.Sprintf("RVS4%d", time.Now().UnixNano()%1000000000)
+		pmtS4, _ := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{BookingID: bkg.ID, AmountKes: 5000, Phone: *member.Phone})
+		_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{ID: pmtS4.ID, Status: "succeeded", MpesaReceipt: &rcptS4})
 		_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: bkg.ID, Status: "confirmed", PaidKes: 5000})
 
 		// Record partial earlier paid refund of 2000 KES

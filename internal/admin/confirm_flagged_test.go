@@ -2087,9 +2087,6 @@ func TestConfirmFlaggedPayment_ExpiredHoldWithOtherBookingsHoldingSeats_DoesNotI
 	if err != nil {
 		t.Fatalf("create booking 2: %v", err)
 	}
-	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
-		ID: bkg2.ID, Status: "confirmed", PaidKes: 12000,
-	})
 	pmt2, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 		BookingID: bkg2.ID,
 		AmountKes: 12000,
@@ -2105,6 +2102,9 @@ func TestConfirmFlaggedPayment_ExpiredHoldWithOtherBookingsHoldingSeats_DoesNotI
 	if err != nil {
 		t.Fatalf("mark bkg2 payment succeeded: %v", err)
 	}
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: bkg2.ID, Status: "confirmed", PaidKes: 12000,
+	})
 
 	// member1's booking had its hold expired and released (status = 'expired'),
 	// while member2 still holds 4 seats on the event (event.SeatsHeld == 4 >= member1's 2 seats!)
