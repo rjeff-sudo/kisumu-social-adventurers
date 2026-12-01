@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 )
 
 // StartWorker runs the background notification delivery worker.
@@ -44,18 +45,22 @@ func (s *Service) dispatchDue(ctx context.Context) {
 		err := s.sendOne(ctx, n)
 		if err != nil {
 			errStr := err.Error()
-			_ = s.q.MarkNotificationFailed(ctx, gen.MarkNotificationFailedParams{
+			if markErr := s.q.MarkNotificationFailed(ctx, gen.MarkNotificationFailedParams{
 				MaxAttempts: int32(s.maxAttempts),
 				LastError:   &errStr,
 				ID:          n.ID,
-			})
+			}); markErr != nil {
+				slog.Error("failed to mark notification failed", "id", n.ID, "error", markErr)
+			}
 			if s.isDevLogging() {
 				slog.Warn("notification delivery failed", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "to", n.ToAddress, "error", err)
 			} else {
 				slog.Warn("notification delivery failed", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "result", "failed")
 			}
 		} else {
-			_ = s.q.MarkNotificationSent(ctx, n.ID)
+			if markErr := s.q.MarkNotificationSent(ctx, n.ID); markErr != nil {
+				slog.Error("failed to mark notification sent", "id", n.ID, "error", markErr)
+			}
 			if s.isDevLogging() {
 				slog.Info("notification dispatched successfully", "id", n.ID, "kind", n.Kind, "channel", n.Channel, "to", n.ToAddress)
 			} else {
@@ -95,7 +100,7 @@ func (s *Service) sendEmail(ctx context.Context, n gen.Notification) error {
 			"to", n.ToAddress,
 			"kind", n.Kind,
 			"from", s.cfg.EmailFrom,
-			"payload", string(n.Payload),
+			"payload", httpx.SanitizeValue(string(n.Payload)),
 		)
 		return nil
 	}

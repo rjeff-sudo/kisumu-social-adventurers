@@ -354,7 +354,13 @@ func (h *Handler) SubmitForgotPassword(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func setResetPageHeaders(w http.ResponseWriter) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+}
+
 func (h *Handler) ShowResetPassword(w http.ResponseWriter, r *http.Request) {
+	setResetPageHeaders(w)
 	token := strings.TrimSpace(r.URL.Query().Get("token"))
 	if token == "" {
 		h.engine.Render(w, r, "auth/reset_password", web.PageData{
@@ -386,6 +392,7 @@ func (h *Handler) ShowResetPassword(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
+	setResetPageHeaders(w)
 	token := strings.TrimSpace(r.FormValue("token"))
 	if token == "" {
 		h.engine.Render(w, r, "auth/reset_password", web.PageData{

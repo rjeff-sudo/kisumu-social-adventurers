@@ -137,6 +137,11 @@ func TestSanitizePath(t *testing.T) {
 			expected: "/reset-password/[redacted]",
 		},
 		{
+			name:     "password reset query route with token",
+			input:    "/reset-password?token=tok_secret_reset_query_999",
+			expected: "/reset-password?token=%5Bredacted%5D",
+		},
+		{
 			name:     "verify email route with token",
 			input:    "/verify/tok_secret_verify_888",
 			expected: "/verify/[redacted]",
@@ -318,4 +323,15 @@ func TestClientIP(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestSanitizeValueRedactsResetPasswordQueryToken(t *testing.T) {
+	msg := "link https://kisumu.example/reset-password?token=SUPER_SECRET_RESET_ABC123 failed"
+	sanitized := SanitizeValue(msg).(string)
+	if strings.Contains(sanitized, "SUPER_SECRET_RESET_ABC123") {
+		t.Fatalf("expected reset token to be redacted from log string, got: %s", sanitized)
+	}
+	if !strings.Contains(sanitized, "/reset-password?token=[redacted]") {
+		t.Errorf("expected redacted reset-password token placeholder, got: %s", sanitized)
+	}
 }

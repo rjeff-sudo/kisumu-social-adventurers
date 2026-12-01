@@ -216,6 +216,12 @@ func TestResetPassword_SuccessAndSessionInvalidation(t *testing.T) {
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK on ShowResetPassword, got %d", getRec.Code)
 	}
+	if rp := getRec.Header().Get("Referrer-Policy"); rp != "no-referrer" {
+		t.Errorf("expected Referrer-Policy 'no-referrer' on reset page, got %q", rp)
+	}
+	if cc := getRec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Errorf("expected Cache-Control 'no-store' on reset page, got %q", cc)
+	}
 	if !strings.Contains(getRec.Body.String(), "Set New Password") {
 		t.Errorf("expected page title 'Set New Password', got body: %s", getRec.Body.String())
 	}

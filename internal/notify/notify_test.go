@@ -496,3 +496,110 @@ func TestNotificationWorkerRetryAndBackoffWithDB(t *testing.T) {
 		t.Errorf("expected dead notification #%d to appear in ListFailedNotificationsAdmin", notif.ID)
 	}
 }
+
+func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	t.Run("scrubs token on send", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"id": "re_sent_scrub"}`))
+		}))
+		defer server.Close()
+
+		cfg := &config.Config{
+			AppEnv:        "production",
+			EmailProvider: "resend",
+			EmailAPIKey:   "re_scrub_key",
+			EmailFrom:     "no-reply@kisumusocialadventures.co.ke",
+		}
+		client := NewResendClient(cfg.EmailAPIKey, cfg.EmailFrom)
+		client.SetBaseURL(server.URL)
+
+		svc := NewService(database.Queries, cfg)
+		svc.SetEmailSender(client)
+
+		secretToken := fmt.Sprintf("RESET_TOK_SENT_%d", time.Now().UnixNano())
+		resetURL := "https://test.example.com/reset-password?token=" + secretToken
+		dedupe := fmt.Sprintf("test:scrub:sent:%d", time.Now().UnixNano())
+		notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
+			Kind:      "password_reset",
+			Channel:   "email",
+			UserID:    pgtype.UUID{Valid: false},
+			ToAddress: "scrub_sent@example.com",
+			Payload:   []byte(fmt.Sprintf(`{"reset_url":%q,"expires_in_minutes":60}`, resetURL)),
+			DedupeKey: &dedupe,
+		})
+		if err != nil {
+			t.Fatalf("queue notification: %v", err)
+		}
+
+		svc.dispatchDue(ctx)
+
+		var status string
+		var payloadRaw []byte
+		if err := database.Pool.QueryRow(ctx, "SELECT status, payload FROM notifications WHERE id = $1", notif.ID).Scan(&status, &payloadRaw); err != nil {
+			t.Fatalf("query notification: %v", err)
+		}
+		if status != "sent" {
+			t.Errorf("expected status 'sent', got %s", status)
+		}
+		if strings.Contains(string(payloadRaw), secretToken) || strings.Contains(string(payloadRaw), "reset_url") {
+			t.Fatalf("token leaked in DB payload after send: %s", string(payloadRaw))
+		}
+	})
+
+	t.Run("scrubs token on final dead failure", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"message": "permanent fail"}`))
+		}))
+		defer server.Close()
+
+		cfg := &config.Config{
+			AppEnv:        "production",
+			EmailProvider: "resend",
+			EmailAPIKey:   "re_scrub_dead_key",
+			EmailFrom:     "no-reply@kisumusocialadventures.co.ke",
+		}
+		client := NewResendClient(cfg.EmailAPIKey, cfg.EmailFrom)
+		client.SetBaseURL(server.URL)
+
+		svc := NewService(database.Queries, cfg)
+		svc.SetEmailSender(client)
+		svc.SetMaxAttempts(1)
+
+		secretToken := fmt.Sprintf("RESET_TOK_DEAD_%d", time.Now().UnixNano())
+		resetURL := "https://test.example.com/reset-password?token=" + secretToken
+		dedupe := fmt.Sprintf("test:scrub:dead:%d", time.Now().UnixNano())
+		notif, err := database.Queries.QueueNotification(ctx, gen.QueueNotificationParams{
+			Kind:      "password_reset",
+			Channel:   "email",
+			UserID:    pgtype.UUID{Valid: false},
+			ToAddress: "scrub_dead@example.com",
+			Payload:   []byte(fmt.Sprintf(`{"reset_url":%q,"expires_in_minutes":60}`, resetURL)),
+			DedupeKey: &dedupe,
+		})
+		if err != nil {
+			t.Fatalf("queue notification: %v", err)
+		}
+
+		svc.dispatchDue(ctx)
+
+		var status string
+		var payloadRaw []byte
+		if err := database.Pool.QueryRow(ctx, "SELECT status, payload FROM notifications WHERE id = $1", notif.ID).Scan(&status, &payloadRaw); err != nil {
+			t.Fatalf("query notification: %v", err)
+		}
+		if status != "dead" {
+			t.Errorf("expected status 'dead', got %s", status)
+		}
+		if strings.Contains(string(payloadRaw), secretToken) || strings.Contains(string(payloadRaw), "reset_url") {
+			t.Fatalf("token leaked in DB payload after dead failure: %s", string(payloadRaw))
+		}
+	})
+}

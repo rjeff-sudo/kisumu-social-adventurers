@@ -88,6 +88,7 @@ var (
 	redactedSecretsMu sync.RWMutex
 	redactedSecrets   []string
 	hooksPathRegex    = regexp.MustCompile(`(/hooks/)[^\s/?#]+`)
+	queryTokenRegex   = regexp.MustCompile(`(?i)([?&](?:token|secret|passkey|code|api_key)=)[^&\s"'#\\]+`)
 )
 
 // RegisterRedactedSecret registers a secret (such as MPESA_CALLBACK_SECRET) that must be redacted from logs.
@@ -205,8 +206,19 @@ func sanitizeQuery(queryStr string, extraSecrets ...string) string {
 }
 
 func redactSecrets(s string, extraSecrets ...string) string {
-	// First redact any /hooks/<secret> patterns that might be embedded in text
+	// First redact any /hooks/<secret> and ?token=<val> patterns that might be embedded in text
 	s = hooksPathRegex.ReplaceAllString(s, "${1}[redacted]")
+	s = queryTokenRegex.ReplaceAllStringFunc(s, func(match string) string {
+		eqIdx := strings.Index(match, "=")
+		if eqIdx == -1 {
+			return match
+		}
+		val := match[eqIdx+1:]
+		if val == "%5Bredacted%5D" || val == "[redacted]" {
+			return match
+		}
+		return match[:eqIdx+1] + "[redacted]"
+	})
 
 	redactedSecretsMu.RLock()
 	allSecrets := make([]string, len(redactedSecrets), len(redactedSecrets)+len(extraSecrets))

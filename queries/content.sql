@@ -152,14 +152,19 @@ LIMIT 50
 FOR UPDATE SKIP LOCKED;
 
 -- name: MarkNotificationSent :exec
-UPDATE notifications SET status = 'sent', sent_at = now() WHERE id = $1;
+UPDATE notifications SET
+  status = 'sent',
+  sent_at = now(),
+  payload = payload - 'reset_url' - 'verify_url'
+WHERE id = $1;
 
 -- name: MarkNotificationFailed :exec
 UPDATE notifications SET
   status = CASE WHEN attempts + 1 >= @max_attempts::int THEN 'dead' ELSE 'failed' END,
   attempts = attempts + 1,
   next_attempt_at = now() + (interval '1 minute' * (attempts + 1) * (attempts + 1)),
-  last_error = @last_error
+  last_error = @last_error,
+  payload = CASE WHEN attempts + 1 >= @max_attempts::int THEN payload - 'reset_url' - 'verify_url' ELSE payload END
 WHERE id = @id;
 
 -- name: ListFailedNotificationsAdmin :many

@@ -1264,7 +1264,8 @@ UPDATE notifications SET
   status = CASE WHEN attempts + 1 >= $1::int THEN 'dead' ELSE 'failed' END,
   attempts = attempts + 1,
   next_attempt_at = now() + (interval '1 minute' * (attempts + 1) * (attempts + 1)),
-  last_error = $2
+  last_error = $2,
+  payload = CASE WHEN attempts + 1 >= $1::int THEN payload - 'reset_url' - 'verify_url' ELSE payload END
 WHERE id = $3
 `
 
@@ -1280,7 +1281,7 @@ func (q *Queries) MarkNotificationFailed(ctx context.Context, arg MarkNotificati
 }
 
 const markNotificationSent = `-- name: MarkNotificationSent :exec
-UPDATE notifications SET status = 'sent', sent_at = now() WHERE id = $1
+UPDATE notifications SET status = 'sent', sent_at = now(), payload = payload - 'reset_url' - 'verify_url' WHERE id = $1
 `
 
 func (q *Queries) MarkNotificationSent(ctx context.Context, id int64) error {
