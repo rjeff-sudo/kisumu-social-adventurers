@@ -273,3 +273,49 @@ func TestRecovererPanicLogRedaction(t *testing.T) {
 		t.Errorf("Expected panic log to have sanitized path, got:\n%s", logOutput)
 	}
 }
+
+func TestClientIP(t *testing.T) {
+	t.Run("ignores spoofed X-Forwarded-For and X-Real-IP", func(t *testing.T) {
+		reqPlain := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqPlain.RemoteAddr = "172.68.10.20:54321"
+
+		reqSpoof := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqSpoof.RemoteAddr = "172.68.10.20:54321"
+		reqSpoof.Header.Set("X-Forwarded-For", "1.1.1.1, 2.2.2.2")
+		reqSpoof.Header.Set("X-Real-IP", "8.8.8.8")
+
+		if gotPlain, gotSpoof := ClientIP(reqPlain), ClientIP(reqSpoof); gotPlain != gotSpoof || gotSpoof != "172.68.10.20" {
+			t.Fatalf("expected spoofed headers to be ignored and yield %q; plain=%q spoof=%q", "172.68.10.20", gotPlain, gotSpoof)
+		}
+	})
+
+	t.Run("uses CF-Connecting-IP when valid", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.RemoteAddr = "172.68.10.20:54321"
+		req.Header.Set("CF-Connecting-IP", "41.90.12.34")
+		req.Header.Set("X-Forwarded-For", "9.9.9.9")
+
+		if got := ClientIP(req); got != "41.90.12.34" {
+			t.Fatalf("expected CF-Connecting-IP 41.90.12.34, got %q", got)
+		}
+
+		reqV6 := httptest.NewRequest(http.MethodGet, "/", nil)
+		reqV6.RemoteAddr = "172.68.10.20:54321"
+		reqV6.Header.Set("CF-Connecting-IP", "2001:db8::1")
+		if got := ClientIP(reqV6); got != "2001:db8::1" {
+			t.Fatalf("expected IPv6 CF-Connecting-IP 2001:db8::1, got %q", got)
+		}
+	})
+
+	t.Run("ignores garbage CF-Connecting-IP and falls back to RemoteAddr host", func(t *testing.T) {
+		for _, bad := range []string{"not-an-ip", "41.90.12.34, 1.2.3.4", "999.999.999.999", "41.90.12.34:8080"} {
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			req.RemoteAddr = "198.51.100.77:4321"
+			req.Header.Set("CF-Connecting-IP", bad)
+
+			if got := ClientIP(req); got != "198.51.100.77" {
+				t.Errorf("CF-Connecting-IP=%q: expected fallback to 198.51.100.77, got %q", bad, got)
+			}
+		}
+	})
+}

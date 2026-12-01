@@ -96,7 +96,7 @@ func TestForgotPassword_RateLimiting(t *testing.T) {
 		form := url.Values{"email": {user.Email}}
 		req := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form.Encode()))
 		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		req.Header.Set("X-Forwarded-For", testIP)
+		req.Header.Set("CF-Connecting-IP", testIP)
 		rec := httptest.NewRecorder()
 
 		handler.SubmitForgotPassword(rec, req)
@@ -112,7 +112,7 @@ func TestForgotPassword_RateLimiting(t *testing.T) {
 	form6 := url.Values{"email": {user.Email}}
 	req6 := httptest.NewRequest("POST", "/forgot-password", strings.NewReader(form6.Encode()))
 	req6.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req6.Header.Set("X-Forwarded-For", testIP)
+	req6.Header.Set("CF-Connecting-IP", testIP)
 	rec6 := httptest.NewRecorder()
 
 	handler.SubmitForgotPassword(rec6, req6)
