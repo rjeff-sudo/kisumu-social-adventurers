@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
 	"net"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
@@ -59,11 +61,16 @@ func redactErrorText(err error) string {
 	return strings.TrimSpace(s)
 }
 
-func isNetworkOrTimeoutError(err error) bool {
+// IsNetworkOrTimeoutError reports whether an STK error leaves the transport outcome
+// uncertain (where Safaricom may still have received and dispatched the prompt).
+func IsNetworkOrTimeoutError(err error) bool {
 	if err == nil {
 		return false
 	}
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 		return true
 	}
 	var netErr net.Error
@@ -74,7 +81,6 @@ func isNetworkOrTimeoutError(err error) bool {
 	return strings.Contains(msg, "timeout") ||
 		strings.Contains(msg, "connection refused") ||
 		strings.Contains(msg, "connection reset") ||
-		strings.Contains(msg, "eof") ||
 		strings.Contains(msg, "i/o timeout") ||
 		strings.Contains(msg, "context deadline exceeded") ||
 		strings.Contains(msg, "dial tcp") ||
@@ -496,6 +502,10 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			Phone:     normPhone,
 		})
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "payments_one_live_per_booking") {
+				return ErrLivePaymentExists
+			}
 			return err
 		}
 		payment = p
@@ -517,11 +527,9 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if errors.Is(err, ErrLivePaymentExists) {
-		httpx.JSON(w, http.StatusOK, map[string]any{
-			"status":              "live_payment_exists",
-			"checkout_request_id": payment.CheckoutRequestID,
-			"message":             "A payment prompt is already active on your phone.",
-		})
+		httpx.ErrorJSON(w, http.StatusConflict, "live_payment_exists",
+			"A payment prompt or verification is already in progress. Please check your phone or wait a few minutes.",
+			httpx.GetRequestID(r))
 		return
 	}
 	if err != nil {
@@ -543,18 +551,24 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			"payment_id", payment.ID,
 		)
 
-		if isNetworkOrTimeoutError(err) {
+		if IsNetworkOrTimeoutError(err) {
 			// Network error or timeout: do NOT assume prompt was not sent.
 			// Leave payment status as 'initiated'. If user completes prompt on phone, callback will process it;
 			// otherwise the 3-minute stale worker will flag it for reconciliation.
 			eventDetail := fmt.Sprintf("M-Pesa STK push network timeout: %s", sanitizedErr)
-			_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+			if _, logErr := h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 				PaymentID:  payment.ID,
 				FromStatus: nil,
 				ToStatus:   "initiated",
 				Source:     "request",
 				Detail:     jsonDetail(eventDetail),
-			})
+			}); logErr != nil {
+				slog.ErrorContext(r.Context(), "failed to log network timeout payment event",
+					"error", logErr,
+					"payment_id", payment.ID,
+					"request_id", reqID,
+				)
+			}
 
 			httpx.ErrorJSON(w, http.StatusBadGateway, "stk_network_error",
 				fmt.Sprintf("Network timeout contacting M-Pesa. A payment prompt may still arrive on your phone. If it does, enter your PIN to complete payment. (Request ID: %s)", reqID),
@@ -563,18 +577,34 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Explicit rejection from M-Pesa: mark payment failed so booking is not locked
-		_, _ = h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+		if _, dbErr := h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
 			ID:         payment.ID,
 			Status:     "failed",
 			ResultDesc: &sanitizedErr,
-		})
-		_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+		}); dbErr != nil {
+			slog.ErrorContext(r.Context(), "failed to mark payment failed after stk rejection",
+				"error", dbErr,
+				"payment_id", payment.ID,
+				"request_id", reqID,
+			)
+			httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error",
+				fmt.Sprintf("Failed to record payment failure. Please try again. (Request ID: %s)", reqID),
+				reqID)
+			return
+		}
+		if _, logErr := h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 			PaymentID:  payment.ID,
 			FromStatus: &payment.Status,
 			ToStatus:   "failed",
 			Source:     "request",
 			Detail:     jsonDetail(sanitizedErr),
-		})
+		}); logErr != nil {
+			slog.ErrorContext(r.Context(), "failed to log failed payment event",
+				"error", logErr,
+				"payment_id", payment.ID,
+				"request_id", reqID,
+			)
+		}
 
 		httpx.ErrorJSON(w, http.StatusBadGateway, "stk_failed",
 			fmt.Sprintf("Unable to initiate M-Pesa payment prompt. Please verify your phone number and try again. (Request ID: %s)", reqID),
@@ -603,13 +633,19 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 
 	fromStatus := "initiated"
 	pendMsg := "M-Pesa STK push dispatched successfully"
-	_, _ = h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+	if _, logErr := h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 		PaymentID:  payment.ID,
 		FromStatus: &fromStatus,
 		ToStatus:   "pending",
 		Source:     "request",
 		Detail:     jsonDetail(pendMsg),
-	})
+	}); logErr != nil {
+		slog.ErrorContext(r.Context(), "failed to log pending payment event",
+			"error", logErr,
+			"payment_id", payment.ID,
+			"request_id", httpx.GetRequestID(r),
+		)
+	}
 
 	httpx.JSON(w, http.StatusOK, map[string]any{
 		"status":              "prompt_sent",

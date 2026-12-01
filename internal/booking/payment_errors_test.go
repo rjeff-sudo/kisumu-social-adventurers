@@ -25,6 +25,7 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/jobs"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
@@ -369,5 +370,180 @@ func TestStartPayment_ExplicitDarajaRejectionMarksFailedWithRedactedText(t *test
 	}
 	if !strings.Contains(*payment.ResultDesc, "[REDACTED]") {
 		t.Errorf("expected result_desc to contain [REDACTED], got: %s", *payment.ResultDesc)
+	}
+}
+
+func TestIsNetworkOrTimeoutError_EOFChecks(t *testing.T) {
+	if booking.IsNetworkOrTimeoutError(errors.New("invalid typeof parameter in Daraja response")) {
+		t.Errorf("expected substring 'eof' inside 'typeof' not to match IsNetworkOrTimeoutError")
+	}
+	if !booking.IsNetworkOrTimeoutError(fmt.Errorf("stk push read: %w", io.EOF)) {
+		t.Errorf("expected wrapped io.EOF to match IsNetworkOrTimeoutError")
+	}
+	if !booking.IsNetworkOrTimeoutError(fmt.Errorf("stk push body: %w", io.ErrUnexpectedEOF)) {
+		t.Errorf("expected wrapped io.ErrUnexpectedEOF to match IsNetworkOrTimeoutError")
+	}
+}
+
+func TestStartPayment_SecondAttemptRefusedWhileInitiatedYoung_ThenFlaggedAfter3Minutes(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{
+		AppBaseURL:      "https://test.example.com",
+		AppEnv:          "development",
+		MpesaKey:        "test_key",
+		MpesaSecret:     "test_secret",
+		MpesaPasskey:    "test_passkey",
+		MpesaShortcode:  "174379",
+		MpesaSecretHook: "test_hook",
+		MpesaTxnType:    "CustomerPayBillOnline",
+	}
+
+	stkCalls := 0
+	darajaClient := payments.NewDarajaClient(cfg)
+	darajaClient.SetHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			if strings.Contains(r.URL.Path, "oauth") {
+				b, _ := json.Marshal(map[string]any{"access_token": "mock_tok", "expires_in": "3599"})
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(bytes.NewReader(b)),
+					Header:     make(http.Header),
+				}, nil
+			}
+			stkCalls++
+			return nil, &net.OpError{
+				Op:  "dial",
+				Net: "tcp",
+				Err: errors.New("i/o timeout"),
+			}
+		}),
+	})
+
+	bookingSvc := booking.NewService(database)
+	auditSvc := audit.NewService(database.Queries)
+	handler := booking.NewHandler(bookingSvc, database, engine, darajaClient, auditSvc, nil)
+
+	randInt := rand.Intn(1000000)
+	email := fmt.Sprintf("stkyoung%d@example.com", randInt)
+	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email:        email,
+		PasswordHash: "hash",
+		FullName:     "Young Initiated User",
+		Phone:        &phone,
+		Role:         "member",
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Young Event %d", randInt),
+		Slug:         fmt.Sprintf("young-event-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     2500,
+		Capacity:     10,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: user.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          user.ID,
+		EventID:         event.ID,
+		Seats:           1,
+		UnitPriceKes:    2500,
+		TotalKes:        2500,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    user.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	makeReq := func() *httptest.ResponseRecorder {
+		form := url.Values{"phone": {phone}}
+		req := httptest.NewRequest("POST", fmt.Sprintf("/pay/%s/start", bkg.Reference), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID: user.ID, Role: "member", Email: user.Email,
+		}))
+		rec := httptest.NewRecorder()
+		handler.StartPayment(rec, req)
+		return rec
+	}
+
+	// First attempt times out -> leaves payment initiated (< 3m)
+	rec1 := makeReq()
+	if rec1.Code != http.StatusBadGateway {
+		t.Fatalf("first attempt expected 502, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+	if stkCalls != 1 {
+		t.Fatalf("expected 1 Daraja STK call after first attempt, got %d", stkCalls)
+	}
+
+	// Second attempt immediately while initiated payment is < 3 minutes old MUST be refused (409 Conflict)
+	rec2 := makeReq()
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("second attempt expected 409 Conflict, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if stkCalls != 1 {
+		t.Errorf("expected second attempt not to call Daraja STK again (count=%d)", stkCalls)
+	}
+
+	var pmtCount int
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM payments WHERE booking_id = $1", bkg.ID).Scan(&pmtCount); err != nil {
+		t.Fatalf("count payments for booking: %v", err)
+	}
+	if pmtCount != 1 {
+		t.Fatalf("expected 1 payment row for booking, got %d", pmtCount)
+	}
+	pmt, err := database.Queries.GetLatestPaymentForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get latest payment for booking: %v", err)
+	}
+	if pmt.Status != "initiated" {
+		t.Fatalf("expected initiated payment status, got %s", pmt.Status)
+	}
+
+	// Backdate created_at past 3 minutes and run FlagStaleInitiatedPayments
+	if _, err := database.Pool.Exec(ctx, "UPDATE payments SET created_at = now() - interval '4 minutes' WHERE id = $1", pmt.ID); err != nil {
+		t.Fatalf("backdate initiated payment: %v", err)
+	}
+	wm := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	flagged, err := wm.FlagStaleInitiatedPayments(ctx)
+	if err != nil {
+		t.Fatalf("FlagStaleInitiatedPayments: %v", err)
+	}
+	foundFlagged := false
+	for _, f := range flagged {
+		if f.ID == pmt.ID {
+			foundFlagged = true
+		}
+	}
+	if !foundFlagged {
+		t.Errorf("expected stale worker to flag payment %s", pmt.ID)
+	}
+	pmtAfter, err := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if err != nil {
+		t.Fatalf("get payment after stale worker: %v", err)
+	}
+	if pmtAfter.Status != "flagged" {
+		t.Errorf("expected flagged status after stale worker, got %s", pmtAfter.Status)
 	}
 }
