@@ -819,6 +819,9 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			h.respondDomainOrInternalError(w, r, errors.New("invalid verified amount"), "Verified amount must be a positive integer")
 			return
 		}
+	} else {
+		h.respondDomainOrInternalError(w, r, errors.New("verified received amount is required"), "Verified received amount is required")
+		return
 	}
 
 	var txnAt pgtype.Timestamptz
@@ -855,17 +858,10 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			return fmt.Errorf("payment %s is no longer flagged (already processed: %s)", paymentID, payment.Status)
 		}
 
-		// Determine verified received amount
+		// Verified received amount is explicitly required (no silent defaults)
 		receivedAmount := verifiedAmount
 		if receivedAmount <= 0 {
-			if payment.CallbackAmountKes != nil && *payment.CallbackAmountKes > 0 {
-				receivedAmount = *payment.CallbackAmountKes
-			} else if payment.AmountKes > 0 {
-				receivedAmount = payment.AmountKes
-			}
-		}
-		if receivedAmount <= 0 {
-			return errors.New("verified received amount must be greater than zero")
+			return errors.New("verified received amount is required and must be greater than zero")
 		}
 
 		// Determine TransactionAt: leave NULL unless admin entered real time or payment already had valid time from callback/statement

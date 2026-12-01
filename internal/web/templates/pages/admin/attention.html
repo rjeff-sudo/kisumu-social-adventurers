@@ -124,10 +124,10 @@
                 <td class="p-4 text-[11px] text-rose-800 max-w-xs">{{if .FlaggedReason}}{{.FlaggedReason}}{{else}}-{{end}}</td>
                 <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
                 <td class="p-4 flex items-center space-x-1.5">
-                  <form method="POST" action="/admin/payments/{{.ID}}/confirm" class="inline" onsubmit="const r = prompt('Enter real M-Pesa receipt from statement:'); if (!r) return false; this.receipt.value = r; const a = prompt('Enter verified received amount (KES):', '{{if .CallbackAmountKes}}{{.CallbackAmountKes}}{{else}}{{.AmountKes}}{{end}}'); if (a) this.amount.value = a; return true;">
+                  <form method="POST" action="/admin/payments/{{.ID}}/confirm" class="inline-flex items-center space-x-1">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-                    <input type="hidden" name="receipt" value="">
-                    <input type="hidden" name="amount" value="">
+                    <input type="text" name="receipt" required placeholder="Receipt" class="w-24 px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-mono uppercase">
+                    <input type="number" name="amount" min="1" step="1" required placeholder="KES" class="w-20 px-2 py-1 rounded-lg border border-slate-200 text-[11px]">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
                       Confirm
                     </button>
