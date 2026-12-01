@@ -150,7 +150,9 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 						promoDiscount = baseTotal
 					}
 					// Increment used count
-					_, _ = q.UsePromo(ctx, promo.ID)
+					if _, err := q.UsePromo(ctx, promo.ID); err != nil {
+						return fmt.Errorf("use promo: %w", err)
+					}
 					promoID = &promo.ID
 				}
 			}

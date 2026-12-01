@@ -2,6 +2,7 @@ package admin_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"net/http"
@@ -11,10 +12,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
@@ -674,5 +677,102 @@ func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransacti
 	}
 	if !foundAudit {
 		t.Errorf("expected audit log entry for reject_flagged_payment")
+	}
+}
+
+func TestRejectFlaggedPayment_ReleaseFailureRollsBackCompletely(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	randInt := rand.Intn(1000000)
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title:        fmt.Sprintf("Rollback Reject Event %d", randInt),
+		Slug:         fmt.Sprintf("rollback-reject-%d", randInt),
+		Category:     "social",
+		LocationName: "Kisumu Port",
+		MeetingPoint: "Pier",
+		PriceKes:     3000,
+		Capacity:     20,
+		StartsAt:     time.Now().Add(7 * 24 * time.Hour),
+		Status:       "published",
+		CreatedBy:    pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 2})
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference:       ref,
+		UserID:          memberUser.ID,
+		EventID:         event.ID,
+		Seats:           2,
+		UnitPriceKes:    3000,
+		TotalKes:        6000,
+		ExpiresAt:       pgtype.Timestamptz{Time: time.Now().Add(-15 * time.Minute), Valid: true},
+		Plan:            "full",
+		TermsVersion:    memberUser.TermsVersion,
+		TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	flagReason := "Amount mismatch"
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID,
+		AmountKes: 6000,
+		Phone:     *memberUser.Phone,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID: pmt.ID, Status: "flagged", FlaggedReason: &flagReason,
+	})
+
+	// Inject forced failure during ReleaseSeats inside the expiry release loop
+	adminHandler.SetExpiryReleaseHooksForTest(db.ExpiryReleaseHooks{
+		ReleaseSeats: func(ctx context.Context, q *gen.Queries, eventID uuid.UUID, seats int32) error {
+			return errors.New("simulated release seats DB failure")
+		},
+	})
+
+	form := url.Values{}
+	form.Set("reason", "Payment rejected after mismatch")
+	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email,
+	})
+	req = req.WithContext(ctxWithUser)
+	rec := httptest.NewRecorder()
+
+	adminHandler.RejectFlaggedPayment(rec, req)
+	if rec.Code == http.StatusSeeOther {
+		t.Fatalf("expected reject to fail and roll back when ReleaseSeats errors, got 303 redirect")
+	}
+
+	// Verify full rollback: payment is still flagged, booking is still pending_payment, seats_held is still 2
+	pmtAfter, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if pmtAfter.Status != "flagged" || pmtAfter.ResolvedAt.Valid {
+		t.Errorf("expected payment rolled back to unresolved 'flagged', got status=%s resolved_at=%v", pmtAfter.Status, pmtAfter.ResolvedAt)
+	}
+	bkgAfter, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if bkgAfter.Status != "pending_payment" {
+		t.Errorf("expected no half-expired booking (must stay pending_payment), got %s", bkgAfter.Status)
+	}
+	evAfter, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evAfter.SeatsHeld != 2 {
+		t.Errorf("expected seats_held 2 preserved on rollback, got %d", evAfter.SeatsHeld)
 	}
 }

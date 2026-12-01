@@ -2,12 +2,14 @@ package jobs_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"os"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -186,5 +188,83 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 	}
 	if pmtFreshAfter.FlaggedReason != nil {
 		t.Errorf("expected nil flagged reason on fresh payment, got %v", pmtFreshAfter.FlaggedReason)
+	}
+}
+
+func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	defer database.Close()
+	ctx := context.Background()
+
+	randInt := rand.Intn(1000000)
+	email := fmt.Sprintf("expfail%d@example.com", randInt)
+	phone := fmt.Sprintf("2547%08d", randInt%100000000)
+	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: email, PasswordHash: "dummy_hash", FullName: "Expire Rollback User",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: fmt.Sprintf("Expire Rollback Event %d", randInt), Slug: fmt.Sprintf("expire-rollback-%d", randInt),
+		Category: "social", LocationName: "Kisumu", MeetingPoint: "Gate", PriceKes: 2000, Capacity: 10,
+		StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published",
+		CreatedBy: pgtype.UUID{Bytes: user.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 3})
+
+	ref, _ := booking.GenerateReference()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: user.ID, EventID: event.ID, Seats: 3,
+		UnitPriceKes: 2000, TotalKes: 6000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		Plan: "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	workerMgr.SetExpiryReleaseHooksForTest(db.ExpiryReleaseHooks{
+		ReleaseSeats: func(ctx context.Context, q *gen.Queries, eventID uuid.UUID, seats int32) error {
+			return errors.New("simulated release failure in hold expiry worker")
+		},
+	})
+
+	if err := workerMgr.ExpirePendingBookings(ctx); err == nil {
+		t.Fatalf("expected ExpirePendingBookings to return error when release fails")
+	}
+
+	// Booking must NOT be left half-expired; seats must remain intact until clean expiry
+	bkgAfter, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if bkgAfter.Status != "pending_payment" {
+		t.Errorf("expected booking rolled back to 'pending_payment', got '%s'", bkgAfter.Status)
+	}
+	evAfter, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evAfter.SeatsHeld != 3 {
+		t.Errorf("expected seats_held 3 preserved on rollback, got %d", evAfter.SeatsHeld)
+	}
+
+	// Clear hook and run cleanly: now it expires and releases seats without leak
+	workerMgr.SetExpiryReleaseHooksForTest(db.ExpiryReleaseHooks{})
+	if err := workerMgr.ExpirePendingBookings(ctx); err != nil {
+		t.Fatalf("expected clean ExpirePendingBookings to succeed, got: %v", err)
+	}
+
+	bkgClean, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+	if bkgClean.Status != "expired" {
+		t.Errorf("expected booking 'expired' after clean run, got '%s'", bkgClean.Status)
+	}
+	evClean, _ := database.Queries.GetEventByID(ctx, event.ID)
+	if evClean.SeatsHeld != 0 {
+		t.Errorf("expected seats_held 0 after clean run, got %d", evClean.SeatsHeld)
 	}
 }

@@ -62,11 +62,16 @@ func jsonDetail(msg string) []byte {
 }
 
 type Handler struct {
-	db     *db.DB
-	engine *web.Engine
-	audit  *audit.Service
-	notify *notify.Service
-	logger *slog.Logger
+	db          *db.DB
+	engine      *web.Engine
+	audit       *audit.Service
+	notify      *notify.Service
+	logger      *slog.Logger
+	expireHooks db.ExpiryReleaseHooks
+}
+
+func (h *Handler) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
+	h.expireHooks = hooks
 }
 
 func NewHandler(database *db.DB, engine *web.Engine, audit *audit.Service, notify *notify.Service, logger *slog.Logger) *Handler {
@@ -1374,19 +1379,10 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 
-		// Check if the booking hold can now be expired since the blocking payment is failed
-		expiredBookings, err := q.ExpireHeldBookings(r.Context())
-		if err == nil {
-			for _, b := range expiredBookings {
-				_, _ = q.ReleaseSeats(r.Context(), gen.ReleaseSeatsParams{
-					ID:        b.EventID,
-					SeatsHeld: int32(b.Seats),
-				})
-				if b.PromoCodeID.Valid {
-					_, _ = q.ReleasePromo(r.Context(), b.PromoCodeID.Bytes)
-				}
-				_, _ = q.ReleaseCreditUsesForBooking(r.Context(), b.ID)
-			}
+		// Check if the booking hold can now be expired since the blocking payment is failed.
+		// Any failure in expiring or releasing seats/promo/credits aborts and rolls back the transaction.
+		if _, err := db.ExpireAndReleaseHeldBookings(r.Context(), q, h.logger, h.expireHooks); err != nil {
+			return err
 		}
 
 		return nil

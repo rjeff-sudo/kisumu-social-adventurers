@@ -34,13 +34,18 @@ const (
 )
 
 type WorkerManager struct {
-	db        *db.DB
-	daraja    *payments.DarajaClient
-	processor *payments.Processor
-	audit     *audit.Service
-	notify    *notify.Service
-	logger    *slog.Logger
-	stop      chan struct{}
+	db          *db.DB
+	daraja      *payments.DarajaClient
+	processor   *payments.Processor
+	audit       *audit.Service
+	notify      *notify.Service
+	logger      *slog.Logger
+	stop        chan struct{}
+	expireHooks db.ExpiryReleaseHooks
+}
+
+func (m *WorkerManager) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
+	m.expireHooks = hooks
 }
 
 func NewWorkerManager(
@@ -112,38 +117,16 @@ func (m *WorkerManager) runHoldExpiryWorker(ctx context.Context) {
 }
 
 func (m *WorkerManager) expirePendingBookings(ctx context.Context) {
-	err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
-		expired, err := q.ExpireHeldBookings(ctx)
-		if err != nil {
-			return err
-		}
-
-		for _, b := range expired {
-			// Restore held seats
-			_, _ = q.ReleaseSeats(ctx, gen.ReleaseSeatsParams{
-				ID:        b.EventID,
-				SeatsHeld: int32(b.Seats),
-			})
-
-			// Release promo code use if applied
-			if b.PromoCodeID.Valid {
-				_, _ = q.ReleasePromo(ctx, b.PromoCodeID.Bytes)
-			}
-
-			// Release any credit uses associated with this expired booking
-			_, _ = q.ReleaseCreditUsesForBooking(ctx, b.ID)
-
-			m.logger.Info("released expired booking hold",
-				slog.String("booking_id", b.ID.String()),
-				slog.Int("seats", int(b.Seats)),
-			)
-		}
-		return nil
-	})
-
-	if err != nil {
+	if err := m.ExpirePendingBookings(ctx); err != nil && m.logger != nil {
 		m.logger.Error("hold expiry job error", slog.Any("error", err))
 	}
+}
+
+func (m *WorkerManager) ExpirePendingBookings(ctx context.Context) error {
+	return m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		_, err := db.ExpireAndReleaseHeldBookings(ctx, q, m.logger, m.expireHooks)
+		return err
+	})
 }
 
 // 2. Payment Reconciliation Worker (every 30s)
@@ -311,7 +294,9 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 
 			// 3. Release promo use if applied
 			if b.PromoCodeID.Valid {
-				_, _ = q.ReleasePromo(ctx, b.PromoCodeID.Bytes)
+				if _, err := q.ReleasePromo(ctx, b.PromoCodeID.Bytes); err != nil {
+					return fmt.Errorf("release promo on forfeit: %w", err)
+				}
 			}
 
 			// 4. Create carry-forward credit for amount paid so far
@@ -568,21 +553,25 @@ func (m *WorkerManager) FlagStaleInitiatedPayments(ctx context.Context) ([]gen.P
 		toStatus := "flagged"
 		for _, p := range items {
 			detailMsg := "Stale initiated payment: dispatch unconfirmed after 3 minutes"
-			_, _ = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			if _, err := q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 				PaymentID:  p.ID,
 				FromStatus: &fromStatus,
 				ToStatus:   toStatus,
 				Source:     "worker",
 				Detail:     jsonDetail(detailMsg),
-			})
+			}); err != nil {
+				return fmt.Errorf("log payment event for stale payment %s: %w", p.ID, err)
+			}
 
 			if m.audit != nil {
-				_ = m.audit.Log(ctx, nil, "system", "payment_flagged_stale_initiated", "payment", p.ID.String(), map[string]any{
+				if err := m.audit.Log(ctx, nil, "system", "payment_flagged_stale_initiated", "payment", p.ID.String(), map[string]any{
 					"status": "initiated",
 				}, map[string]any{
 					"status":         "flagged",
 					"flagged_reason": detailMsg,
-				}, "127.0.0.1")
+				}, "127.0.0.1"); err != nil {
+					return fmt.Errorf("audit stale payment %s: %w", p.ID, err)
+				}
 			}
 
 			if m.logger != nil {
