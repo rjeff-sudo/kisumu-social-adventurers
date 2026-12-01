@@ -519,8 +519,8 @@ func TestConfirmFlaggedPayment_NeverReactivateInactiveBookings(t *testing.T) {
 				t.Fatalf("flag payment: %v", err)
 			}
 
-			// Admin confirms the flagged payment with real receipt
-			receipt := fmt.Sprintf("REAL%s%04d", strings.ToUpper(bStatus[:3]), randInt%10000)
+			// Admin confirms the flagged payment with real receipt (10 chars)
+			receipt := fmt.Sprintf("RL%s%05d", strings.ToUpper(bStatus[:3]), randInt%100000)
 			form := url.Values{}
 			form.Set("receipt", receipt)
 			form.Set("amount", "6000")
@@ -655,7 +655,7 @@ func TestConfirmFlaggedPayment_VerifiedAmount_FullPlan_UnderpaymentRejected(t *t
 	})
 
 	form := url.Values{}
-	form.Set("receipt", fmt.Sprintf("UNDRP%d", randInt%100000))
+	form.Set("receipt", fmt.Sprintf("UNDRP%05d", randInt%100000))
 	form.Set("amount", "3000") // underpayment!
 
 	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
@@ -744,7 +744,7 @@ func TestConfirmFlaggedPayment_VerifiedAmount_Overpayment_QueuesRefund(t *testin
 	})
 
 	form := url.Values{}
-	form.Set("receipt", fmt.Sprintf("OVRP%d", randInt%100000))
+	form.Set("receipt", fmt.Sprintf("OVRP%06d", randInt%1000000))
 	form.Set("amount", "5000") // overpayment of 1000 KES!
 
 	req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
@@ -860,7 +860,7 @@ func TestConfirmFlaggedPayment_Instalment_DepositAndMinimumRules(t *testing.T) {
 	})
 
 	form1 := url.Values{}
-	form1.Set("receipt", fmt.Sprintf("INST1%d", randInt%100000))
+	form1.Set("receipt", fmt.Sprintf("INST1%05d", randInt%100000))
 	form1.Set("amount", "2000") // under 50% deposit!
 
 	req1 := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt1.ID), strings.NewReader(form1.Encode()))
@@ -918,7 +918,7 @@ func TestConfirmFlaggedPayment_Instalment_DepositAndMinimumRules(t *testing.T) {
 
 	// Try paying 300 KES (< min instalment of 500 KES)
 	form2 := url.Values{}
-	form2.Set("receipt", fmt.Sprintf("INST2%d", randInt%100000))
+	form2.Set("receipt", fmt.Sprintf("INST2%05d", randInt%100000))
 	form2.Set("amount", "300")
 
 	req2 := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt2.ID), strings.NewReader(form2.Encode()))
@@ -1555,7 +1555,7 @@ func TestConfirmFlaggedPayment_TransactionAtHandling(t *testing.T) {
 			t.Fatalf("flag payment: %v", err)
 		}
 
-		receipt := fmt.Sprintf("PREST%04d", randInt%10000)
+		receipt := fmt.Sprintf("PREST%05d", randInt%100000)
 		form := url.Values{}
 		form.Set("receipt", receipt)
 		form.Set("amount", "2000")
@@ -1678,8 +1678,8 @@ func TestConfirmFlaggedPayment_BadOrDuplicateReceipt_FriendlyError(t *testing.T)
 	})
 
 	t.Run("DuplicateReceipt_Friendly400", func(t *testing.T) {
-		// Existing payment with receipt ALREADYUSED
-		usedReceipt := fmt.Sprintf("USEDREC%04d", randInt%10000)
+		// Existing payment with 10-char receipt
+		usedReceipt := fmt.Sprintf("USEDRE%04d", randInt%10000)
 		pmtExist, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
 			BookingID: bkg.ID,
 			AmountKes: 2000,
@@ -1721,6 +1721,48 @@ func TestConfirmFlaggedPayment_BadOrDuplicateReceipt_FriendlyError(t *testing.T)
 		}
 		if strings.Contains(rec.Body.String(), "internal database error") {
 			t.Errorf("expected friendly domain error, not internal database error: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("Rejects9And11CharReceipts", func(t *testing.T) {
+		for _, badLenReceipt := range []string{"ABCDEFGHI", "ABCDEFGHIJK"} {
+			form := url.Values{}
+			form.Set("receipt", badLenReceipt)
+			form.Set("amount", "2000")
+
+			req := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/confirm", pmt.ID), strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			ctxWithUser := context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+				ID:    adminUser.ID,
+				Role:  "admin",
+				Email: adminUser.Email,
+			})
+			req = req.WithContext(ctxWithUser)
+			rec := httptest.NewRecorder()
+
+			adminHandler.ConfirmFlaggedPayment(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("ConfirmFlaggedPayment(%q len=%d): expected 400 Bad Request, got %d: %s", badLenReceipt, len(badLenReceipt), rec.Code, rec.Body.String())
+			}
+
+			// Also verify RecordRefundPayout rejects 9 and 11 char mpesa_code values
+			rf, err := database.Queries.InsertRefundForBooking(ctx, gen.InsertRefundForBookingParams{
+				BookingID: bkg.ID, AmountKes: 1000, Reason: "test 10-char code",
+			})
+			if err == nil {
+				pForm := url.Values{}
+				pForm.Set("mpesa_code", badLenReceipt)
+				pForm.Set("method", "mpesa_manual")
+				pReq := httptest.NewRequest("POST", fmt.Sprintf("/admin/refunds/%s/payout", rf.ID), strings.NewReader(pForm.Encode()))
+				pReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				pReq = pReq.WithContext(ctxWithUser)
+				pRec := httptest.NewRecorder()
+				adminHandler.RecordRefundPayout(pRec, pReq)
+				if pRec.Code != http.StatusBadRequest {
+					t.Errorf("RecordRefundPayout(%q len=%d): expected 400 Bad Request, got %d: %s", badLenReceipt, len(badLenReceipt), pRec.Code, pRec.Body.String())
+				}
+				_ = database.Queries.DeleteDueRefundForBooking(ctx, bkg.ID)
+			}
 		}
 	})
 }

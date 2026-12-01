@@ -26,7 +26,7 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
-var mpesaReceiptRegex = regexp.MustCompile(`^[A-Z0-9]{6,20}$`)
+var mpesaReceiptRegex = regexp.MustCompile(`^[A-Z0-9]{10}$`)
 
 func parseTransactionTime(s string) (time.Time, bool) {
 	s = strings.TrimSpace(s)
@@ -733,7 +733,11 @@ func (h *Handler) RecordRefundPayout(w http.ResponseWriter, r *http.Request) {
 	if method == "" {
 		method = "mpesa"
 	}
-	mpesaCode := strings.TrimSpace(r.FormValue("mpesa_code"))
+	mpesaCode := strings.ToUpper(strings.TrimSpace(r.FormValue("mpesa_code")))
+	if mpesaCode != "" && !mpesaReceiptRegex.MatchString(mpesaCode) {
+		http.Error(w, fmt.Sprintf("Invalid M-Pesa receipt code: must be 10 uppercase alphanumeric characters (Request ID: %s)", reqID), http.StatusBadRequest)
+		return
+	}
 	note := strings.TrimSpace(r.FormValue("note"))
 
 	var methodPtr, mpesaCodePtr, notePtr *string
@@ -806,7 +810,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if !mpesaReceiptRegex.MatchString(receipt) {
-		h.respondDomainOrInternalError(w, r, fmt.Errorf("invalid M-Pesa receipt '%s': must be 6 to 20 uppercase alphanumeric characters", receipt), "Invalid receipt format")
+		h.respondDomainOrInternalError(w, r, fmt.Errorf("invalid M-Pesa receipt '%s': must be 10 uppercase alphanumeric characters", receipt), "Invalid receipt format")
 		return
 	}
 

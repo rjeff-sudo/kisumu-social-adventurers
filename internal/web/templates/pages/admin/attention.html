@@ -126,7 +126,7 @@
                 <td class="p-4 flex items-center space-x-1.5">
                   <form method="POST" action="/admin/payments/{{.ID}}/confirm" class="inline-flex items-center space-x-1">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
-                    <input type="text" name="receipt" required placeholder="Receipt" class="w-24 px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-mono uppercase">
+                    <input type="text" name="receipt" required minlength="10" maxlength="10" pattern="[A-Za-z0-9]{10}" title="10-character M-Pesa receipt" placeholder="10-char Receipt" class="w-28 px-2 py-1 rounded-lg border border-slate-200 text-[11px] font-mono uppercase">
                     <input type="number" name="amount" min="1" step="1" required placeholder="KES" class="w-20 px-2 py-1 rounded-lg border border-slate-200 text-[11px]">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
                       Confirm
@@ -185,7 +185,7 @@
                 <td class="p-4 text-[11px] text-muted max-w-xs">{{.Reason}}</td>
                 <td class="p-4 text-muted">{{formatDate .DueAt}}</td>
                 <td class="p-4">
-                  <form method="POST" action="/admin/refunds/{{.ID}}/payout" class="inline" onsubmit="const code = prompt('Enter M-Pesa transaction code for refund of KES {{.AmountKes}}:'); if (!code) return false; this.mpesa_code.value = code; return true;">
+                  <form method="POST" action="/admin/refunds/{{.ID}}/payout" class="inline" onsubmit="const code = prompt('Enter 10-character M-Pesa transaction code for refund of KES {{.AmountKes}}:'); if (!code) return false; const norm = code.trim().toUpperCase(); if (!/^[A-Z0-9]{10}$/.test(norm)) { alert('M-Pesa receipt code must be exactly 10 alphanumeric characters.'); return false; } this.mpesa_code.value = norm; return true;">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                     <input type="hidden" name="mpesa_code" value="">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
