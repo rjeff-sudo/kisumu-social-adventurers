@@ -1098,6 +1098,16 @@ func (q *Queries) PaymentsToQuery(ctx context.Context, arg PaymentsToQueryParams
 	return items, nil
 }
 
+const purgeOldSTKPushAttempts = `-- name: PurgeOldSTKPushAttempts :exec
+DELETE FROM stk_push_attempts
+WHERE created_at < $1
+`
+
+func (q *Queries) PurgeOldSTKPushAttempts(ctx context.Context, createdAt time.Time) error {
+	_, err := q.db.Exec(ctx, purgeOldSTKPushAttempts, createdAt)
+	return err
+}
+
 const recordSTKPushAttempt = `-- name: RecordSTKPushAttempt :one
 INSERT INTO stk_push_attempts (phone, booking_id, user_id, created_at)
 VALUES ($1, $2, $3, $4)

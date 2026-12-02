@@ -517,3 +517,64 @@ func TestReconcilePendingPayments_4999BackoffFlagAndCallbacks(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCleanup_PurgesOldSTKPushAttemptsOlderThan7Days(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+
+	phone := testutil.NextPhone()
+	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("purge"), PasswordHash: "hash", FullName: "Purge User",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: fmt.Sprintf("Purge Event %d", testutil.NextSeq()), Slug: testutil.NextSlug("purge"),
+		Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 1500, Capacity: 10,
+		StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published",
+		CreatedBy: pgtype.UUID{Bytes: user.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: testutil.NextBookingRef(), UserID: user.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan: "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	now := time.Now().UTC()
+	oldRow, err := database.Queries.RecordSTKPushAttempt(ctx, gen.RecordSTKPushAttemptParams{
+		Phone: phone, BookingID: bkg.ID, UserID: user.ID, CreatedAt: now.Add(-8 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("record old stk attempt: %v", err)
+	}
+	recentRow, err := database.Queries.RecordSTKPushAttempt(ctx, gen.RecordSTKPushAttemptParams{
+		Phone: phone, BookingID: bkg.ID, UserID: user.ID, CreatedAt: now.Add(-2 * 24 * time.Hour),
+	})
+	if err != nil {
+		t.Fatalf("record recent stk attempt: %v", err)
+	}
+
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	workerMgr.SetNowFuncForTest(func() time.Time { return now })
+	workerMgr.RunCleanup(ctx)
+
+	var oldExists, recentExists bool
+	_ = database.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM stk_push_attempts WHERE id = $1)", oldRow.ID).Scan(&oldExists)
+	_ = database.Pool.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM stk_push_attempts WHERE id = $1)", recentRow.ID).Scan(&recentExists)
+
+	if oldExists {
+		t.Errorf("expected stk_push_attempts row older than 7 days to be purged")
+	}
+	if !recentExists {
+		t.Errorf("expected stk_push_attempts row newer than 7 days to be retained")
+	}
+}

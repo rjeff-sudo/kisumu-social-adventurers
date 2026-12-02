@@ -222,6 +222,10 @@ WHERE phone = $1
   AND overridden_at IS NULL
   AND created_at > $3;
 
+-- name: PurgeOldSTKPushAttempts :exec
+DELETE FROM stk_push_attempts
+WHERE created_at < $1;
+
 -- name: FlagTimedOutPendingPayments :many
 UPDATE payments
 SET status = 'flagged',

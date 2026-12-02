@@ -679,10 +679,25 @@ func (m *WorkerManager) runCleanupWorker(ctx context.Context) {
 		case <-m.stop:
 			return
 		case <-ticker.C:
-			_ = m.db.Queries.CleanupRateLimits(ctx)
-			_ = m.db.Queries.CleanupSessions(ctx)
-			m.logger.Info("hourly cleanup job executed")
+			m.RunCleanup(ctx)
 		}
+	}
+}
+
+// RunCleanup purges expired rate-limit events, sessions, and stk_push_attempts older than 7 days.
+func (m *WorkerManager) RunCleanup(ctx context.Context) {
+	if err := m.db.Queries.CleanupRateLimits(ctx); err != nil && m.logger != nil {
+		m.logger.Error("cleanup rate limits failed", slog.Any("error", err))
+	}
+	if err := m.db.Queries.CleanupSessions(ctx); err != nil && m.logger != nil {
+		m.logger.Error("cleanup sessions failed", slog.Any("error", err))
+	}
+	cutoff := m.nowTime().Add(-7 * 24 * time.Hour)
+	if err := m.db.Queries.PurgeOldSTKPushAttempts(ctx, cutoff); err != nil && m.logger != nil {
+		m.logger.Error("purge old stk_push_attempts failed", slog.Any("error", err))
+	}
+	if m.logger != nil {
+		m.logger.Info("hourly cleanup job executed")
 	}
 }
 
