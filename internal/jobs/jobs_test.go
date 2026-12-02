@@ -1,11 +1,13 @@
 package jobs_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -492,6 +494,26 @@ func TestReconcilePendingPayments_4999BackoffFlagAndCallbacks(t *testing.T) {
 		}
 		if pFailed.ResultCode == nil || *pFailed.ResultCode != "1037" {
 			t.Errorf("expected result_code '1037', got %v", pFailed.ResultCode)
+		}
+	})
+
+	t.Run("UpdatePaymentQueryAttempt_ErrorIsLoggedWithPaymentID", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		logger := slog.New(slog.NewTextHandler(&logBuf, nil))
+		mgrWithLog := jobs.NewWorkerManager(database, daraja, processor, nil, nil, logger)
+		mgrWithLog.SetNowFuncForTest(func() time.Time { return baseNow })
+		mgrWithLog.SetUpdateQueryAttemptHookForTest(func(ctx context.Context, arg gen.UpdatePaymentQueryAttemptParams) error {
+			return errors.New("simulated update query attempt failure")
+		})
+		queryCode.Store(4999)
+		queryDesc.Store("The transaction is still under processing")
+
+		_, _, _, pmt, _ := seedPending(baseNow.Add(-90 * time.Second))
+		mgrWithLog.ReconcilePendingPayments(ctx)
+
+		logOut := logBuf.String()
+		if !strings.Contains(logOut, "failed to update payment query attempt") || !strings.Contains(logOut, pmt.ID.String()) {
+			t.Errorf("expected warning log with payment_id %s, got: %s", pmt.ID, logOut)
 		}
 	})
 }

@@ -45,15 +45,16 @@ const (
 )
 
 type WorkerManager struct {
-	db          *db.DB
-	daraja      *payments.DarajaClient
-	processor   *payments.Processor
-	audit       *audit.Service
-	notify      *notify.Service
-	logger      *slog.Logger
-	stop        chan struct{}
-	expireHooks db.ExpiryReleaseHooks
-	nowFn       func() time.Time
+	db                   *db.DB
+	daraja               *payments.DarajaClient
+	processor            *payments.Processor
+	audit                *audit.Service
+	notify               *notify.Service
+	logger               *slog.Logger
+	stop                 chan struct{}
+	expireHooks          db.ExpiryReleaseHooks
+	nowFn                func() time.Time
+	updateQueryAttemptFn func(ctx context.Context, arg gen.UpdatePaymentQueryAttemptParams) error
 }
 
 func (m *WorkerManager) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
@@ -63,6 +64,11 @@ func (m *WorkerManager) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks
 // SetNowFuncForTest overrides the worker clock in tests.
 func (m *WorkerManager) SetNowFuncForTest(fn func() time.Time) {
 	m.nowFn = fn
+}
+
+// SetUpdateQueryAttemptHookForTest overrides UpdatePaymentQueryAttempt in tests.
+func (m *WorkerManager) SetUpdateQueryAttemptHookForTest(fn func(ctx context.Context, arg gen.UpdatePaymentQueryAttemptParams) error) {
+	m.updateQueryAttemptFn = fn
 }
 
 func (m *WorkerManager) nowTime() time.Time {
@@ -223,12 +229,24 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 				descPtr = &d
 			}
 		}
-		_ = m.db.Queries.UpdatePaymentQueryAttempt(ctx, gen.UpdatePaymentQueryAttemptParams{
+		attemptArg := gen.UpdatePaymentQueryAttemptParams{
 			ID:            item.ID,
 			LastQueriedAt: pgtype.Timestamptz{Time: now, Valid: true},
 			ResultCode:    codePtr,
 			ResultDesc:    descPtr,
-		})
+		}
+		var attemptErr error
+		if m.updateQueryAttemptFn != nil {
+			attemptErr = m.updateQueryAttemptFn(ctx, attemptArg)
+		} else {
+			attemptErr = m.db.Queries.UpdatePaymentQueryAttempt(ctx, attemptArg)
+		}
+		if attemptErr != nil && m.logger != nil {
+			m.logger.Warn("failed to update payment query attempt",
+				slog.String("payment_id", item.ID.String()),
+				slog.Any("error", attemptErr),
+			)
+		}
 
 		age := now.Sub(item.CreatedAt)
 
