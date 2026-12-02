@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"math/big"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
@@ -19,12 +21,37 @@ import (
 
 const refAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
+// DomainError marks a safe, user-facing validation or business-rule error whose
+// message can be shown directly to a member. Internal errors must not wrap as DomainError.
+type DomainError struct {
+	Msg string
+}
+
+func (e *DomainError) Error() string { return e.Msg }
+
+func domainErr(format string, args ...any) error {
+	return &DomainError{Msg: fmt.Sprintf(format, args...)}
+}
+
+// PendingBookingError signals that the member already has a live pending_payment
+// booking for the requested event so the handler can redirect to /pay/<Reference>.
+type PendingBookingError struct {
+	Reference string
+}
+
+func (e *PendingBookingError) Error() string {
+	return fmt.Sprintf("member already has pending booking %s", e.Reference)
+}
+
 var (
-	ErrEventSoldOut   = errors.New("not enough seats left for this event")
-	ErrInvalidSeats   = errors.New("must choose between 1 and 5 seats")
-	ErrEventPast      = errors.New("this event has already started")
-	ErrBookingExpired = errors.New("booking hold has expired")
-	ErrTermsRequired  = errors.New("you must agree to the Membership Terms & Conditions (age 20+) to proceed")
+	ErrEventSoldOut              error = &DomainError{Msg: "Sorry, there are not enough seats left for this event."}
+	ErrInvalidSeats              error = &DomainError{Msg: "You can book between 1 and 5 seats per booking."}
+	ErrEventPast                 error = &DomainError{Msg: "This event has already started or is closed for booking."}
+	ErrBookingExpired            error = &DomainError{Msg: "Your seat reservation hold has expired. Please select seats again."}
+	ErrTermsRequired             error = &DomainError{Msg: "You must agree to the Membership Terms & Conditions (confirming you are at least 20 years old) to proceed."}
+	ErrAdultConfirmationRequired error = &DomainError{Msg: "You must confirm that you are at least 20 years old to book."}
+	ErrInvalidPromo              error = &DomainError{Msg: "That promo code is invalid, inactive, or has expired."}
+	ErrPromoWrongEvent           error = &DomainError{Msg: "That promo code is not valid for this event."}
 )
 
 func GenerateReference() (string, error) {
@@ -74,6 +101,9 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 	if !params.TermsAgreed {
 		return nil, ErrTermsRequired
 	}
+	if !params.AdultConfirmed {
+		return nil, ErrAdultConfirmationRequired
+	}
 
 	var res BookingResult
 
@@ -81,10 +111,52 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 		// 1. Get Event
 		event, err := q.GetEventBySlug(ctx, params.EventSlug)
 		if err != nil {
-			return err
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domainErr("Event not found.")
+			}
+			return fmt.Errorf("lookup event: %w", err)
 		}
 		if event.Status != "published" || event.StartsAt.Before(time.Now()) {
 			return ErrEventPast
+		}
+
+		// 1b. Check if member already has a pending booking for this event.
+		if existing, pendErr := q.GetPendingBookingForUserEvent(ctx, gen.GetPendingBookingForUserEventParams{
+			UserID:  params.UserID,
+			EventID: event.ID,
+		}); pendErr == nil {
+			isUnexpired := !existing.ExpiresAt.Valid || existing.ExpiresAt.Time.After(time.Now())
+			_, blockErr := q.GetBlockingPaymentForBooking(ctx, existing.ID)
+			hasBlockingPayment := blockErr == nil
+			if isUnexpired || hasBlockingPayment {
+				return &PendingBookingError{Reference: existing.Reference}
+			}
+			// Stale expired hold with no live/flagged payment: expire and release its seats before rebooking.
+			cancelReason := "Hold expired before re-booking"
+			if _, expErr := q.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{
+				ID:           existing.ID,
+				Status:       "expired",
+				CancelReason: &cancelReason,
+				RefundDueKes: existing.RefundDueKes,
+			}); expErr != nil {
+				return fmt.Errorf("expire stale pending booking: %w", expErr)
+			}
+			if _, relErr := q.ReleaseSeats(ctx, gen.ReleaseSeatsParams{
+				ID:        existing.EventID,
+				SeatsHeld: int32(existing.Seats),
+			}); relErr != nil {
+				return fmt.Errorf("release stale pending seats: %w", relErr)
+			}
+			if existing.PromoCodeID.Valid {
+				if _, relErr := q.ReleasePromo(ctx, existing.PromoCodeID.Bytes); relErr != nil {
+					return fmt.Errorf("release stale pending promo: %w", relErr)
+				}
+			}
+			if _, relErr := q.ReleaseCreditUsesForBooking(ctx, existing.ID); relErr != nil {
+				return fmt.Errorf("release stale pending credits: %w", relErr)
+			}
+		} else if !errors.Is(pendErr, pgx.ErrNoRows) {
+			return fmt.Errorf("check pending booking: %w", pendErr)
 		}
 
 		// 2. Determine Plan
@@ -121,41 +193,55 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			}
 		}
 
-		// 5. Atomically hold seats in DB
+		// 5. Validate promo code before holding seats so invalid codes return a clean DomainError
+		var promoRow *gen.PromoCode
+		if params.PromoCodeStr != "" {
+			promo, err := q.GetPromoByCode(ctx, params.PromoCodeStr)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					return ErrInvalidPromo
+				}
+				return fmt.Errorf("lookup promo code: %w", err)
+			}
+			if promo.EventID.Valid && promo.EventID.Bytes != event.ID {
+				return ErrPromoWrongEvent
+			}
+			promoRow = &promo
+		}
+
+		// 6. Atomically hold seats in DB
 		held, err := q.HoldSeats(ctx, gen.HoldSeatsParams{
 			ID:        event.ID,
 			SeatsHeld: params.Seats,
 		})
 		if err != nil {
-			return ErrEventSoldOut
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrEventSoldOut
+			}
+			return fmt.Errorf("hold seats: %w", err)
 		}
 
-		// 6. Calculate pricing & promo discounts
+		// 7. Calculate pricing & promo discounts
 		unitPrice := held.PriceKes
 		baseTotal := unitPrice * params.Seats
 
 		var promoDiscount int32 = 0
 		var promoID *uuid.UUID
 
-		if params.PromoCodeStr != "" {
-			promo, err := q.GetPromoByCode(ctx, params.PromoCodeStr)
-			if err == nil {
-				if !promo.EventID.Valid || promo.EventID.Bytes == event.ID {
-					if promo.Kind == "percent" {
-						promoDiscount = (baseTotal * promo.Value) / 100
-					} else {
-						promoDiscount = promo.Value
-					}
-					if promoDiscount > baseTotal {
-						promoDiscount = baseTotal
-					}
-					// Increment used count
-					if _, err := q.UsePromo(ctx, promo.ID); err != nil {
-						return fmt.Errorf("use promo: %w", err)
-					}
-					promoID = &promo.ID
-				}
+		if promoRow != nil {
+			if promoRow.Kind == "percent" {
+				promoDiscount = (baseTotal * promoRow.Value) / 100
+			} else {
+				promoDiscount = promoRow.Value
 			}
+			if promoDiscount > baseTotal {
+				promoDiscount = baseTotal
+			}
+			// Increment used count
+			if _, err := q.UsePromo(ctx, promoRow.ID); err != nil {
+				return fmt.Errorf("use promo: %w", err)
+			}
+			promoID = &promoRow.ID
 		}
 
 		priceAfterPromo := baseTotal - promoDiscount
@@ -246,6 +332,15 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			TermsAcceptedAt: pgtype.Timestamptz{Time: now, Valid: true},
 		})
 		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" && strings.Contains(pgErr.ConstraintName, "bookings_one_pending_per_user_event") {
+				if existing, pErr := q.GetPendingBookingForUserEvent(ctx, gen.GetPendingBookingForUserEventParams{
+					UserID:  params.UserID,
+					EventID: event.ID,
+				}); pErr == nil {
+					return &PendingBookingError{Reference: existing.Reference}
+				}
+			}
 			return fmt.Errorf("create booking: %w", err)
 		}
 

@@ -25,16 +25,16 @@
       <a href="/events{{if .Data.ShowPast}}?show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{if not .Data.Category}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}">
         All
       </a>
-      <a href="/events?category=social{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{if eq .Data.Category "social"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}">
+      <a href="/events?category=social{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{with .Data.Category}}{{if eq . "social"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}{{else}}text-muted hover:bg-slate-50{{end}}">
         Social & Lakeside
       </a>
-      <a href="/events?category=adventure{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{if eq .Data.Category "adventure"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}">
+      <a href="/events?category=adventure{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{with .Data.Category}}{{if eq . "adventure"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}{{else}}text-muted hover:bg-slate-50{{end}}">
         Adventure & Hiking
       </a>
-      <a href="/events?category=safari{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{if eq .Data.Category "safari"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}">
+      <a href="/events?category=safari{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{with .Data.Category}}{{if eq . "safari"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}{{else}}text-muted hover:bg-slate-50{{end}}">
         Safari & Wildlife
       </a>
-      <a href="/events?category=clubbing{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{if eq .Data.Category "clubbing"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}">
+      <a href="/events?category=clubbing{{if .Data.ShowPast}}&show=past{{end}}" class="px-3 py-1.5 rounded-lg text-xs font-semibold {{with .Data.Category}}{{if eq . "clubbing"}}bg-primary-50 text-primary-700 border border-primary-200{{else}}text-muted hover:bg-slate-50{{end}}{{else}}text-muted hover:bg-slate-50{{end}}">
         Nightlife & Clubbing
       </a>
     </div>

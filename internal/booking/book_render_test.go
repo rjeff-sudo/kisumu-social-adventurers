@@ -1,0 +1,312 @@
+package booking_test
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/events"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/support"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/tickets"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
+)
+
+func assertNoTemplateError(t *testing.T, page string, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	body := rec.Body.String()
+	if rec.Code >= http.StatusInternalServerError {
+		t.Fatalf("%s returned HTTP %d: %s", page, rec.Code, body)
+	}
+	for _, needle := range []string{
+		"Render error:",
+		"invalid type for comparison",
+		"Something went wrong loading this page",
+		"Template not found",
+	} {
+		if strings.Contains(body, needle) {
+			t.Fatalf("%s rendered template failure %q: %s", page, needle, body)
+		}
+	}
+}
+
+func withMemberCtx(req *http.Request, user gen.User) *http.Request {
+	return req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID:       user.ID,
+		FullName: user.FullName,
+		Email:    user.Email,
+		Phone:    user.Phone,
+		Role:     user.Role,
+	}))
+}
+
+func TestBookingFormAndSubmit_TemplateAndErrorSafety(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	handler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+
+	user, event := createBookingTestMemberAndEvent(ctx, t, database, 2500, true)
+
+	t.Run("normal_GET", func(t *testing.T) {
+		req := withMemberCtx(httptest.NewRequest("GET", "/book/"+event.Slug, nil), user)
+		rec := httptest.NewRecorder()
+		handler.ShowBookingForm(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 OK on GET /book/%s, got %d: %s", event.Slug, rec.Code, rec.Body.String())
+		}
+		assertNoTemplateError(t, "GET booking/book", rec)
+		if !strings.Contains(rec.Body.String(), event.Title) {
+			t.Errorf("expected event title %q in booking form", event.Title)
+		}
+	})
+
+	t.Run("terms_not_agreed_rerender_safe_and_preserves_inputs", func(t *testing.T) {
+		form := url.Values{
+			"seats":        {"2"},
+			"promo_code":   {"KEEPME"},
+			"plan":         {"instalment"},
+			"apply_credits": {"on"},
+		}
+		req := withMemberCtx(httptest.NewRequest("POST", "/book/"+event.Slug, strings.NewReader(form.Encode())), user)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		handler.SubmitBooking(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 re-render when terms not agreed, got %d: %s", rec.Code, rec.Body.String())
+		}
+		assertNoTemplateError(t, "POST booking/book (terms not agreed)", rec)
+		body := rec.Body.String()
+		if !strings.Contains(body, "Membership Terms") {
+			t.Errorf("expected terms error message, got body snippet: %s", body[:min(len(body), 300)])
+		}
+		if !strings.Contains(body, `value="KEEPME"`) || !strings.Contains(body, `value="2"`) {
+			t.Errorf("expected submitted seats=2 and promo_code=KEEPME preserved on re-render")
+		}
+	})
+
+	t.Run("invalid_promo_code_returns_domain_error", func(t *testing.T) {
+		form := url.Values{
+			"seats":        {"1"},
+			"promo_code":   {"INVALID99"},
+			"terms_agreed": {"on"},
+		}
+		req := withMemberCtx(httptest.NewRequest("POST", "/book/"+event.Slug, strings.NewReader(form.Encode())), user)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		handler.SubmitBooking(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 re-render on invalid promo, got %d: %s", rec.Code, rec.Body.String())
+		}
+		assertNoTemplateError(t, "POST booking/book (invalid promo)", rec)
+		body := rec.Body.String()
+		if !strings.Contains(strings.ToLower(body), "promo code") {
+			t.Errorf("expected domain error mentioning promo code")
+		}
+		if strings.Contains(body, "no rows in result set") {
+			t.Errorf("must never expose raw sql/pgx error to member")
+		}
+	})
+
+	t.Run("sold_out_POST_and_GET_safe", func(t *testing.T) {
+		// Create a nearly full event (capacity 2, 1 held) then request 2 seats -> DomainError
+		u2, ev2 := createBookingTestMemberAndEvent(ctx, t, database, 2000, false)
+		if _, err := database.Pool.Exec(ctx, "UPDATE events SET capacity = 2, seats_held = 1 WHERE id = $1", ev2.ID); err != nil {
+			t.Fatalf("update capacity: %v", err)
+		}
+		form := url.Values{
+			"seats":        {"2"},
+			"terms_agreed": {"on"},
+		}
+		reqPost := withMemberCtx(httptest.NewRequest("POST", "/book/"+ev2.Slug, strings.NewReader(form.Encode())), u2)
+		reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recPost := httptest.NewRecorder()
+		handler.SubmitBooking(recPost, reqPost)
+		if recPost.Code != http.StatusOK {
+			t.Fatalf("expected 200 re-render when sold out, got %d", recPost.Code)
+		}
+		assertNoTemplateError(t, "POST booking/book (sold out)", recPost)
+		if !strings.Contains(strings.ToLower(recPost.Body.String()), "not enough seats") {
+			t.Errorf("expected friendly sold-out domain message")
+		}
+
+		// Now fill last seat -> GET renders booking/sold_out cleanly without 500
+		if _, err := database.Pool.Exec(ctx, "UPDATE events SET seats_held = 2 WHERE id = $1", ev2.ID); err != nil {
+			t.Fatalf("fill event: %v", err)
+		}
+		reqGet := withMemberCtx(httptest.NewRequest("GET", "/book/"+ev2.Slug, nil), u2)
+		recGet := httptest.NewRecorder()
+		handler.ShowBookingForm(recGet, reqGet)
+		if recGet.Code != http.StatusOK {
+			t.Fatalf("expected 200 on sold out GET, got %d: %s", recGet.Code, recGet.Body.String())
+		}
+		assertNoTemplateError(t, "GET booking/sold_out", recGet)
+		if !strings.Contains(recGet.Body.String(), "Sold Out") {
+			t.Errorf("expected Sold Out notice on page")
+		}
+	})
+
+	t.Run("second_booking_with_live_pending_redirects_to_pay", func(t *testing.T) {
+		// Create first pending booking
+		form := url.Values{
+			"seats":        {"1"},
+			"terms_agreed": {"on"},
+		}
+		reqFirst := withMemberCtx(httptest.NewRequest("POST", "/book/"+event.Slug, strings.NewReader(form.Encode())), user)
+		reqFirst.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recFirst := httptest.NewRecorder()
+		handler.SubmitBooking(recFirst, reqFirst)
+		if recFirst.Code != http.StatusSeeOther {
+			t.Fatalf("expected first SubmitBooking 303, got %d: %s", recFirst.Code, recFirst.Body.String())
+		}
+		payLoc := recFirst.Header().Get("Location")
+		if !strings.HasPrefix(payLoc, "/pay/KSA-") {
+			t.Fatalf("expected redirect to /pay/KSA-..., got %q", payLoc)
+		}
+
+		// Second GET /book/<slug> must redirect cleanly to existing /pay/<ref>
+		reqGetAgain := withMemberCtx(httptest.NewRequest("GET", "/book/"+event.Slug, nil), user)
+		recGetAgain := httptest.NewRecorder()
+		handler.ShowBookingForm(recGetAgain, reqGetAgain)
+		if recGetAgain.Code != http.StatusSeeOther || recGetAgain.Header().Get("Location") != payLoc {
+			t.Fatalf("expected GET second booking attempt to redirect 303 to %s, got %d loc=%q", payLoc, recGetAgain.Code, recGetAgain.Header().Get("Location"))
+		}
+
+		// Second POST /book/<slug> must also redirect cleanly to existing /pay/<ref> (no error page, no crash)
+		reqPostAgain := withMemberCtx(httptest.NewRequest("POST", "/book/"+event.Slug, strings.NewReader(form.Encode())), user)
+		reqPostAgain.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		recPostAgain := httptest.NewRecorder()
+		handler.SubmitBooking(recPostAgain, reqPostAgain)
+		if recPostAgain.Code != http.StatusSeeOther || recPostAgain.Header().Get("Location") != payLoc {
+			t.Fatalf("expected POST second booking attempt to redirect 303 to %s, got %d loc=%q", payLoc, recPostAgain.Code, recPostAgain.Header().Get("Location"))
+		}
+	})
+
+	t.Run("missing_event_returns_404_not_zero_event", func(t *testing.T) {
+		form := url.Values{"seats": {"1"}}
+		req := withMemberCtx(httptest.NewRequest("POST", "/book/does-not-exist-slug", strings.NewReader(form.Encode())), user)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		handler.SubmitBooking(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 on missing event submit, got %d", rec.Code)
+		}
+	})
+
+	t.Run("book_template_missing_keys_safe", func(t *testing.T) {
+		req := withMemberCtx(httptest.NewRequest("GET", "/book/"+event.Slug, nil), user)
+		rec := httptest.NewRecorder()
+		engine.Render(rec, req, "booking/book", web.PageData{
+			Title: "Missing Keys Test",
+			Data: map[string]any{
+				"Event":     event,
+				"SeatsLeft": int32(5),
+				"User":      user,
+			},
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected booking/book with missing optional keys to render 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		assertNoTemplateError(t, "booking/book missing keys", rec)
+	})
+}
+
+func TestRenderAllMemberPages(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+	supportHandler := support.NewHandler(database.Queries, engine)
+	ticketsHandler := tickets.NewHandler(database, engine, auditSvc)
+
+	user, event := createBookingTestMemberAndEvent(ctx, t, database, 2000, true)
+
+	// Pending booking for /pay page
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+	pendingRef := testutil.NextBookingRef()
+	_, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: pendingRef, UserID: user.ID, EventID: event.ID, Seats: 1,
+		UnitPriceKes: 2000, TotalKes: 2000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create pending booking: %v", err)
+	}
+
+	// Confirmed booking + ticket for /tickets page
+	_, evConfirmed := createBookingTestMemberAndEvent(ctx, t, database, 1500, false)
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: evConfirmed.ID, SeatsHeld: 1})
+	confRef := testutil.NextBookingRef()
+	confBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: confRef, UserID: user.ID, EventID: evConfirmed.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create confirmed booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: confBkg.ID, Status: "confirmed", PaidKes: 1500,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	tktCode, err := booking.GenerateTicketCode()
+	if err != nil {
+		t.Fatalf("generate ticket code: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: confBkg.ID, SeatNo: 1, Code: tktCode,
+	}); err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+
+	pages := []struct {
+		name string
+		fn   http.HandlerFunc
+		path string
+		user bool
+	}{
+		{"pay", bookingHandler.ShowPaymentPage, "/pay/" + pendingRef, true},
+		{"tickets", ticketsHandler.ShowTickets, "/tickets/" + confRef, true},
+		{"account", bookingHandler.AccountBookings, "/account", true},
+		{"events", eventsHandler.ListEvents, "/events", false},
+		{"event_detail", eventsHandler.EventDetail, fmt.Sprintf("/events/%s", event.Slug), false},
+		{"trips", eventsHandler.TripsAndLodges, "/trips-and-lodges", false},
+		{"support", supportHandler.Support, "/support", false},
+		{"terms", supportHandler.Terms, "/terms", false},
+	}
+
+	for _, tc := range pages {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("GET", tc.path, nil)
+			if tc.user {
+				req = withMemberCtx(req, user)
+			}
+			rec := httptest.NewRecorder()
+			tc.fn(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("page %s returned HTTP %d: %s", tc.name, rec.Code, rec.Body.String())
+			}
+			assertNoTemplateError(t, tc.name, rec)
+		})
+	}
+}

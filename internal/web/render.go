@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"html/template"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -243,7 +244,9 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, 
 
 	buf := new(bytes.Buffer)
 	if err := tmpl.ExecuteTemplate(buf, "base", data); err != nil {
-		http.Error(w, fmt.Sprintf("Render error: %v", err), http.StatusInternalServerError)
+		reqID := httpx.GetRequestID(r)
+		slog.ErrorContext(r.Context(), "template render error", "page", pageKey, "error", err, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Something went wrong loading this page. (Request ID: %s)", reqID), http.StatusInternalServerError)
 		return
 	}
 

@@ -36,7 +36,7 @@ var (
 	ErrBookingAlreadyPaid    = errors.New("booking has already been paid in full")
 	ErrHoldExpired           = errors.New("seat reservation hold has expired")
 	ErrBalanceDeadlinePassed = errors.New("balance due deadline has passed")
-	ErrBookingNotCancellable = errors.New("booking cannot be cancelled from its current status")
+	ErrBookingNotCancellable error = &DomainError{Msg: "This booking cannot be cancelled from its current status."}
 )
 
 func jsonDetail(msg string) []byte {
@@ -110,6 +110,102 @@ func NewHandler(svc *Service, database *db.DB, engine *web.Engine, daraja *payme
 	}
 }
 
+type bookFormValues struct {
+	Seats        int
+	PromoCode    string
+	Plan         string
+	ApplyCredits bool
+}
+
+func (h *Handler) buildBookPageData(ctx context.Context, event gen.Event, user *httpx.UserContext, form bookFormValues) map[string]any {
+	seatsLeft := event.Capacity - event.SeatsHeld
+	if seatsLeft < 0 {
+		seatsLeft = 0
+	}
+
+	var totalCreditKes int32 = 0
+	if activeCredits, err := h.db.Queries.GetActiveCreditsForUser(ctx, user.ID); err == nil {
+		for _, c := range activeCredits {
+			totalCreditKes += c.RemainingKes
+		}
+	}
+
+	depositPercent := 50
+	if sVal, err := h.db.Queries.GetSetting(ctx, "instalment_deposit_percent"); err == nil {
+		var sStr string
+		_ = json.Unmarshal(sVal, &sStr)
+		if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
+			depositPercent = n
+		}
+	}
+
+	termsVer := "v1.0"
+	if latestTerms, err := h.db.Queries.GetLatestTermsVersion(ctx); err == nil {
+		termsVer = latestTerms.Version
+	}
+
+	selectedSeats := form.Seats
+	if selectedSeats < 1 {
+		selectedSeats = 1
+	} else if selectedSeats > 5 {
+		selectedSeats = 5
+	}
+
+	selectedPlan := "full"
+	if event.AllowInstalments && form.Plan == "instalment" {
+		selectedPlan = "instalment"
+	}
+
+	return map[string]any{
+		"Event":                event,
+		"SeatsLeft":            seatsLeft,
+		"User":                 user,
+		"ActiveCreditKes":      totalCreditKes,
+		"HasActiveCredit":      totalCreditKes > 0,
+		"InstalmentDepositPct": depositPercent,
+		"LatestTermsVersion":   termsVer,
+		"SelectedSeats":        selectedSeats,
+		"SubmittedPromoCode":   form.PromoCode,
+		"SelectedPlan":         selectedPlan,
+		"IsInstalmentSelected": selectedPlan == "instalment",
+		"ApplyCreditsChecked":  form.ApplyCredits,
+	}
+}
+
+func (h *Handler) hasLivePendingBooking(ctx context.Context, userID, eventID uuid.UUID) (string, bool) {
+	existing, err := h.db.Queries.GetPendingBookingForUserEvent(ctx, gen.GetPendingBookingForUserEventParams{
+		UserID:  userID,
+		EventID: eventID,
+	})
+	if err != nil {
+		return "", false
+	}
+	if !existing.ExpiresAt.Valid || existing.ExpiresAt.Time.After(time.Now()) {
+		return existing.Reference, true
+	}
+	if _, blockErr := h.db.Queries.GetBlockingPaymentForBooking(ctx, existing.ID); blockErr == nil {
+		return existing.Reference, true
+	}
+	return "", false
+}
+
+func (h *Handler) renderBookingLookupFailure(w http.ResponseWriter, r *http.Request, err error, slug string) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	reqID := httpx.GetRequestID(r)
+	if reqID == "" {
+		reqID = uuid.NewString()
+	}
+	slog.ErrorContext(r.Context(), "failed to load event for booking",
+		"error", err,
+		"slug", slug,
+		"request_id", reqID,
+	)
+	http.Error(w, fmt.Sprintf("Unable to load booking page. Please try again. (Request ID: %s)", reqID), http.StatusInternalServerError)
+}
+
 func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimPrefix(r.URL.Path, "/book/")
 	if slug == "" {
@@ -119,7 +215,7 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 
 	event, err := h.db.Queries.GetEventBySlug(r.Context(), slug)
 	if err != nil {
-		http.NotFound(w, r)
+		h.renderBookingLookupFailure(w, r, err, slug)
 		return
 	}
 
@@ -129,50 +225,31 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if pendingRef, hasPending := h.hasLivePendingBooking(r.Context(), user.ID, event.ID); hasPending {
+		http.Redirect(w, r, "/pay/"+pendingRef, http.StatusSeeOther)
+		return
+	}
+
 	seatsLeft := event.Capacity - event.SeatsHeld
 	if seatsLeft <= 0 {
 		h.engine.Render(w, r, "booking/sold_out", web.PageData{
-			Title: "Event Sold Out | Kisumu Social Adventures",
-			Data:  map[string]any{"Event": event},
+			Title:     "Event Sold Out | Kisumu Social Adventures",
+			ActiveNav: "events",
+			Data:      map[string]any{"Event": event},
 		})
 		return
 	}
 
-	// Calculate member's total active credit
-	var totalCreditKes int32 = 0
-	activeCredits, err := h.db.Queries.GetActiveCreditsForUser(r.Context(), user.ID)
-	if err == nil {
-		for _, c := range activeCredits {
-			totalCreditKes += c.RemainingKes
-		}
-	}
-
-	depositPercent := 50
-	if sVal, err := h.db.Queries.GetSetting(r.Context(), "instalment_deposit_percent"); err == nil {
-		var sStr string
-		_ = json.Unmarshal(sVal, &sStr)
-		if n, err := strconv.Atoi(sStr); err == nil && n > 0 {
-			depositPercent = n
-		}
-	}
-
-	latestTerms, err := h.db.Queries.GetLatestTermsVersion(r.Context())
-	termsVer := "v1.0"
-	if err == nil {
-		termsVer = latestTerms.Version
-	}
+	data := h.buildBookPageData(r.Context(), event, user, bookFormValues{
+		Seats:        1,
+		Plan:         "full",
+		ApplyCredits: true,
+	})
 
 	h.engine.Render(w, r, "booking/book", web.PageData{
 		Title:     "Book Seats | " + event.Title,
 		ActiveNav: "events",
-		Data: map[string]any{
-			"Event":                  event,
-			"SeatsLeft":              seatsLeft,
-			"User":                   user,
-			"ActiveCreditKes":        totalCreditKes,
-			"InstalmentDepositPct":   depositPercent,
-			"LatestTermsVersion":     termsVer,
-		},
+		Data:      data,
 	})
 }
 
@@ -225,30 +302,52 @@ func (h *Handler) CheckPromo(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimPrefix(r.URL.Path, "/book/")
+	if slug == "" {
+		http.NotFound(w, r)
+		return
+	}
 	user := auth.CurrentUser(r)
 	if user == nil {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		http.Redirect(w, r, "/login?next=/book/"+slug, http.StatusSeeOther)
 		return
 	}
 
+	event, err := h.db.Queries.GetEventBySlug(r.Context(), slug)
+	if err != nil {
+		h.renderBookingLookupFailure(w, r, err, slug)
+		return
+	}
+
+	if pendingRef, hasPending := h.hasLivePendingBooking(r.Context(), user.ID, event.ID); hasPending {
+		http.Redirect(w, r, "/pay/"+pendingRef, http.StatusSeeOther)
+		return
+	}
+
+	_ = r.ParseForm()
 	seats, _ := strconv.Atoi(r.FormValue("seats"))
 	promoCode := strings.TrimSpace(r.FormValue("promo_code"))
-	adultConfirmed := r.FormValue("adult_confirmed") == "on" || r.FormValue("adult_confirmed") == "true"
 	termsAgreed := r.FormValue("terms_agreed") == "on" || r.FormValue("terms_agreed") == "true"
+	adultConfirmed := termsAgreed
+	if r.Form.Has("adult_confirmed") {
+		adultConfirmed = r.FormValue("adult_confirmed") == "on" || r.FormValue("adult_confirmed") == "true"
+	}
 	termsVersion := strings.TrimSpace(r.FormValue("terms_version"))
 	plan := strings.TrimSpace(r.FormValue("plan"))
 	applyCredits := r.FormValue("apply_credits") == "on" || r.FormValue("apply_credits") == "true"
 
+	formVals := bookFormValues{
+		Seats:        seats,
+		PromoCode:    promoCode,
+		Plan:         plan,
+		ApplyCredits: applyCredits,
+	}
+
 	if !termsAgreed {
-		event, _ := h.db.Queries.GetEventBySlug(r.Context(), slug)
 		h.engine.Render(w, r, "booking/book", web.PageData{
-			Title: "Book Seats",
-			Error: "You must agree to the Membership Terms & Conditions (confirming you are at least 20 years old) to proceed.",
-			Data: map[string]any{
-				"Event":     event,
-				"SeatsLeft": event.Capacity - event.SeatsHeld,
-				"User":      user,
-			},
+			Title:     "Book Seats | " + event.Title,
+			ActiveNav: "events",
+			Error:     ErrTermsRequired.Error(),
+			Data:      h.buildBookPageData(r.Context(), event, user, formVals),
 		})
 		return
 	}
@@ -266,15 +365,41 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		TermsAgreed:    termsAgreed,
 	})
 	if err != nil {
-		event, _ := h.db.Queries.GetEventBySlug(r.Context(), slug)
+		var pendingErr *PendingBookingError
+		if errors.As(err, &pendingErr) && pendingErr.Reference != "" {
+			http.Redirect(w, r, "/pay/"+pendingErr.Reference, http.StatusSeeOther)
+			return
+		}
+
+		latestEvent, evErr := h.db.Queries.GetEventBySlug(r.Context(), slug)
+		if evErr != nil {
+			h.renderBookingLookupFailure(w, r, evErr, slug)
+			return
+		}
+
+		var errMsg string
+		var domErr *DomainError
+		if errors.As(err, &domErr) {
+			errMsg = domErr.Msg
+		} else {
+			reqID := httpx.GetRequestID(r)
+			if reqID == "" {
+				reqID = uuid.NewString()
+			}
+			slog.ErrorContext(r.Context(), "booking hold creation failed",
+				"error", err,
+				"slug", slug,
+				"user_id", user.ID,
+				"request_id", reqID,
+			)
+			errMsg = fmt.Sprintf("Could not complete your booking right now. Please try again. (Request ID: %s)", reqID)
+		}
+
 		h.engine.Render(w, r, "booking/book", web.PageData{
-			Title: "Book Seats",
-			Error: err.Error(),
-			Data: map[string]any{
-				"Event":     event,
-				"SeatsLeft": event.Capacity - event.SeatsHeld,
-				"User":      user,
-			},
+			Title:     "Book Seats | " + latestEvent.Title,
+			ActiveNav: "events",
+			Error:     errMsg,
+			Data:      h.buildBookPageData(r.Context(), latestEvent, user, formVals),
 		})
 		return
 	}
@@ -765,7 +890,7 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		if bookingRef.UserID != user.ID {
-			return errors.New("unauthorized")
+			return domainErr("You are not authorized to cancel this booking.")
 		}
 
 		booking, err := q.GetBookingForUpdate(r.Context(), bookingRef.ID)
@@ -780,7 +905,7 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if bookingRef.EventStartsAt.Before(time.Now()) {
-			return errors.New("cannot cancel an event that has already started")
+			return domainErr("Cannot cancel an event that has already started.")
 		}
 
 		// 3. Evaluate 48-hour cancellation terms per Section 5
@@ -888,7 +1013,17 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		var domErr *DomainError
+		if errors.As(err, &domErr) {
+			http.Error(w, domErr.Msg, http.StatusBadRequest)
+			return
+		}
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.NewString()
+		}
+		slog.ErrorContext(r.Context(), "cancel booking failed", "error", err, "request_id", reqID, "booking_ref", ref)
+		http.Error(w, fmt.Sprintf("Failed to cancel booking. Please try again. (Request ID: %s)", reqID), http.StatusInternalServerError)
 		return
 	}
 

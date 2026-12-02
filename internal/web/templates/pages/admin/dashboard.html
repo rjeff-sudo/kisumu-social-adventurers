@@ -23,7 +23,7 @@
     </div>
     <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1">
       <span class="text-xs text-muted block">Flagged Payments</span>
-      <span class="font-outfit font-extrabold text-3xl {{if gt .Data.FlaggedCount 0}}text-rose-600{{else}}text-ink{{end}}">{{.Data.FlaggedCount}}</span>
+      <span class="font-outfit font-extrabold text-3xl {{with .Data.FlaggedCount}}{{if gt . 0}}text-rose-600{{else}}text-ink{{end}}{{else}}text-ink{{end}}">{{.Data.FlaggedCount}}</span>
     </div>
     <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1">
       <span class="text-xs text-muted block">Refunds Due</span>
