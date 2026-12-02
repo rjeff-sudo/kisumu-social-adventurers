@@ -212,7 +212,7 @@
             Book Seats Now &rarr;
           </a>
           <p class="text-[11px] text-center text-muted">
-            Seats held for 10 minutes while you pay. Instant M-Pesa checkout.
+            Seats held for {{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}} minutes while you pay. Instant M-Pesa checkout.
           </p>
         {{end}}
 

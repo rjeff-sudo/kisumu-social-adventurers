@@ -74,6 +74,27 @@ func NewService(database *db.DB) *Service {
 	return &Service{db: database}
 }
 
+// ReadHoldMinutes reads the admin-configurable "hold_minutes" setting from Postgres,
+// supporting both JSON integer and JSON string encodings, defaulting to 5 minutes.
+func ReadHoldMinutes(ctx context.Context, q *gen.Queries) int {
+	const defaultHoldMinutes = 5
+	sVal, err := q.GetSetting(ctx, "hold_minutes")
+	if err != nil {
+		return defaultHoldMinutes
+	}
+	var asInt int
+	if err := json.Unmarshal(sVal, &asInt); err == nil && asInt > 0 {
+		return asInt
+	}
+	var asStr string
+	if err := json.Unmarshal(sVal, &asStr); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(asStr)); err == nil && n > 0 {
+			return n
+		}
+	}
+	return defaultHoldMinutes
+}
+
 type CreateBookingParams struct {
 	UserID         uuid.UUID
 	EventSlug      string
@@ -298,10 +319,11 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			return fmt.Errorf("generate reference: %w", err)
 		}
 
-		holdDuration := 10 * time.Minute
-		if params.HoldMinutes > 0 {
-			holdDuration = time.Duration(params.HoldMinutes) * time.Minute
+		holdMinutes := params.HoldMinutes
+		if holdMinutes <= 0 {
+			holdMinutes = ReadHoldMinutes(ctx, q)
 		}
+		holdDuration := time.Duration(holdMinutes) * time.Minute
 		expiresAt := time.Now().Add(holdDuration)
 
 		var promoUUID pgtype.UUID

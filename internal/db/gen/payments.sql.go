@@ -15,6 +15,15 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const acquirePhoneSTKLock = `-- name: AcquirePhoneSTKLock :exec
+SELECT pg_advisory_xact_lock(hashtext('stk_phone:' || $1::text))
+`
+
+func (q *Queries) AcquirePhoneSTKLock(ctx context.Context, dollar_1 string) error {
+	_, err := q.db.Exec(ctx, acquirePhoneSTKLock, dollar_1)
+	return err
+}
+
 const clearPaymentResolution = `-- name: ClearPaymentResolution :one
 UPDATE payments
 SET resolved_by = NULL,
@@ -56,6 +65,59 @@ func (q *Queries) ClearPaymentResolution(ctx context.Context, arg ClearPaymentRe
 		&i.UpdatedAt,
 		&i.CompletedAt,
 	)
+	return i, err
+}
+
+const countRecentFinalFailedPaymentsForBooking = `-- name: CountRecentFinalFailedPaymentsForBooking :one
+SELECT COUNT(*)::bigint AS failure_count,
+       COALESCE(MAX(COALESCE(completed_at, updated_at)), '1970-01-01T00:00:00Z'::timestamptz)::timestamptz AS latest_failure_at
+FROM payments
+WHERE booking_id = $1
+  AND status IN ('failed', 'cancelled')
+  AND (result_code IS NULL OR result_code <> '4999')
+  AND COALESCE(completed_at, updated_at) > $2
+`
+
+type CountRecentFinalFailedPaymentsForBookingParams struct {
+	BookingID   uuid.UUID
+	CompletedAt pgtype.Timestamptz
+}
+
+type CountRecentFinalFailedPaymentsForBookingRow struct {
+	FailureCount    int64
+	LatestFailureAt time.Time
+}
+
+func (q *Queries) CountRecentFinalFailedPaymentsForBooking(ctx context.Context, arg CountRecentFinalFailedPaymentsForBookingParams) (CountRecentFinalFailedPaymentsForBookingRow, error) {
+	row := q.db.QueryRow(ctx, countRecentFinalFailedPaymentsForBooking, arg.BookingID, arg.CompletedAt)
+	var i CountRecentFinalFailedPaymentsForBookingRow
+	err := row.Scan(&i.FailureCount, &i.LatestFailureAt)
+	return i, err
+}
+
+const countRecentSTKPushAttemptsForPhone = `-- name: CountRecentSTKPushAttemptsForPhone :one
+SELECT COUNT(*)::bigint AS attempt_count,
+       COALESCE(MIN(created_at), '1970-01-01T00:00:00Z'::timestamptz)::timestamptz AS earliest_attempt_at
+FROM stk_push_attempts
+WHERE phone = $1
+  AND overridden_at IS NULL
+  AND created_at > $2
+`
+
+type CountRecentSTKPushAttemptsForPhoneParams struct {
+	Phone     string
+	CreatedAt time.Time
+}
+
+type CountRecentSTKPushAttemptsForPhoneRow struct {
+	AttemptCount      int64
+	EarliestAttemptAt time.Time
+}
+
+func (q *Queries) CountRecentSTKPushAttemptsForPhone(ctx context.Context, arg CountRecentSTKPushAttemptsForPhoneParams) (CountRecentSTKPushAttemptsForPhoneRow, error) {
+	row := q.db.QueryRow(ctx, countRecentSTKPushAttemptsForPhone, arg.Phone, arg.CreatedAt)
+	var i CountRecentSTKPushAttemptsForPhoneRow
+	err := row.Scan(&i.AttemptCount, &i.EarliestAttemptAt)
 	return i, err
 }
 
@@ -937,6 +999,42 @@ func (q *Queries) LogPaymentEvent(ctx context.Context, arg LogPaymentEventParams
 	return i, err
 }
 
+const overrideSTKPushAttemptsForBooking = `-- name: OverrideSTKPushAttemptsForBooking :exec
+UPDATE stk_push_attempts
+SET overridden_at = $2
+WHERE booking_id = $1
+  AND overridden_at IS NULL
+`
+
+type OverrideSTKPushAttemptsForBookingParams struct {
+	BookingID    uuid.UUID
+	OverriddenAt pgtype.Timestamptz
+}
+
+func (q *Queries) OverrideSTKPushAttemptsForBooking(ctx context.Context, arg OverrideSTKPushAttemptsForBookingParams) error {
+	_, err := q.db.Exec(ctx, overrideSTKPushAttemptsForBooking, arg.BookingID, arg.OverriddenAt)
+	return err
+}
+
+const overrideSTKPushAttemptsForPhone = `-- name: OverrideSTKPushAttemptsForPhone :exec
+UPDATE stk_push_attempts
+SET overridden_at = $2
+WHERE phone = $1
+  AND overridden_at IS NULL
+  AND created_at > $3
+`
+
+type OverrideSTKPushAttemptsForPhoneParams struct {
+	Phone        string
+	OverriddenAt pgtype.Timestamptz
+	CreatedAt    time.Time
+}
+
+func (q *Queries) OverrideSTKPushAttemptsForPhone(ctx context.Context, arg OverrideSTKPushAttemptsForPhoneParams) error {
+	_, err := q.db.Exec(ctx, overrideSTKPushAttemptsForPhone, arg.Phone, arg.OverriddenAt, arg.CreatedAt)
+	return err
+}
+
 const paymentsToQuery = `-- name: PaymentsToQuery :many
 SELECT id, booking_id, checkout_request_id, status, result_code, result_desc, query_attempts, last_queried_at, created_at
   FROM payments
@@ -998,6 +1096,38 @@ func (q *Queries) PaymentsToQuery(ctx context.Context, arg PaymentsToQueryParams
 		return nil, err
 	}
 	return items, nil
+}
+
+const recordSTKPushAttempt = `-- name: RecordSTKPushAttempt :one
+INSERT INTO stk_push_attempts (phone, booking_id, user_id, created_at)
+VALUES ($1, $2, $3, $4)
+RETURNING id, phone, booking_id, user_id, overridden_at, created_at
+`
+
+type RecordSTKPushAttemptParams struct {
+	Phone     string
+	BookingID uuid.UUID
+	UserID    uuid.UUID
+	CreatedAt time.Time
+}
+
+func (q *Queries) RecordSTKPushAttempt(ctx context.Context, arg RecordSTKPushAttemptParams) (StkPushAttempt, error) {
+	row := q.db.QueryRow(ctx, recordSTKPushAttempt,
+		arg.Phone,
+		arg.BookingID,
+		arg.UserID,
+		arg.CreatedAt,
+	)
+	var i StkPushAttempt
+	err := row.Scan(
+		&i.ID,
+		&i.Phone,
+		&i.BookingID,
+		&i.UserID,
+		&i.OverriddenAt,
+		&i.CreatedAt,
+	)
+	return i, err
 }
 
 const resolvePaymentFlag = `-- name: ResolvePaymentFlag :one

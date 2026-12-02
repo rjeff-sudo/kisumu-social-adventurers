@@ -149,6 +149,31 @@ JOIN users u ON b.user_id = u.id
 WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0
 ORDER BY b.updated_at DESC;
 
+-- name: ListPaymentLockedBookingsAdmin :many
+SELECT b.id, b.reference, b.status, b.plan, b.paid_kes, b.total_kes, b.balance_due_at,
+       e.title as event_title, u.full_name as user_name, u.email as user_email,
+       COUNT(p.id)::bigint as failure_count,
+       MAX(COALESCE(p.completed_at, p.updated_at))::timestamptz as latest_failure_at
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+JOIN payments p ON p.booking_id = b.id
+WHERE b.status IN ('pending_payment', 'reserved')
+  AND p.status IN ('failed', 'cancelled')
+  AND (p.result_code IS NULL OR p.result_code <> '4999')
+  AND COALESCE(p.completed_at, p.updated_at) > GREATEST(now() - interval '60 minutes', COALESCE(b.payment_limit_overridden_at, '-infinity'::timestamptz))
+GROUP BY b.id, e.title, u.full_name, u.email
+HAVING COUNT(p.id) >= 3
+ORDER BY MAX(COALESCE(p.completed_at, p.updated_at)) DESC;
+
+-- name: SetBookingPaymentLimitOverride :one
+UPDATE bookings
+SET payment_limit_overridden_at = $2,
+    payment_limit_overridden_by = $3,
+    updated_at = now()
+WHERE id = $1
+RETURNING *;
+
 -- name: GetLiveBookingsForEventForUpdate :many
 SELECT b.*, u.email as user_email, u.phone as user_phone
   FROM bookings b

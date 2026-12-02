@@ -3,6 +3,7 @@ package events
 import (
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
@@ -113,6 +114,22 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) readHoldMinutes(r *http.Request) int {
+	if sVal, err := h.q.GetSetting(r.Context(), "hold_minutes"); err == nil {
+		var asInt int
+		if err := json.Unmarshal(sVal, &asInt); err == nil && asInt > 0 {
+			return asInt
+		}
+		var asStr string
+		if err := json.Unmarshal(sVal, &asStr); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(asStr)); err == nil && n > 0 {
+				return n
+			}
+		}
+	}
+	return 5
+}
+
 func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 	slug := strings.TrimPrefix(r.URL.Path, "/events/")
 	if slug == "" {
@@ -132,6 +149,7 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 		Data: map[string]any{
 			"Event":            event,
 			"CountdownEnabled": h.isCountdownEnabled(r),
+			"HoldMinutes":      h.readHoldMinutes(r),
 		},
 	})
 }

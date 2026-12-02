@@ -482,6 +482,11 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 		failedNotifications = []gen.ListFailedNotificationsAdminRow{}
 	}
 
+	lockedBookings, err := h.db.Queries.ListPaymentLockedBookingsAdmin(r.Context())
+	if err != nil {
+		lockedBookings = []gen.ListPaymentLockedBookingsAdminRow{}
+	}
+
 	h.engine.Render(w, r, "admin/attention", web.PageData{
 		Title:     "Payment & Booking Attention Queue | Admin",
 		ActiveNav: "admin_attention",
@@ -491,8 +496,87 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 			"FlaggedPayments": flaggedViews,
 			"Refunds":         dueRefunds,
 			"Notifications":   failedNotifications,
+			"LockedBookings":  lockedBookings,
 		},
 	})
+}
+
+// OverridePaymentLimit resets the 60-minute payment attempt lockout for a booking and
+// its recent phone attempts so a member can retry STK payment immediately. Audited.
+func (h *Handler) OverridePaymentLimit(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/bookings/")
+	idStr = strings.TrimSuffix(idStr, "/override-payment-limit")
+
+	bookingID, err := uuid.Parse(idStr)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	adminUser := auth.CurrentUser(r)
+	if adminUser == nil {
+		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		return
+	}
+
+	clientIP := httpx.ClientIP(r)
+	now := time.Now()
+
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		bkg, err := q.GetBookingForUpdate(r.Context(), bookingID)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return domainErr("booking not found")
+			}
+			return fmt.Errorf("lock booking: %w", err)
+		}
+
+		if _, err := q.SetBookingPaymentLimitOverride(r.Context(), gen.SetBookingPaymentLimitOverrideParams{
+			ID:                       bkg.ID,
+			PaymentLimitOverriddenAt: pgtype.Timestamptz{Time: now, Valid: true},
+			PaymentLimitOverriddenBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+		}); err != nil {
+			return fmt.Errorf("set booking override: %w", err)
+		}
+
+		if err := q.OverrideSTKPushAttemptsForBooking(r.Context(), gen.OverrideSTKPushAttemptsForBookingParams{
+			BookingID:    bkg.ID,
+			OverriddenAt: pgtype.Timestamptz{Time: now, Valid: true},
+		}); err != nil {
+			return fmt.Errorf("clear booking stk attempts: %w", err)
+		}
+
+		if latestPmt, pErr := q.GetLatestPaymentForBooking(r.Context(), bkg.ID); pErr == nil && latestPmt.Phone != "" {
+			if err := q.OverrideSTKPushAttemptsForPhone(r.Context(), gen.OverrideSTKPushAttemptsForPhoneParams{
+				Phone:        latestPmt.Phone,
+				OverriddenAt: pgtype.Timestamptz{Time: now, Valid: true},
+				CreatedAt:    now.Add(-60 * time.Minute),
+			}); err != nil {
+				return fmt.Errorf("clear phone stk attempts: %w", err)
+			}
+		}
+
+		if h.audit != nil {
+			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "payment_limit_override", "booking", bkg.Reference, nil, map[string]any{
+				"booking_id": bkg.ID.String(),
+				"status":     bkg.Status,
+			}, clientIP); err != nil {
+				return fmt.Errorf("audit payment limit override: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		h.respondDomainOrInternalError(w, r, err, "Could not override payment attempt limit")
+		return
+	}
+
+	http.Redirect(w, r, "/admin/attention", http.StatusSeeOther)
 }
 
 func (h *Handler) ReinstateBooking(w http.ResponseWriter, r *http.Request) {

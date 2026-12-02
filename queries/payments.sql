@@ -184,6 +184,44 @@ WHERE id = $1
   AND status = 'pending'
 RETURNING *;
 
+-- name: AcquirePhoneSTKLock :exec
+SELECT pg_advisory_xact_lock(hashtext('stk_phone:' || $1::text));
+
+-- name: RecordSTKPushAttempt :one
+INSERT INTO stk_push_attempts (phone, booking_id, user_id, created_at)
+VALUES ($1, $2, $3, $4)
+RETURNING *;
+
+-- name: CountRecentSTKPushAttemptsForPhone :one
+SELECT COUNT(*)::bigint AS attempt_count,
+       COALESCE(MIN(created_at), '1970-01-01T00:00:00Z'::timestamptz)::timestamptz AS earliest_attempt_at
+FROM stk_push_attempts
+WHERE phone = $1
+  AND overridden_at IS NULL
+  AND created_at > $2;
+
+-- name: CountRecentFinalFailedPaymentsForBooking :one
+SELECT COUNT(*)::bigint AS failure_count,
+       COALESCE(MAX(COALESCE(completed_at, updated_at)), '1970-01-01T00:00:00Z'::timestamptz)::timestamptz AS latest_failure_at
+FROM payments
+WHERE booking_id = $1
+  AND status IN ('failed', 'cancelled')
+  AND (result_code IS NULL OR result_code <> '4999')
+  AND COALESCE(completed_at, updated_at) > $2;
+
+-- name: OverrideSTKPushAttemptsForBooking :exec
+UPDATE stk_push_attempts
+SET overridden_at = $2
+WHERE booking_id = $1
+  AND overridden_at IS NULL;
+
+-- name: OverrideSTKPushAttemptsForPhone :exec
+UPDATE stk_push_attempts
+SET overridden_at = $2
+WHERE phone = $1
+  AND overridden_at IS NULL
+  AND created_at > $3;
+
 -- name: FlagTimedOutPendingPayments :many
 UPDATE payments
 SET status = 'flagged',

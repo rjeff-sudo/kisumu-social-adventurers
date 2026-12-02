@@ -49,31 +49,33 @@ type AuthToken struct {
 }
 
 type Booking struct {
-	ID              uuid.UUID
-	Reference       string
-	UserID          uuid.UUID
-	EventID         uuid.UUID
-	Seats           int16
-	UnitPriceKes    int32
-	DiscountKes     int32
-	TotalKes        int32
-	PromoCodeID     pgtype.UUID
-	AdultConfirmed  bool
-	Status          string
-	ExpiresAt       pgtype.Timestamptz
-	ConfirmedAt     pgtype.Timestamptz
-	CancelledAt     pgtype.Timestamptz
-	CancelledBy     pgtype.UUID
-	CancelReason    *string
-	RefundTier      *string
-	RefundDueKes    int32
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
-	Plan            string
-	PaidKes         int32
-	BalanceDueAt    pgtype.Timestamptz
-	TermsVersion    *string
-	TermsAcceptedAt pgtype.Timestamptz
+	ID                       uuid.UUID
+	Reference                string
+	UserID                   uuid.UUID
+	EventID                  uuid.UUID
+	Seats                    int16
+	UnitPriceKes             int32
+	DiscountKes              int32
+	TotalKes                 int32
+	PromoCodeID              pgtype.UUID
+	AdultConfirmed           bool
+	Status                   string
+	ExpiresAt                pgtype.Timestamptz
+	ConfirmedAt              pgtype.Timestamptz
+	CancelledAt              pgtype.Timestamptz
+	CancelledBy              pgtype.UUID
+	CancelReason             *string
+	RefundTier               *string
+	RefundDueKes             int32
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+	Plan                     string
+	PaidKes                  int32
+	BalanceDueAt             pgtype.Timestamptz
+	TermsVersion             *string
+	TermsAcceptedAt          pgtype.Timestamptz
+	PaymentLimitOverriddenAt pgtype.Timestamptz
+	PaymentLimitOverriddenBy pgtype.UUID
 }
 
 type Credit struct {
@@ -335,6 +337,15 @@ type Setting struct {
 	Value     json.RawMessage
 	UpdatedBy pgtype.UUID
 	UpdatedAt time.Time
+}
+
+type StkPushAttempt struct {
+	ID           int64
+	Phone        string
+	BookingID    uuid.UUID
+	UserID       uuid.UUID
+	OverriddenAt pgtype.Timestamptz
+	CreatedAt    time.Time
 }
 
 type TermsVersion struct {

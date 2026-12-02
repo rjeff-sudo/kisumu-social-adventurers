@@ -216,6 +216,59 @@
     </div>
   </section>
 
+  <!-- Payment-Locked Bookings (Attempt Limit Reached) -->
+  <section class="space-y-4">
+    <h2 class="text-lg font-outfit font-bold text-ink flex items-center gap-2">
+      <span class="w-3 h-3 rounded-full bg-orange-500"></span>
+      <span>Payment-Locked Bookings (3+ Recent Final Failures)</span>
+    </h2>
+
+    <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-xs">
+          <thead class="bg-slate-50 text-muted border-b border-slate-200">
+            <tr>
+              <th class="p-4 font-semibold">Ref</th>
+              <th class="p-4 font-semibold">Member</th>
+              <th class="p-4 font-semibold">Event</th>
+              <th class="p-4 font-semibold">Status</th>
+              <th class="p-4 font-semibold">Failed Attempts (60m)</th>
+              <th class="p-4 font-semibold">Last Failure</th>
+              <th class="p-4 font-semibold">Actions</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100">
+            {{range .Data.LockedBookings}}
+              <tr class="hover:bg-slate-50 transition">
+                <td class="p-4 font-mono font-bold text-ink">{{.Reference}}</td>
+                <td class="p-4">
+                  <span class="font-bold text-ink block">{{.UserName}}</span>
+                  <span class="text-[11px] text-muted">{{.UserEmail}}</span>
+                </td>
+                <td class="p-4 text-ink">{{.EventTitle}}</td>
+                <td class="p-4">{{template "status_badge" .Status}}</td>
+                <td class="p-4 font-bold text-rose-700">{{.FailureCount}}</td>
+                <td class="p-4 text-muted">{{formatDate .LatestFailureAt}}</td>
+                <td class="p-4">
+                  <form method="POST" action="/admin/bookings/{{.ID}}/override-payment-limit" class="inline" onsubmit="return confirm('Reset payment attempt lock for {{.Reference}}? This action is audited.');">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 text-[11px] font-semibold">
+                      Override Limit
+                    </button>
+                  </form>
+                </td>
+              </tr>
+            {{else}}
+              <tr>
+                <td colspan="7" class="p-8 text-center text-muted">No bookings are currently locked by payment attempt limits.</td>
+              </tr>
+            {{end}}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
   <!-- Failed Delivery Notifications -->
   <section class="space-y-4">
     <h2 class="text-lg font-outfit font-bold text-ink flex items-center gap-2">

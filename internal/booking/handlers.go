@@ -97,6 +97,7 @@ type Handler struct {
 	daraja *payments.DarajaClient
 	audit  *audit.Service
 	notify *notify.Service
+	nowFn  func() time.Time
 }
 
 func NewHandler(svc *Service, database *db.DB, engine *web.Engine, daraja *payments.DarajaClient, audit *audit.Service, notify *notify.Service) *Handler {
@@ -108,6 +109,35 @@ func NewHandler(svc *Service, database *db.DB, engine *web.Engine, daraja *payme
 		audit:  audit,
 		notify: notify,
 	}
+}
+
+// SetNowFuncForTest overrides the handler clock in tests.
+func (h *Handler) SetNowFuncForTest(fn func() time.Time) {
+	h.nowFn = fn
+}
+
+func (h *Handler) nowTime() time.Time {
+	if h.nowFn != nil {
+		return h.nowFn()
+	}
+	return time.Now()
+}
+
+type limitExceededError struct {
+	kind    string // "booking" or "phone"
+	retryAt time.Time
+}
+
+func (e *limitExceededError) Error() string {
+	return fmt.Sprintf("%s payment limit exceeded until %s", e.kind, e.retryAt.Format(time.RFC3339))
+}
+
+func formatRetryTime(t time.Time) string {
+	loc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+	return t.In(loc).Format("3:04 PM")
 }
 
 type bookFormValues struct {
@@ -144,6 +174,8 @@ func (h *Handler) buildBookPageData(ctx context.Context, event gen.Event, user *
 		termsVer = latestTerms.Version
 	}
 
+	holdMinutes := ReadHoldMinutes(ctx, h.db.Queries)
+
 	selectedSeats := form.Seats
 	if selectedSeats < 1 {
 		selectedSeats = 1
@@ -169,6 +201,7 @@ func (h *Handler) buildBookPageData(ctx context.Context, event gen.Event, user *
 		"SelectedPlan":         selectedPlan,
 		"IsInstalmentSelected": selectedPlan == "instalment",
 		"ApplyCreditsChecked":  form.ApplyCredits,
+		"HoldMinutes":          holdMinutes,
 	}
 }
 
@@ -358,7 +391,7 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		Seats:          int32(seats),
 		PromoCodeStr:   promoCode,
 		AdultConfirmed: adultConfirmed,
-		HoldMinutes:    10,
+		HoldMinutes:    0,
 		Plan:           plan,
 		ApplyCredits:   applyCredits,
 		TermsVersion:   termsVersion,
@@ -474,6 +507,8 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	holdMinutes := ReadHoldMinutes(r.Context(), h.db.Queries)
+
 	h.engine.Render(w, r, "booking/pay", web.PageData{
 		Title: "Pay for " + booking.EventTitle + " | Kisumu Social Adventures",
 		Data: map[string]any{
@@ -483,6 +518,7 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 			"MinPayAmount":     minPayAmount,
 			"DepositPercent":   depositPercent,
 			"IsInstalment":     booking.Plan == "instalment",
+			"HoldMinutes":      holdMinutes,
 		},
 	})
 }
@@ -504,7 +540,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 1. Check booking is payable & unexpired
-	now := time.Now()
+	now := h.nowTime()
 	if booking.Status != "pending_payment" && booking.Status != "reserved" {
 		httpx.ErrorJSON(w, http.StatusBadRequest, "not_payable", "This booking is not in a payable status", httpx.GetRequestID(r))
 		return
@@ -536,28 +572,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Rate limiting per user and per phone (max 5 per minute)
-	windowStart := now.Add(-1 * time.Minute)
-	userCount, _ := h.db.Queries.CountRateLimit(r.Context(), gen.CountRateLimitParams{
-		Bucket:    "start_payment:user",
-		Key:       user.ID.String(),
-		CreatedAt: windowStart,
-	})
-	phoneCount, _ := h.db.Queries.CountRateLimit(r.Context(), gen.CountRateLimitParams{
-		Bucket:    "start_payment:phone",
-		Key:       normPhone,
-		CreatedAt: windowStart,
-	})
-
-	if userCount >= 5 || phoneCount >= 5 {
-		httpx.ErrorJSON(w, http.StatusTooManyRequests, "rate_limited", "Too many payment requests. Please wait a minute before retrying.", httpx.GetRequestID(r))
-		return
-	}
-
-	_ = h.db.Queries.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{Bucket: "start_payment:user", Key: user.ID.String()})
-	_ = h.db.Queries.RecordRateLimit(r.Context(), gen.RecordRateLimitParams{Bucket: "start_payment:phone", Key: normPhone})
-
-	// 4. Calculate amount to pay
+	// 3. Calculate amount to pay (rate & failure limits are enforced transactionally below)
 	amountToPay := remainingBalance
 	if booking.Plan == "instalment" {
 		reqAmtStr := strings.TrimSpace(r.FormValue("amount"))
@@ -625,7 +640,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		if lockedBooking.Status != "pending_payment" && lockedBooking.Status != "reserved" {
 			return ErrBookingNotPayable
 		}
-		txNow := time.Now()
+		txNow := h.nowTime()
 		if lockedBooking.Status == "pending_payment" && lockedBooking.ExpiresAt.Valid && lockedBooking.ExpiresAt.Time.Before(txNow) {
 			return ErrHoldExpired
 		}
@@ -649,6 +664,64 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			return ErrLivePaymentExists
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("check blocking payment: %w", err)
+		}
+
+		// Grace exception: reserved instalment bookings within 24h of balance deadline bypass lockouts.
+		isDeadlineGrace := lockedBooking.Status == "reserved" &&
+			lockedBooking.Plan == "instalment" &&
+			lockedBooking.BalanceDueAt.Valid &&
+			lockedBooking.BalanceDueAt.Time.After(txNow) &&
+			lockedBooking.BalanceDueAt.Time.Sub(txNow) <= 24*time.Hour
+
+		if !isDeadlineGrace {
+			// Booking final-failure lockout: 3 final failures within 60 minutes (after any admin override).
+			failSince := txNow.Add(-60 * time.Minute)
+			if lockedBooking.PaymentLimitOverriddenAt.Valid && lockedBooking.PaymentLimitOverriddenAt.Time.After(failSince) {
+				failSince = lockedBooking.PaymentLimitOverriddenAt.Time
+			}
+			failStats, err := q.CountRecentFinalFailedPaymentsForBooking(r.Context(), gen.CountRecentFinalFailedPaymentsForBookingParams{
+				BookingID:   lockedBooking.ID,
+				CompletedAt: pgtype.Timestamptz{Time: failSince, Valid: true},
+			})
+			if err != nil {
+				return fmt.Errorf("count booking payment failures: %w", err)
+			}
+			if failStats.FailureCount >= 3 {
+				retryAt := failStats.LatestFailureAt.Add(60 * time.Minute)
+				if !retryAt.After(txNow) {
+					retryAt = txNow.Add(60 * time.Minute)
+				}
+				return &limitExceededError{kind: "booking", retryAt: retryAt}
+			}
+		}
+
+		// Record-then-check per-phone STK initiation limit (max 3/hour across all bookings/users).
+		if err := q.AcquirePhoneSTKLock(r.Context(), normPhone); err != nil {
+			return fmt.Errorf("acquire phone stk lock: %w", err)
+		}
+		if _, err := q.RecordSTKPushAttempt(r.Context(), gen.RecordSTKPushAttemptParams{
+			Phone:     normPhone,
+			BookingID: lockedBooking.ID,
+			UserID:    user.ID,
+			CreatedAt: txNow,
+		}); err != nil {
+			return fmt.Errorf("record stk push attempt: %w", err)
+		}
+		if !isDeadlineGrace {
+			phoneStats, err := q.CountRecentSTKPushAttemptsForPhone(r.Context(), gen.CountRecentSTKPushAttemptsForPhoneParams{
+				Phone:     normPhone,
+				CreatedAt: txNow.Add(-60 * time.Minute),
+			})
+			if err != nil {
+				return fmt.Errorf("count recent stk push attempts: %w", err)
+			}
+			if phoneStats.AttemptCount > 3 {
+				retryAt := phoneStats.EarliestAttemptAt.Add(60 * time.Minute)
+				if !retryAt.After(txNow) {
+					retryAt = txNow.Add(60 * time.Minute)
+				}
+				return &limitExceededError{kind: "phone", retryAt: retryAt}
+			}
 		}
 
 		p, err := q.CreatePayment(r.Context(), gen.CreatePaymentParams{
@@ -681,6 +754,25 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return nil
 	})
 
+	var limitErr *limitExceededError
+	if errors.As(err, &limitErr) {
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.NewString()
+		}
+		retryStr := formatRetryTime(limitErr.retryAt)
+		if limitErr.kind == "booking" {
+			httpx.ErrorJSON(w, http.StatusTooManyRequests, "payment_attempts_exceeded",
+				fmt.Sprintf("Too many failed payment attempts for this booking. You can try again after %s. (Request ID: %s)", retryStr, reqID),
+				reqID)
+			return
+		}
+		// Never reveal which counter was hit for the cross-booking/user phone limit.
+		httpx.ErrorJSON(w, http.StatusTooManyRequests, "rate_limited",
+			fmt.Sprintf("Too many payment requests right now. Please wait until %s before trying again. (Request ID: %s)", retryStr, reqID),
+			reqID)
+		return
+	}
 	if errors.Is(err, ErrFlaggedPaymentPending) {
 		httpx.ErrorJSON(w, http.StatusConflict, "live_payment_exists",
 			"A previous payment for this booking is being verified. Please wait or contact support.",
