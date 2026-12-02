@@ -24,7 +24,7 @@
         {{if .Data.IsInstalment}}
           {{if eq .Data.Booking.Status "reserved"}}Pay Remaining Balance{{else}}Pay Deposit to Reserve{{end}}
         {{else}}
-          Check Your Phone
+          Complete Your Payment
         {{end}}
       </h1>
       <p class="text-xs text-muted max-w-sm mx-auto" id="pay-desc">
@@ -35,7 +35,7 @@
             You have paid <strong class="text-emerald-700">KES {{formatMoney .Data.Booking.PaidKes}}</strong>. Remaining balance: <strong class="text-primary-700">KES {{formatMoney .Data.RemainingBalance}}</strong>.
           {{end}}
         {{else}}
-          Enter your M-Pesa PIN on your phone to complete your payment of <strong class="text-primary-700">KES {{formatMoney .Data.Booking.TotalKes}}</strong> for {{.Data.Booking.EventTitle}}.
+          Tap <strong>Pay with M-Pesa</strong> to send a payment prompt of <strong class="text-primary-700">KES {{formatMoney .Data.Booking.TotalKes}}</strong> for {{.Data.Booking.EventTitle}}.
         {{end}}
       </p>
     </div>
@@ -101,7 +101,7 @@
           <div class="flex gap-2">
             <input type="tel" id="paying-phone" placeholder="0712 345 678" value="{{if .Data.Booking.UserPhone}}{{.Data.Booking.UserPhone}}{{end}}" class="w-full text-xs px-3 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
             <button type="button" onclick="startSTK()" id="btn-start-stk" class="px-4 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition shrink-0">
-              Send Prompt
+              Pay with M-Pesa
             </button>
           </div>
           <p class="text-[11px] text-muted">You can pay with any Safaricom phone number.</p>
@@ -148,6 +148,8 @@ function setPayAmount(amt) {
   if (input) input.value = amt;
 }
 
+let hasPushed = false;
+
 async function startSTK() {
   const phone = document.getElementById('paying-phone').value.trim();
   const btn = document.getElementById('btn-start-stk');
@@ -177,6 +179,7 @@ async function startSTK() {
     const data = await res.json();
     alertBox.classList.remove('hidden');
     if (res.ok) {
+      hasPushed = true;
       alertBox.className = 'p-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200';
       alertBox.innerText = data.message || "STK prompt sent to phone. Enter PIN.";
     } else {
@@ -187,18 +190,11 @@ async function startSTK() {
     console.error(err);
   } finally {
     btn.disabled = false;
-    btn.innerText = "Resend Prompt";
+    btn.innerText = hasPushed ? "Resend prompt" : "Pay with M-Pesa";
   }
 }
 
-// Auto-trigger STK push on page load if pending_payment
-window.addEventListener('load', () => {
-  if (bookingStatus === 'pending_payment') {
-    startSTK();
-  }
-});
-
-// Poll status every 3 seconds
+// Poll status every 3 seconds (never triggers an STK push)
 const pollInterval = setInterval(async () => {
   try {
     const res = await fetch('/pay/' + ref + '/status');
@@ -225,7 +221,7 @@ const pollInterval = setInterval(async () => {
       const alertBox = document.getElementById('status-alert');
       alertBox.classList.remove('hidden');
       alertBox.className = 'p-3 rounded-xl text-xs font-semibold bg-amber-50 text-amber-800 border border-amber-200';
-      alertBox.innerText = data.result_desc || "Payment was not completed. Tap Resend Prompt to try again.";
+      alertBox.innerText = data.result_desc || "Payment was not completed. Tap Resend prompt to try again.";
     }
   } catch (err) {
     console.error("Poll error:", err);

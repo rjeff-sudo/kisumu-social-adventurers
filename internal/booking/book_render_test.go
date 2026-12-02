@@ -6,16 +6,21 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/events"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/support"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/tickets"
@@ -393,5 +398,106 @@ func TestAccountBookings_MixedActiveAndCompactPast(t *testing.T) {
 		strings.Index(body, refs["cancelled"]) < pastIdx ||
 		strings.Index(body, refs["refunded"]) < pastIdx {
 		t.Errorf("expected finished bookings inside compact past section")
+	}
+}
+
+func TestShowPaymentPage_DoesNotAutoPushOrCreatePayment(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	var darajaCalls atomic.Int64
+	cfg := &config.Config{
+		AppBaseURL:      "https://test.example.com",
+		AppEnv:          "development",
+		MpesaKey:        "test_key",
+		MpesaSecret:     "test_secret",
+		MpesaPasskey:    "test_passkey",
+		MpesaShortcode:  "174379",
+		MpesaSecretHook: "test_hook",
+		MpesaTxnType:    "CustomerPayBillOnline",
+	}
+	darajaClient := payments.NewDarajaClient(cfg)
+	darajaClient.SetHTTPClient(&http.Client{
+		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			darajaCalls.Add(1)
+			return nil, fmt.Errorf("unexpected Daraja call on GET /pay: %s %s", r.Method, r.URL.String())
+		}),
+	})
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	handler := booking.NewHandler(svc, database, engine, darajaClient, auditSvc, nil)
+
+	user, ev := createBookingTestMemberAndEvent(ctx, t, database, 2000, false)
+	ref := testutil.NextBookingRef()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: user.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 2000, TotalKes: 2000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	// Opening and refreshing GET /pay/<ref> must never create a payment row or call Daraja.
+	for attempt := 0; attempt < 2; attempt++ {
+		req := withMemberCtx(httptest.NewRequest("GET", "/pay/"+ref, nil), user)
+		rec := httptest.NewRecorder()
+		handler.ShowPaymentPage(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("attempt %d: expected 200 OK on GET /pay/%s, got %d: %s", attempt+1, ref, rec.Code, rec.Body.String())
+		}
+		assertNoTemplateError(t, "pay page", rec)
+
+		body := rec.Body.String()
+		if !strings.Contains(body, `id="paying-phone"`) {
+			t.Errorf("expected editable phone input on pay page")
+		}
+		if !strings.Contains(body, "2,000") {
+			t.Errorf("expected amount (2,000) on pay page")
+		}
+		if !strings.Contains(body, "Pay with M-Pesa") {
+			t.Errorf("expected initial 'Pay with M-Pesa' button label on pay page")
+		}
+		if !strings.Contains(body, "Resend prompt") {
+			t.Errorf("expected 'Resend prompt' post-push label in pay page script")
+		}
+		if strings.Contains(body, "addEventListener('load'") || strings.Contains(body, `addEventListener("load"`) {
+			t.Errorf("rendered pay page must not contain a window load listener")
+		}
+	}
+
+	if calls := darajaCalls.Load(); calls != 0 {
+		t.Errorf("expected 0 Daraja calls on GET /pay/%s, got %d", ref, calls)
+	}
+
+	var paymentCount int
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM payments WHERE booking_id = $1", bkg.ID).Scan(&paymentCount); err != nil {
+		t.Fatalf("count payments: %v", err)
+	}
+	if paymentCount != 0 {
+		t.Errorf("expected 0 payment rows created on GET /pay/%s, got %d", ref, paymentCount)
+	}
+
+	// Also verify the template source itself contains no auto-trigger on load or in polling.
+	tmplBytes, err := os.ReadFile(filepath.Join("..", "web", "templates", "pages", "booking", "pay.html"))
+	if err != nil {
+		t.Fatalf("read pay.html: %v", err)
+	}
+	tmplSrc := string(tmplBytes)
+	if strings.Contains(tmplSrc, "Auto-trigger STK push") ||
+		strings.Contains(tmplSrc, "addEventListener('load'") ||
+		strings.Contains(tmplSrc, `addEventListener("load"`) ||
+		strings.Contains(tmplSrc, "onload") {
+		t.Errorf("pay.html must not auto-trigger startSTK() on page load")
+	}
+	pollIdx := strings.Index(tmplSrc, "const pollInterval")
+	if pollIdx < 0 {
+		t.Fatalf("expected pollInterval status polling in pay.html")
+	}
+	if strings.Contains(tmplSrc[pollIdx:], "startSTK(") {
+		t.Errorf("status polling in pay.html must never call startSTK()")
 	}
 }
