@@ -240,6 +240,39 @@ type STKQueryResult struct {
 	IsPending           bool
 }
 
+// STKResultClass classifies an integer Daraja STK ResultCode.
+type STKResultClass string
+
+const (
+	STKClassPending   STKResultClass = "pending"
+	STKClassSuccess   STKResultClass = "success"
+	STKClassCancelled STKResultClass = "cancelled"
+	STKClassFailed    STKResultClass = "failed"
+)
+
+// ClassifySTKResultCode maps documented Safaricom Daraja STK result codes.
+// Code 4999 ("still under processing") and any undocumented/unknown codes stay non-final (STKClassPending).
+func ClassifySTKResultCode(code int) STKResultClass {
+	switch code {
+	case 0:
+		return STKClassSuccess
+	case 1032:
+		return STKClassCancelled
+	case 1, 1001, 1019, 1025, 1037, 2001:
+		return STKClassFailed
+	case 4999:
+		return STKClassPending
+	default:
+		return STKClassPending
+	}
+}
+
+// IsFinalSTKResultCode reports whether code is a documented final Daraja STK outcome
+// (success, user cancellation, timeout, insufficient funds, wrong PIN, or other terminal error).
+func IsFinalSTKResultCode(code int) bool {
+	return ClassifySTKResultCode(code) != STKClassPending
+}
+
 func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID string) (*STKQueryResult, error) {
 	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
 		if c.cfg.AppEnv == "production" {
@@ -368,12 +401,19 @@ func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID str
 
 	var num float64
 	if err := json.Unmarshal(qResp.ResultCode, &num); err == nil {
+		if num != float64(int(num)) {
+			return nil, fmt.Errorf("daraja query response non-integer ResultCode: %s", string(qResp.ResultCode))
+		}
 		resultCodeInt = int(num)
 		parsed = true
 	} else {
 		var str string
 		if err := json.Unmarshal(qResp.ResultCode, &str); err == nil {
-			if n, err := strconv.Atoi(str); err == nil {
+			trimmed := strings.TrimSpace(str)
+			if trimmed == "" {
+				return nil, errors.New("daraja query response empty ResultCode")
+			}
+			if n, err := strconv.Atoi(trimmed); err == nil {
 				resultCodeInt = n
 				parsed = true
 			}
@@ -391,6 +431,6 @@ func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID str
 		CheckoutRequestID:   checkoutRequestID,
 		ResultCode:          resultCodeInt,
 		ResultDesc:          qResp.ResultDesc,
-		IsPending:           false,
+		IsPending:           !IsFinalSTKResultCode(resultCodeInt),
 	}, nil
 }

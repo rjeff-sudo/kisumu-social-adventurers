@@ -307,3 +307,65 @@ func TestDarajaClient_NonHTTPSCallbackURLFails(t *testing.T) {
 		t.Errorf("expected InitiateSTKPush to fail with non-https callback URL, got: %v", err)
 	}
 }
+
+func TestQuerySTKStatus_ResultCodesClassification(t *testing.T) {
+	t.Run("4999_And_Unknown_ArePending", func(t *testing.T) {
+		bodies := []string{
+			`{"ResponseCode":"0","ResponseDescription":"Success","ResultCode":"4999","ResultDesc":"The transaction is still under processing"}`,
+			`{"ResponseCode":"0","ResponseDescription":"Success","ResultCode":4999,"ResultDesc":"The transaction is still under processing"}`,
+			`{"ResponseCode":"0","ResponseDescription":"Success","ResultCode":"7777","ResultDesc":"Unknown transient code"}`,
+		}
+		for _, body := range bodies {
+			client, server := newTestDarajaClient(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(r.URL.Path, "/oauth/") {
+					_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":"3600"}`))
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			})
+			res, err := client.QuerySTKStatus(context.Background(), "ws_CO_4999")
+			server.Close()
+			if err != nil {
+				t.Fatalf("expected non-error for %s, got: %v", body, err)
+			}
+			if !res.IsPending {
+				t.Errorf("expected IsPending=true for %s, got false (ResultCode=%d)", body, res.ResultCode)
+			}
+		}
+	})
+
+	t.Run("Empty_And_Malformed_ReturnError", func(t *testing.T) {
+		bodies := []string{
+			`{"ResponseCode":"0","ResultCode":""}`,
+			`{"ResponseCode":"0","ResultCode":"not_a_number"}`,
+			`{"ResponseCode":"0","ResultCode":12.5}`,
+		}
+		for _, body := range bodies {
+			client, server := newTestDarajaClient(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				if strings.Contains(r.URL.Path, "/oauth/") {
+					_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":"3600"}`))
+					return
+				}
+				_, _ = w.Write([]byte(body))
+			})
+			_, err := client.QuerySTKStatus(context.Background(), "ws_CO_bad")
+			server.Close()
+			if err == nil {
+				t.Errorf("expected error for malformed ResultCode %s", body)
+			}
+		}
+	})
+
+	t.Run("DocumentedFinalFailureCodes", func(t *testing.T) {
+		for _, code := range []int{1, 1001, 1019, 1025, 1032, 1037, 2001} {
+			if !payments.IsFinalSTKResultCode(code) {
+				t.Errorf("expected code %d to be classified final", code)
+			}
+		}
+		if payments.IsFinalSTKResultCode(4999) {
+			t.Errorf("4999 must not be classified final")
+		}
+	})
+}

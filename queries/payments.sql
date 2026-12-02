@@ -62,7 +62,9 @@ RETURNING *;
 -- name: UpdatePaymentQueryAttempt :exec
 UPDATE payments
 SET query_attempts = query_attempts + 1,
-    last_queried_at = now()
+    last_queried_at = $2,
+    result_code = COALESCE($3, result_code),
+    result_desc = COALESCE($4, result_desc)
 WHERE id = $1;
 
 -- name: LogPaymentEvent :one
@@ -81,12 +83,16 @@ VALUES ($1, $2, $3, $4)
 RETURNING *;
 
 -- name: PaymentsToQuery :many
-SELECT id, checkout_request_id
+SELECT id, booking_id, checkout_request_id, status, result_code, result_desc, query_attempts, last_queried_at, created_at
   FROM payments
  WHERE status = 'pending'
-   AND created_at < now() - interval '60 seconds'
-   AND (last_queried_at IS NULL OR last_queried_at < now() - interval '30 seconds')
-   AND query_attempts < 10
+   AND created_at <= sqlc.arg(min_created_at)::timestamptz
+   AND (
+     last_queried_at IS NULL
+     OR last_queried_at <= sqlc.arg(now)::timestamptz - (
+       LEAST(30 * power(2, LEAST(GREATEST(query_attempts - 1, 0), 3))::int, 240) * interval '1 second'
+     )
+   )
  ORDER BY created_at
  LIMIT 20
  FOR UPDATE SKIP LOCKED;
@@ -166,6 +172,26 @@ RETURNING *;
 -- name: DeleteDueRefundForBooking :exec
 DELETE FROM refunds
 WHERE booking_id = $1 AND status = 'due';
+
+-- name: FlagPendingPaymentByID :one
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = COALESCE(flagged_reason, $2),
+    result_code = COALESCE($3, result_code),
+    result_desc = COALESCE($4, result_desc),
+    updated_at = now()
+WHERE id = $1
+  AND status = 'pending'
+RETURNING *;
+
+-- name: FlagTimedOutPendingPayments :many
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = COALESCE(flagged_reason, $2),
+    updated_at = now()
+WHERE status = 'pending'
+  AND created_at <= $1
+RETURNING *;
 
 -- name: TimeoutPendingPayments :many
 UPDATE payments

@@ -33,6 +33,7 @@ type ProcessResult string
 
 const (
 	ResultApplied        ProcessResult = "applied"
+	ResultPending        ProcessResult = "pending"
 	ResultDuplicate      ProcessResult = "duplicate"
 	ResultUnknownPayment ProcessResult = "unknown_payment"
 	ResultAmountMismatch ProcessResult = "amount_mismatch"
@@ -82,6 +83,10 @@ func NewProcessor(cfg *config.Config, database *db.DB, audit *audit.Service, not
 // FlagReasonVerifyStatement is the flagged_reason assigned when an STK query
 // reports success without a real callback, requiring admin M-Pesa statement check.
 const FlagReasonVerifyStatement = "verify in the M-Pesa statement"
+
+// FlagReasonPendingUnconfirmed is the flagged_reason assigned when a pending STK payment
+// remains unconfirmed (e.g. repeated 4999 / unknown / error query results) past the 10-minute window.
+const FlagReasonPendingUnconfirmed = "Payment unconfirmed after 10 minutes — verify in the M-Pesa statement"
 
 // FlagUnconfirmedSuccess flags a payment as unconfirmed when the reconciliation worker
 // receives a success response from Daraja STK query without a real callback.
@@ -151,6 +156,19 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			return ErrDuplicatePayment
 		}
 
+		// A real callback (or prior resolution) always wins over a stale query poll.
+		if input.Source == "query" && payment.Status != "pending" && payment.Status != "initiated" {
+			finalResult = ResultDuplicate
+			return nil
+		}
+
+		// Non-final STK query result codes (e.g. 4999 still processing, or unknown codes)
+		// must never mark a payment failed.
+		if input.Source == "query" && input.ResultCode != 0 && !IsFinalSTKResultCode(input.ResultCode) {
+			finalResult = ResultPending
+			return nil
+		}
+
 		resultDesc := input.ResultDesc
 		resultCode := fmt.Sprintf("%d", input.ResultCode)
 
@@ -169,6 +187,25 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			if err != nil {
 				finalResult = ResultError
 				return fmt.Errorf("update payment %s: %w", toStatus, err)
+			}
+
+			if payment.Status == "flagged" {
+				resNote := fmt.Sprintf("Resolved by %s failure (ResultCode %s)", input.Source, resultCode)
+				resolveArg := gen.ResolvePaymentFlagParams{
+					ID:             payment.ID,
+					Status:         toStatus,
+					ResolvedBy:     pgtype.UUID{Valid: false},
+					ResolutionNote: &resNote,
+				}
+				if p.resolveFlag != nil {
+					_, err = p.resolveFlag(ctx, q, resolveArg)
+				} else {
+					_, err = q.ResolvePaymentFlag(ctx, resolveArg)
+				}
+				if err != nil {
+					finalResult = ResultError
+					return fmt.Errorf("resolve payment flag on %s: %w", toStatus, err)
+				}
 			}
 
 			// Log payment event
@@ -471,7 +508,7 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			return fmt.Errorf("update payment succeeded: %w", err)
 		}
 
-		if payment.Status == "failed" || payment.Status == "flagged" {
+		if payment.Status == "failed" || payment.Status == "flagged" || payment.Status == "cancelled" || payment.Status == "timeout" {
 			resNote := fmt.Sprintf("M-Pesa callback confirmed payment (Receipt: %s)", input.MpesaReceipt)
 			resolveArg := gen.ResolvePaymentFlagParams{
 				ID:             payment.ID,

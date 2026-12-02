@@ -161,6 +161,60 @@ func (q *Queries) DeleteDueRefundForBooking(ctx context.Context, bookingID uuid.
 	return err
 }
 
+const flagPendingPaymentByID = `-- name: FlagPendingPaymentByID :one
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = COALESCE(flagged_reason, $2),
+    result_code = COALESCE($3, result_code),
+    result_desc = COALESCE($4, result_desc),
+    updated_at = now()
+WHERE id = $1
+  AND status = 'pending'
+RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
+`
+
+type FlagPendingPaymentByIDParams struct {
+	ID            uuid.UUID
+	FlaggedReason *string
+	ResultCode    *string
+	ResultDesc    *string
+}
+
+func (q *Queries) FlagPendingPaymentByID(ctx context.Context, arg FlagPendingPaymentByIDParams) (Payment, error) {
+	row := q.db.QueryRow(ctx, flagPendingPaymentByID,
+		arg.ID,
+		arg.FlaggedReason,
+		arg.ResultCode,
+		arg.ResultDesc,
+	)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.AmountKes,
+		&i.Phone,
+		&i.Status,
+		&i.MerchantRequestID,
+		&i.CheckoutRequestID,
+		&i.MpesaReceipt,
+		&i.ResultCode,
+		&i.ResultDesc,
+		&i.CallbackAmountKes,
+		&i.CallbackPhone,
+		&i.TransactionAt,
+		&i.FlaggedReason,
+		&i.ResolvedBy,
+		&i.ResolvedAt,
+		&i.ResolutionNote,
+		&i.QueryAttempts,
+		&i.LastQueriedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
+	)
+	return i, err
+}
+
 const flagStaleInitiatedPayments = `-- name: FlagStaleInitiatedPayments :many
 UPDATE payments
 SET status = 'flagged',
@@ -214,14 +268,76 @@ func (q *Queries) FlagStaleInitiatedPayments(ctx context.Context) ([]Payment, er
 	return items, nil
 }
 
-const getLatestPaymentForBooking = `-- name: GetLatestPaymentForBooking :one
+const flagTimedOutPendingPayments = `-- name: FlagTimedOutPendingPayments :many
+UPDATE payments
+SET status = 'flagged',
+    flagged_reason = COALESCE(flagged_reason, $2),
+    updated_at = now()
+WHERE status = 'pending'
+  AND created_at <= $1
+RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
+`
+
+type FlagTimedOutPendingPaymentsParams struct {
+	CreatedAt     time.Time
+	FlaggedReason *string
+}
+
+func (q *Queries) FlagTimedOutPendingPayments(ctx context.Context, arg FlagTimedOutPendingPaymentsParams) ([]Payment, error) {
+	rows, err := q.db.Query(ctx, flagTimedOutPendingPayments, arg.CreatedAt, arg.FlaggedReason)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Payment
+	for rows.Next() {
+		var i Payment
+		if err := rows.Scan(
+			&i.ID,
+			&i.BookingID,
+			&i.AmountKes,
+			&i.Phone,
+			&i.Status,
+			&i.MerchantRequestID,
+			&i.CheckoutRequestID,
+			&i.MpesaReceipt,
+			&i.ResultCode,
+			&i.ResultDesc,
+			&i.CallbackAmountKes,
+			&i.CallbackPhone,
+			&i.TransactionAt,
+			&i.FlaggedReason,
+			&i.ResolvedBy,
+			&i.ResolvedAt,
+			&i.ResolutionNote,
+			&i.QueryAttempts,
+			&i.LastQueriedAt,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.CompletedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const getBlockingPaymentForBooking = `-- name: GetBlockingPaymentForBooking :one
 SELECT id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at FROM payments
 WHERE booking_id = $1
+  AND (
+    status IN ('initiated','pending')
+    OR (status = 'flagged' AND resolved_at IS NULL)
+  )
 ORDER BY created_at DESC LIMIT 1
 `
 
-func (q *Queries) GetLatestPaymentForBooking(ctx context.Context, bookingID uuid.UUID) (Payment, error) {
-	row := q.db.QueryRow(ctx, getLatestPaymentForBooking, bookingID)
+func (q *Queries) GetBlockingPaymentForBooking(ctx context.Context, bookingID uuid.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getBlockingPaymentForBooking, bookingID)
 	var i Payment
 	err := row.Scan(
 		&i.ID,
@@ -250,18 +366,14 @@ func (q *Queries) GetLatestPaymentForBooking(ctx context.Context, bookingID uuid
 	return i, err
 }
 
-const getBlockingPaymentForBooking = `-- name: GetBlockingPaymentForBooking :one
+const getLatestPaymentForBooking = `-- name: GetLatestPaymentForBooking :one
 SELECT id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at FROM payments
 WHERE booking_id = $1
-  AND (
-    status IN ('initiated','pending')
-    OR (status = 'flagged' AND resolved_at IS NULL)
-  )
 ORDER BY created_at DESC LIMIT 1
 `
 
-func (q *Queries) GetBlockingPaymentForBooking(ctx context.Context, bookingID uuid.UUID) (Payment, error) {
-	row := q.db.QueryRow(ctx, getBlockingPaymentForBooking, bookingID)
+func (q *Queries) GetLatestPaymentForBooking(ctx context.Context, bookingID uuid.UUID) (Payment, error) {
+	row := q.db.QueryRow(ctx, getLatestPaymentForBooking, bookingID)
 	var i Payment
 	err := row.Scan(
 		&i.ID,
@@ -826,24 +938,40 @@ func (q *Queries) LogPaymentEvent(ctx context.Context, arg LogPaymentEventParams
 }
 
 const paymentsToQuery = `-- name: PaymentsToQuery :many
-SELECT id, checkout_request_id
+SELECT id, booking_id, checkout_request_id, status, result_code, result_desc, query_attempts, last_queried_at, created_at
   FROM payments
  WHERE status = 'pending'
-   AND created_at < now() - interval '60 seconds'
-   AND (last_queried_at IS NULL OR last_queried_at < now() - interval '30 seconds')
-   AND query_attempts < 10
+   AND created_at <= $1::timestamptz
+   AND (
+     last_queried_at IS NULL
+     OR last_queried_at <= $2::timestamptz - (
+       LEAST(30 * power(2, LEAST(GREATEST(query_attempts - 1, 0), 3))::int, 240) * interval '1 second'
+     )
+   )
  ORDER BY created_at
  LIMIT 20
  FOR UPDATE SKIP LOCKED
 `
 
-type PaymentsToQueryRow struct {
-	ID                uuid.UUID
-	CheckoutRequestID *string
+type PaymentsToQueryParams struct {
+	MinCreatedAt time.Time
+	Now          time.Time
 }
 
-func (q *Queries) PaymentsToQuery(ctx context.Context) ([]PaymentsToQueryRow, error) {
-	rows, err := q.db.Query(ctx, paymentsToQuery)
+type PaymentsToQueryRow struct {
+	ID                uuid.UUID
+	BookingID         uuid.UUID
+	CheckoutRequestID *string
+	Status            string
+	ResultCode        *string
+	ResultDesc        *string
+	QueryAttempts     int16
+	LastQueriedAt     pgtype.Timestamptz
+	CreatedAt         time.Time
+}
+
+func (q *Queries) PaymentsToQuery(ctx context.Context, arg PaymentsToQueryParams) ([]PaymentsToQueryRow, error) {
+	rows, err := q.db.Query(ctx, paymentsToQuery, arg.MinCreatedAt, arg.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -851,7 +979,17 @@ func (q *Queries) PaymentsToQuery(ctx context.Context) ([]PaymentsToQueryRow, er
 	var items []PaymentsToQueryRow
 	for rows.Next() {
 		var i PaymentsToQueryRow
-		if err := rows.Scan(&i.ID, &i.CheckoutRequestID); err != nil {
+		if err := rows.Scan(
+			&i.ID,
+			&i.BookingID,
+			&i.CheckoutRequestID,
+			&i.Status,
+			&i.ResultCode,
+			&i.ResultDesc,
+			&i.QueryAttempts,
+			&i.LastQueriedAt,
+			&i.CreatedAt,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1067,12 +1205,26 @@ func (q *Queries) UpdatePaymentPending(ctx context.Context, arg UpdatePaymentPen
 const updatePaymentQueryAttempt = `-- name: UpdatePaymentQueryAttempt :exec
 UPDATE payments
 SET query_attempts = query_attempts + 1,
-    last_queried_at = now()
+    last_queried_at = $2,
+    result_code = COALESCE($3, result_code),
+    result_desc = COALESCE($4, result_desc)
 WHERE id = $1
 `
 
-func (q *Queries) UpdatePaymentQueryAttempt(ctx context.Context, id uuid.UUID) error {
-	_, err := q.db.Exec(ctx, updatePaymentQueryAttempt, id)
+type UpdatePaymentQueryAttemptParams struct {
+	ID            uuid.UUID
+	LastQueriedAt pgtype.Timestamptz
+	ResultCode    *string
+	ResultDesc    *string
+}
+
+func (q *Queries) UpdatePaymentQueryAttempt(ctx context.Context, arg UpdatePaymentQueryAttemptParams) error {
+	_, err := q.db.Exec(ctx, updatePaymentQueryAttempt,
+		arg.ID,
+		arg.LastQueriedAt,
+		arg.ResultCode,
+		arg.ResultDesc,
+	)
 	return err
 }
 

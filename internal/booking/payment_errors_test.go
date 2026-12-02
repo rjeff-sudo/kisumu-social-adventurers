@@ -956,3 +956,63 @@ func TestStartPayment_ConcurrentRequestsCreateAtMostOneLivePayment(t *testing.T)
 		t.Errorf("expected exactly 1 live payment row in DB, got %d", liveCount)
 	}
 }
+
+func TestStartPayment_RefusedWhilePendingAfter4999_AndWhenFlagged(t *testing.T) {
+	database, handler, _, stkCalls := setupStartPaymentTestEnv(t, nil)
+	ctx := context.Background()
+
+	user, event := createBookingTestMemberAndEvent(ctx, t, database, 3000, false)
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: testutil.NextBookingRef(), UserID: user.ID, EventID: event.ID, Seats: 1,
+		UnitPriceKes: 3000, TotalKes: 3000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	// First Pay succeeds -> payment is pending
+	rec1 := postStartPayment(handler, user, bkg.Reference, *user.Phone, nil)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected first StartPayment 200 OK, got %d: %s", rec1.Code, rec1.Body.String())
+	}
+
+	// Simulate 4999 poll result recorded on pending payment
+	pmt, err := database.Queries.GetLatestPaymentForBooking(ctx, bkg.ID)
+	if err != nil {
+		t.Fatalf("get payment: %v", err)
+	}
+	code4999 := "4999"
+	desc4999 := "The transaction is still under processing"
+	if err := database.Queries.UpdatePaymentQueryAttempt(ctx, gen.UpdatePaymentQueryAttemptParams{
+		ID: pmt.ID, LastQueriedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true}, ResultCode: &code4999, ResultDesc: &desc4999,
+	}); err != nil {
+		t.Fatalf("update query attempt: %v", err)
+	}
+
+	// Second Pay click while pending must be refused with 409 and 0 extra STK calls
+	rec2 := postStartPayment(handler, user, bkg.Reference, *user.Phone, nil)
+	if rec2.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while pending, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+	if atomic.LoadInt64(stkCalls) != 1 {
+		t.Errorf("expected still 1 STK call, got %d", atomic.LoadInt64(stkCalls))
+	}
+
+	// Once flagged as unconfirmed past 10 minutes, second Pay click is still refused
+	reason := payments.FlagReasonPendingUnconfirmed
+	if _, err := database.Queries.FlagPendingPaymentByID(ctx, gen.FlagPendingPaymentByIDParams{
+		ID: pmt.ID, FlaggedReason: &reason, ResultCode: &code4999, ResultDesc: &desc4999,
+	}); err != nil {
+		t.Fatalf("flag pending payment: %v", err)
+	}
+	rec3 := postStartPayment(handler, user, bkg.Reference, *user.Phone, nil)
+	if rec3.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict while flagged, got %d: %s", rec3.Code, rec3.Body.String())
+	}
+	if atomic.LoadInt64(stkCalls) != 1 {
+		t.Errorf("expected still 1 STK call when flagged, got %d", atomic.LoadInt64(stkCalls))
+	}
+}

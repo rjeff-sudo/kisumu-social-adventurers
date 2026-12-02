@@ -1281,7 +1281,11 @@ func (q *Queries) MarkNotificationFailed(ctx context.Context, arg MarkNotificati
 }
 
 const markNotificationSent = `-- name: MarkNotificationSent :exec
-UPDATE notifications SET status = 'sent', sent_at = now(), payload = payload - 'reset_url' - 'verify_url' WHERE id = $1
+UPDATE notifications SET
+  status = 'sent',
+  sent_at = now(),
+  payload = payload - 'reset_url' - 'verify_url'
+WHERE id = $1
 `
 
 func (q *Queries) MarkNotificationSent(ctx context.Context, id int64) error {

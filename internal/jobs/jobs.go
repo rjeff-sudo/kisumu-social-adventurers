@@ -3,11 +3,13 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -33,6 +35,15 @@ const (
 	LockStaleInitiated       int64 = 1007
 )
 
+const (
+	// MinQueryAge is how long the reconciler waits after push creation before polling Daraja.
+	MinQueryAge = 60 * time.Second
+	// MinNonFinalFailureAge is the minimum age before any non-callback, non-final payment could fail.
+	MinNonFinalFailureAge = 3 * time.Minute
+	// MaxPendingReconcileAge is the maximum age after which non-final pending payments are flagged for admin verification.
+	MaxPendingReconcileAge = 10 * time.Minute
+)
+
 type WorkerManager struct {
 	db          *db.DB
 	daraja      *payments.DarajaClient
@@ -42,10 +53,23 @@ type WorkerManager struct {
 	logger      *slog.Logger
 	stop        chan struct{}
 	expireHooks db.ExpiryReleaseHooks
+	nowFn       func() time.Time
 }
 
 func (m *WorkerManager) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
 	m.expireHooks = hooks
+}
+
+// SetNowFuncForTest overrides the worker clock in tests.
+func (m *WorkerManager) SetNowFuncForTest(fn func() time.Time) {
+	m.nowFn = fn
+}
+
+func (m *WorkerManager) nowTime() time.Time {
+	if m.nowFn != nil {
+		return m.nowFn()
+	}
+	return time.Now()
 }
 
 func NewWorkerManager(
@@ -152,27 +176,27 @@ func (m *WorkerManager) runPaymentReconciliationWorker(ctx context.Context) {
 	}
 }
 
-func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
-	// First, timeout any payments that exceeded 15 minutes or 10 attempts
-	timedOut, err := m.db.Queries.TimeoutPendingPayments(ctx, 10)
-	if err == nil && len(timedOut) > 0 {
-		m.logger.Info("timed out stale pending payments", slog.Int("count", len(timedOut)))
-		for _, p := range timedOut {
-			detailMsg := "Payment timed out after 15 minutes / 10 queries"
-			_, _ = m.db.Queries.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
-				PaymentID:  p.ID,
-				FromStatus: &p.Status,
-				ToStatus:   "timeout",
-				Source:     "worker",
-				Detail:     jsonDetail(detailMsg),
-			})
-		}
-	}
+// ReconcilePendingPayments polls eligible pending STK payments with exponential backoff,
+// keeps non-final responses (such as 4999 or unknown/malformed codes) pending, marks documented
+// final failure codes via the shared processor, and flags any payment remaining non-final past
+// MaxPendingReconcileAge (10 minutes) for admin verification rather than marking it failed.
+func (m *WorkerManager) ReconcilePendingPayments(ctx context.Context) {
+	m.reconcilePendingPayments(ctx)
+}
 
-	// Fetch pending payments older than 60s with attempts < 10
-	paymentsToQuery, err := m.db.Queries.PaymentsToQuery(ctx)
+func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
+	now := m.nowTime()
+	minCreatedAt := now.Add(-MinQueryAge)
+
+	// Fetch pending payments older than 60s whose retry backoff has elapsed
+	paymentsToQuery, err := m.db.Queries.PaymentsToQuery(ctx, gen.PaymentsToQueryParams{
+		MinCreatedAt: minCreatedAt,
+		Now:          now,
+	})
 	if err != nil {
-		m.logger.Error("failed to query pending payments", slog.Any("error", err))
+		if m.logger != nil {
+			m.logger.Error("failed to query pending payments", slog.Any("error", err))
+		}
 		return
 	}
 
@@ -182,35 +206,65 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 		}
 		checkoutID := *item.CheckoutRequestID
 
-		// Increment attempt counter
-		_ = m.db.Queries.UpdatePaymentQueryAttempt(ctx, item.ID)
-
 		if m.daraja == nil || m.processor == nil {
 			continue
 		}
 
 		res, err := m.daraja.QuerySTKStatus(ctx, checkoutID)
+
+		var codePtr, descPtr *string
+		if err == nil && res != nil && (!res.IsPending || res.ResultCode != 0 || res.ResultDesc != "") {
+			if res.ResultCode != 0 || !res.IsPending {
+				c := fmt.Sprintf("%d", res.ResultCode)
+				codePtr = &c
+			}
+			if res.ResultDesc != "" {
+				d := res.ResultDesc
+				descPtr = &d
+			}
+		}
+		_ = m.db.Queries.UpdatePaymentQueryAttempt(ctx, gen.UpdatePaymentQueryAttemptParams{
+			ID:            item.ID,
+			LastQueriedAt: pgtype.Timestamptz{Time: now, Valid: true},
+			ResultCode:    codePtr,
+			ResultDesc:    descPtr,
+		})
+
+		age := now.Sub(item.CreatedAt)
+
 		if err != nil {
-			m.logger.Warn("daraja query error", slog.String("checkout_id", checkoutID), slog.Any("error", err))
+			if m.logger != nil {
+				m.logger.Warn("daraja query error", slog.String("checkout_id", checkoutID), slog.Any("error", err))
+			}
+			if age >= MaxPendingReconcileAge {
+				m.flagPendingPaymentUnconfirmed(ctx, item.ID, checkoutID, nil, nil)
+			}
 			continue
 		}
 
-		if res.IsPending {
-			// Still waiting for customer PIN entry
+		if res.IsPending || (res.ResultCode != 0 && !payments.IsFinalSTKResultCode(res.ResultCode)) {
+			// Non-final response (e.g. 4999 "still under processing" or unknown code):
+			// never mark failed before minimum age or before max age; keep pending with backoff,
+			// and flag for admin verification once past 10 minutes.
+			if age >= MaxPendingReconcileAge {
+				m.flagPendingPaymentUnconfirmed(ctx, item.ID, checkoutID, codePtr, descPtr)
+			}
 			continue
 		}
 
-		// Definite answer received!
+		// Definite final answer received!
 		if res.ResultCode == 0 {
 			if err := m.processor.FlagUnconfirmedSuccess(ctx, checkoutID); err != nil {
-				m.logger.Warn("reconciliation flag unconfirmed success notice", slog.Any("error", err), slog.String("checkout_id", checkoutID))
-			} else {
+				if m.logger != nil {
+					m.logger.Warn("reconciliation flag unconfirmed success notice", slog.Any("error", err), slog.String("checkout_id", checkoutID))
+				}
+			} else if m.logger != nil {
 				m.logger.Info("reconciliation flagged unconfirmed success", slog.String("checkout_id", checkoutID))
 			}
 			continue
 		}
 
-		// Failures and cancellations still go to the shared processor
+		// Documented final failure / cancellation goes to the shared processor
 		_, procErr := m.processor.ProcessPaymentResult(ctx, payments.PaymentInput{
 			CheckoutRequestID: checkoutID,
 			MerchantRequestID: res.MerchantRequestID,
@@ -220,10 +274,107 @@ func (m *WorkerManager) reconcilePendingPayments(ctx context.Context) {
 			ClientIP:          "127.0.0.1",
 		})
 		if procErr != nil {
-			m.logger.Warn("reconciliation processor notice", slog.Any("error", procErr), slog.String("checkout_id", checkoutID))
-		} else {
+			if m.logger != nil {
+				m.logger.Warn("reconciliation processor notice", slog.Any("error", procErr), slog.String("checkout_id", checkoutID))
+			}
+		} else if m.logger != nil {
 			m.logger.Info("reconciliation resolved payment", slog.String("checkout_id", checkoutID), slog.Int("result_code", res.ResultCode))
 		}
+	}
+
+	// Flag any remaining pending payments that exceeded the 10-minute reconciliation window
+	// (for example if backoff skipped the final poll or Daraja was unconfigured).
+	m.flagTimedOutPendingPayments(ctx, now.Add(-MaxPendingReconcileAge))
+}
+
+func (m *WorkerManager) flagPendingPaymentUnconfirmed(ctx context.Context, paymentID uuid.UUID, checkoutID string, resultCode, resultDesc *string) {
+	reason := payments.FlagReasonPendingUnconfirmed
+	err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		p, err := q.FlagPendingPaymentByID(ctx, gen.FlagPendingPaymentByIDParams{
+			ID:            paymentID,
+			FlaggedReason: &reason,
+			ResultCode:    resultCode,
+			ResultDesc:    resultDesc,
+		})
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+
+		fromStatus := "pending"
+		if _, err := q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+			PaymentID:  p.ID,
+			FromStatus: &fromStatus,
+			ToStatus:   "flagged",
+			Source:     "worker",
+			Detail:     jsonDetail(reason),
+		}); err != nil {
+			return fmt.Errorf("log flagged pending payment event: %w", err)
+		}
+
+		if m.audit != nil {
+			if err := m.audit.Log(ctx, nil, "system", "payment_flagged_unconfirmed_timeout", "payment", p.ID.String(), map[string]any{
+				"status": "pending",
+			}, map[string]any{
+				"status":         "flagged",
+				"flagged_reason": reason,
+				"result_code":    resultCode,
+			}, "127.0.0.1"); err != nil {
+				return fmt.Errorf("audit flagged pending payment: %w", err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		if m.logger != nil {
+			m.logger.Error("failed to flag unconfirmed pending payment", slog.String("checkout_id", checkoutID), slog.Any("error", err))
+		}
+	} else if m.logger != nil {
+		m.logger.Warn("flagged unconfirmed pending payment past 10m", slog.String("checkout_id", checkoutID))
+	}
+}
+
+func (m *WorkerManager) flagTimedOutPendingPayments(ctx context.Context, cutoff time.Time) {
+	reason := payments.FlagReasonPendingUnconfirmed
+	err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
+		items, err := q.FlagTimedOutPendingPayments(ctx, gen.FlagTimedOutPendingPaymentsParams{
+			CreatedAt:     cutoff,
+			FlaggedReason: &reason,
+		})
+		if err != nil || len(items) == 0 {
+			return err
+		}
+		fromStatus := "pending"
+		for _, p := range items {
+			if _, err := q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
+				PaymentID:  p.ID,
+				FromStatus: &fromStatus,
+				ToStatus:   "flagged",
+				Source:     "worker",
+				Detail:     jsonDetail(reason),
+			}); err != nil {
+				return fmt.Errorf("log timed-out pending payment event %s: %w", p.ID, err)
+			}
+			if m.audit != nil {
+				if err := m.audit.Log(ctx, nil, "system", "payment_flagged_unconfirmed_timeout", "payment", p.ID.String(), map[string]any{
+					"status": "pending",
+				}, map[string]any{
+					"status":         "flagged",
+					"flagged_reason": reason,
+				}, "127.0.0.1"); err != nil {
+					return fmt.Errorf("audit timed-out pending payment %s: %w", p.ID, err)
+				}
+			}
+		}
+		if m.logger != nil {
+			m.logger.Warn("flagged unconfirmed pending payments past 10m", slog.Int("count", len(items)))
+		}
+		return nil
+	})
+	if err != nil && m.logger != nil {
+		m.logger.Error("failed to sweep timed-out pending payments", slog.Any("error", err))
 	}
 }
 

@@ -2,17 +2,25 @@ package jobs_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/jobs"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/payments"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
@@ -258,4 +266,232 @@ func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	if evClean.SeatsHeld != 0 {
 		t.Errorf("expected seats_held 0 after clean run, got %d", evClean.SeatsHeld)
 	}
+}
+
+type jobRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f jobRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestReconcilePendingPayments_4999BackoffFlagAndCallbacks(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+
+	var queryCode atomic.Int32
+	var queryDesc atomic.Value
+	var queryCalls atomic.Int32
+	queryCode.Store(4999)
+	queryDesc.Store("The transaction is still under processing")
+
+	cfg := &config.Config{
+		AppEnv:         "development",
+		MpesaEnv:       "sandbox",
+		MpesaKey:       "test_key",
+		MpesaSecret:    "test_secret",
+		MpesaShortcode: "174379",
+		MpesaPasskey:   "test_passkey",
+		AppBaseURL:     "https://test.example.com",
+	}
+	daraja := payments.NewDarajaClient(cfg)
+	daraja.SetHTTPClient(&http.Client{
+		Transport: jobRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+			wHdr := make(http.Header)
+			wHdr.Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "oauth") {
+				b := []byte(`{"access_token":"tok123","expires_in":"3600"}`)
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(b))), Header: wHdr}, nil
+			}
+			queryCalls.Add(1)
+			payload, _ := json.Marshal(map[string]any{
+				"ResponseCode":        "0",
+				"ResponseDescription": "The service request has been accepted successfully",
+				"ResultCode":          fmt.Sprintf("%d", queryCode.Load()),
+				"ResultDesc":          queryDesc.Load().(string),
+			})
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(string(payload))), Header: wHdr}, nil
+		}),
+	})
+	_ = httptest.NewRecorder()
+
+	processor := payments.NewProcessor(cfg, database, nil, nil)
+	workerMgr := jobs.NewWorkerManager(database, daraja, processor, nil, nil, nil)
+
+	// Helper to seed user/event/booking/pending payment with controlled created_at
+	seedPending := func(createdAt time.Time) (gen.User, gen.Event, gen.Booking, gen.Payment, string) {
+		phone := testutil.NextPhone()
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail("rec4999"), PasswordHash: "hash", FullName: "Reconcile User",
+			Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title: fmt.Sprintf("Reconcile Event %d", testutil.NextSeq()), Slug: testutil.NextSlug("rec4999"),
+			Category: "social", LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 2500, Capacity: 20,
+			StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published",
+			CreatedBy: pgtype.UUID{Bytes: u.ID, Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference: testutil.NextBookingRef(), UserID: u.ID, EventID: ev.ID, Seats: 1,
+			UnitPriceKes: 2500, TotalKes: 2500,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(20 * time.Minute), Valid: true},
+			Plan: "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+		coID := testutil.NextCheckoutID("REC")
+		pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+			BookingID: bkg.ID, AmountKes: 2500, Phone: phone, CheckoutRequestID: &coID,
+		})
+		if err != nil {
+			t.Fatalf("create payment: %v", err)
+		}
+		_, err = database.Queries.UpdatePaymentPending(ctx, gen.UpdatePaymentPendingParams{ID: pmt.ID, CheckoutRequestID: &coID})
+		if err != nil {
+			t.Fatalf("update payment pending: %v", err)
+		}
+		if _, err := database.Pool.Exec(ctx, "UPDATE payments SET created_at = $1 WHERE id = $2", createdAt, pmt.ID); err != nil {
+			t.Fatalf("set created_at: %v", err)
+		}
+		return u, ev, bkg, pmt, coID
+	}
+
+	baseNow := time.Now().UTC().Truncate(time.Second)
+
+	t.Run("4999_StaysPending_IncrementsAttempts_RespectsBackoff_CallbackCompletesOnce", func(t *testing.T) {
+		u, _, bkg, pmt, coID := seedPending(baseNow.Add(-87 * time.Second))
+		curNow := baseNow
+		workerMgr.SetNowFuncForTest(func() time.Time { return curNow })
+		queryCalls.Store(0)
+		queryCode.Store(4999)
+		queryDesc.Store("The transaction is still under processing")
+
+		// Attempt 1 at +87s
+		workerMgr.ReconcilePendingPayments(ctx)
+		p1, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if p1.Status != "pending" || p1.QueryAttempts != 1 {
+			t.Fatalf("expected status=pending query_attempts=1 after first 4999, got status=%s attempts=%d", p1.Status, p1.QueryAttempts)
+		}
+		if p1.ResultCode == nil || *p1.ResultCode != "4999" {
+			t.Errorf("expected result_code '4999', got %v", p1.ResultCode)
+		}
+
+		// Immediate retry at +5s: backoff (30s) skips polling
+		curNow = baseNow.Add(5 * time.Second)
+		callsBefore := queryCalls.Load()
+		workerMgr.ReconcilePendingPayments(ctx)
+		p1Skip, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if p1Skip.QueryAttempts != 1 || queryCalls.Load() != callsBefore {
+			t.Fatalf("expected backoff to skip query at +5s, got attempts=%d calls_delta=%d", p1Skip.QueryAttempts, queryCalls.Load()-callsBefore)
+		}
+
+		// Advance +35s (attempt 2 still < 3m total age)
+		curNow = baseNow.Add(35 * time.Second)
+		workerMgr.ReconcilePendingPayments(ctx)
+		p2, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if p2.Status != "pending" || p2.QueryAttempts != 2 {
+			t.Fatalf("expected status=pending query_attempts=2 after second 4999, got status=%s attempts=%d", p2.Status, p2.QueryAttempts)
+		}
+
+		// Real success callback arrives after 4999 poll -> succeeds exactly once
+		rcpt := testutil.NextReceipt10()
+		res1, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: coID, ResultCode: 0, ResultDesc: "Success",
+			MpesaReceipt: rcpt, AmountPaid: 2500, PhonePaid: *u.Phone,
+			TransactionAt: curNow, Source: "callback", ClientIP: "127.0.0.1",
+		})
+		if err != nil || res1 != payments.ResultApplied {
+			t.Fatalf("expected callback ResultApplied, got %s err=%v", res1, err)
+		}
+		bkgAfter, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+		if bkgAfter.Status != "confirmed" || bkgAfter.PaidKes != 2500 {
+			t.Fatalf("expected confirmed PaidKes=2500, got status=%s paid=%d", bkgAfter.Status, bkgAfter.PaidKes)
+		}
+
+		// Duplicate callback does not double-count
+		res2, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: coID, ResultCode: 0, ResultDesc: "Success",
+			MpesaReceipt: rcpt, AmountPaid: 2500, PhonePaid: *u.Phone,
+			TransactionAt: curNow, Source: "callback", ClientIP: "127.0.0.1",
+		})
+		if res2 != payments.ResultDuplicate || !errors.Is(err, payments.ErrDuplicatePayment) {
+			t.Fatalf("expected ResultDuplicate on replay, got %s err=%v", res2, err)
+		}
+		bkgReplay, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+		if bkgReplay.PaidKes != 2500 {
+			t.Errorf("expected no double counting PaidKes=2500, got %d", bkgReplay.PaidKes)
+		}
+
+		// Even if a stale query ResultCode=1037 calls ProcessPaymentResult later, callback already won
+		resStaleQ, errStaleQ := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: coID, ResultCode: 1037, ResultDesc: "DS timeout",
+			Source: "query", ClientIP: "127.0.0.1",
+		})
+		if resStaleQ != payments.ResultDuplicate || (errStaleQ != nil && !errors.Is(errStaleQ, payments.ErrDuplicatePayment)) {
+			t.Errorf("expected stale query after callback to be ignored, got res=%s err=%v", resStaleQ, errStaleQ)
+		}
+		pmtStillOK, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if pmtStillOK.Status != "succeeded" {
+			t.Errorf("expected payment to remain succeeded after stale query, got %s", pmtStillOK.Status)
+		}
+	})
+
+	t.Run("4999_PastMaxAge_IsFlagged_And_CallbackCompletesOnce", func(t *testing.T) {
+		u, _, bkg, pmt, coID := seedPending(baseNow.Add(-11 * time.Minute))
+		workerMgr.SetNowFuncForTest(func() time.Time { return baseNow })
+		queryCode.Store(4999)
+		queryDesc.Store("The transaction is still under processing")
+
+		workerMgr.ReconcilePendingPayments(ctx)
+
+		pFlagged, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if pFlagged.Status != "flagged" {
+			t.Fatalf("expected payment aged 11m after 4999 to be 'flagged', got '%s'", pFlagged.Status)
+		}
+		if pFlagged.FlaggedReason == nil || *pFlagged.FlaggedReason != payments.FlagReasonPendingUnconfirmed {
+			t.Errorf("expected FlagReasonPendingUnconfirmed, got %v", pFlagged.FlaggedReason)
+		}
+		if pFlagged.ResolvedAt.Valid {
+			t.Errorf("expected resolved_at NULL on newly flagged payment")
+		}
+
+		// Genuine success callback still completes the flagged payment cleanly without double counting
+		rcpt := testutil.NextReceipt10()
+		resCB, err := processor.ProcessPaymentResult(ctx, payments.PaymentInput{
+			CheckoutRequestID: coID, ResultCode: 0, ResultDesc: "Success",
+			MpesaReceipt: rcpt, AmountPaid: 2500, PhonePaid: *u.Phone,
+			TransactionAt: baseNow, Source: "callback", ClientIP: "127.0.0.1",
+		})
+		if err != nil || resCB != payments.ResultApplied {
+			t.Fatalf("expected callback on flagged payment to succeed, got %s err=%v", resCB, err)
+		}
+		bkgFinal, _ := database.Queries.GetBookingByID(ctx, bkg.ID)
+		if bkgFinal.Status != "confirmed" || bkgFinal.PaidKes != 2500 {
+			t.Errorf("expected booking confirmed PaidKes=2500, got %s paid=%d", bkgFinal.Status, bkgFinal.PaidKes)
+		}
+	})
+
+	t.Run("1037_Timeout_IsFinalFailure", func(t *testing.T) {
+		_, _, _, pmt, _ := seedPending(baseNow.Add(-90 * time.Second))
+		workerMgr.SetNowFuncForTest(func() time.Time { return baseNow })
+		queryCode.Store(1037)
+		queryDesc.Store("DS timeout user cannot be reached")
+
+		workerMgr.ReconcilePendingPayments(ctx)
+
+		pFailed, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+		if pFailed.Status != "failed" {
+			t.Fatalf("expected 1037 query to mark payment 'failed', got '%s'", pFailed.Status)
+		}
+		if pFailed.ResultCode == nil || *pFailed.ResultCode != "1037" {
+			t.Errorf("expected result_code '1037', got %v", pFailed.ResultCode)
+		}
+	})
 }
