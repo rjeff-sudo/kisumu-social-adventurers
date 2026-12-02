@@ -250,10 +250,11 @@
                 <td class="p-4 font-bold text-rose-700">{{.FailureCount}}</td>
                 <td class="p-4 text-muted">{{formatDate .LatestFailureAt}}</td>
                 <td class="p-4">
-                  <form method="POST" action="/admin/bookings/{{.ID}}/override-payment-limit" class="inline" onsubmit="return confirm('Reset payment attempt lock for {{.Reference}}? This action is audited.');">
+                  <form method="POST" action="/admin/bookings/{{.ID}}/override-payment-limit" class="flex flex-wrap items-center gap-1.5" onsubmit="return confirm('Reset payment attempt lock for {{.Reference}} and clear recent push attempts for this phone number? This action is audited.');">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <input type="text" name="reason" required placeholder="Override reason" class="px-2 py-1 rounded-lg border border-stone-200 text-[11px] w-36 focus:outline-none focus:border-amber-400">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100 text-[11px] font-semibold">
-                      Override Limit
+                      Override Limit &amp; Clear Phone Attempts
                     </button>
                   </form>
                 </td>

@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/booking"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
@@ -520,5 +521,49 @@ func TestRespondDomainOrInternalError_HidesNonDomainErrors(t *testing.T) {
 	}
 	if !strings.Contains(recBad.Body.String(), "M-Pesa receipt is required") {
 		t.Errorf("expected domain error message, got: %s", recBad.Body.String())
+	}
+}
+
+func TestOverridePaymentLimit_RequiresTypedReason(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+
+	bookingID := uuid.New()
+	for _, rawReason := range []string{"", "   \t\n  "} {
+		form := url.Values{}
+		form.Set("reason", rawReason)
+
+		req := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/override-payment-limit", bookingID), strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID:    adminUser.ID,
+			Role:  "admin",
+			Email: adminUser.Email,
+		}))
+		rec := httptest.NewRecorder()
+
+		adminHandler.OverridePaymentLimit(rec, req)
+
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected HTTP 400 for blank reason %q, got %d: %s", rawReason, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "a typed override reason is required") {
+			t.Errorf("expected domain error message for blank reason %q, got: %s", rawReason, rec.Body.String())
+		}
+	}
+
+	var auditCount int
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_log WHERE action = 'payment_limit_override' AND after->>'booking_id' = $1", bookingID.String()).Scan(&auditCount); err != nil {
+		t.Fatalf("query audit_log: %v", err)
+	}
+	if auditCount != 0 {
+		t.Errorf("expected 0 audit rows when override reason is blank, got %d", auditCount)
 	}
 }

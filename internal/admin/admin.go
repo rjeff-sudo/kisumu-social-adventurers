@@ -524,6 +524,16 @@ func (h *Handler) OverridePaymentLimit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := r.ParseForm(); err != nil {
+		h.respondDomainOrInternalError(w, r, domainErr("invalid form submission"), "Invalid form submission")
+		return
+	}
+	reason := strings.TrimSpace(r.FormValue("reason"))
+	if reason == "" {
+		h.respondDomainOrInternalError(w, r, domainErr("a typed override reason is required"), "Override reason is required")
+		return
+	}
+
 	clientIP := httpx.ClientIP(r)
 	now := time.Now()
 
@@ -565,6 +575,7 @@ func (h *Handler) OverridePaymentLimit(w http.ResponseWriter, r *http.Request) {
 			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "payment_limit_override", "booking", bkg.Reference, nil, map[string]any{
 				"booking_id": bkg.ID.String(),
 				"status":     bkg.Status,
+				"reason":     reason,
 			}, clientIP); err != nil {
 				return fmt.Errorf("audit payment limit override: %w", err)
 			}

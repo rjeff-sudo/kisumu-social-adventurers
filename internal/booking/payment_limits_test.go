@@ -128,7 +128,10 @@ func TestStartPayment_BookingThreeFinalFailuresLockout_And_NonFinalExcluded(t *t
 
 	// Admin override on attention page unblocks immediately and records audit log
 	adminUser := createBookingTestAdmin(ctx, t, database)
-	reqOv := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/override-payment-limit", bkg.ID), nil)
+	ovForm := url.Values{}
+	ovForm.Set("reason", "Customer called support after SIM swap")
+	reqOv := httptest.NewRequest("POST", fmt.Sprintf("/admin/bookings/%s/override-payment-limit", bkg.ID), strings.NewReader(ovForm.Encode()))
+	reqOv.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	reqOv = reqOv.WithContext(context.WithValue(reqOv.Context(), httpx.UserKey, &httpx.UserContext{ID: adminUser.ID, Role: "admin", Email: adminUser.Email}))
 	recOv := httptest.NewRecorder()
 	adminHandler.OverridePaymentLimit(recOv, reqOv)
@@ -137,8 +140,8 @@ func TestStartPayment_BookingThreeFinalFailuresLockout_And_NonFinalExcluded(t *t
 	}
 
 	var auditCount int
-	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_log WHERE action = 'payment_limit_override' AND entity_id = $1", bkg.Reference).Scan(&auditCount); err != nil || auditCount != 1 {
-		t.Errorf("expected 1 payment_limit_override audit row, got %d (err=%v)", auditCount, err)
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_log WHERE action = 'payment_limit_override' AND entity_id = $1 AND after->>'reason' = $2", bkg.Reference, "Customer called support after SIM swap").Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Errorf("expected 1 payment_limit_override audit row with reason, got %d (err=%v)", auditCount, err)
 	}
 
 	// After override, StartPayment succeeds
