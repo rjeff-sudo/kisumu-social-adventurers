@@ -10,6 +10,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -448,15 +449,19 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimPrefix(r.URL.Path, "/pay/")
-	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
-	if err != nil {
-		http.NotFound(w, r)
+	user := auth.CurrentUser(r)
+	if user == nil {
+		next := auth.SanitizeReturnPath(r.URL.RequestURI())
+		if next == "" {
+			next = "/account"
+		}
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}
 
-	user := auth.CurrentUser(r)
-	if user == nil || user.ID != booking.UserID {
-		http.NotFound(w, r)
+	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
+	if err != nil || user.ID != booking.UserID {
+		h.engine.RenderError(w, r, http.StatusNotFound, "Booking Not Found", "We could not find that booking reference.")
 		return
 	}
 

@@ -877,3 +877,36 @@ func TestResetHardening_EmptyBaseURL_NoEmailLog_PasswordBounds_EmailRateLimit_Ch
 		}
 	})
 }
+
+func TestLoginRedirect_SafePathAccepted_ExternalRejected(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	cfg := &config.Config{AppBaseURL: "https://test.example.com", AppEnv: "development"}
+	notifySvc := notify.NewService(database.Queries, cfg)
+	authSvc := auth.NewService(database.Queries, "ksa_session", false)
+	handler := auth.NewHandler(authSvc, database, engine, notifySvc, cfg.AppBaseURL)
+
+	user := createTestUser(ctx, t, database)
+
+	// 1. Safe same-site path redirects back to /tickets/KSA-ABC123
+	form1 := url.Values{"email": {user.Email}, "password": {"InitialPassword123!"}, "next": {"/tickets/KSA-ABC123"}}
+	req1 := httptest.NewRequest("POST", "/login", strings.NewReader(form1.Encode()))
+	req1.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec1 := httptest.NewRecorder()
+	handler.SubmitLogin(rec1, req1)
+	if rec1.Code != http.StatusSeeOther || rec1.Header().Get("Location") != "/tickets/KSA-ABC123" {
+		t.Fatalf("expected redirect to /tickets/KSA-ABC123, got %d loc=%q", rec1.Code, rec1.Header().Get("Location"))
+	}
+
+	// 2. External open-redirect URL is rejected and falls back to /account
+	form2 := url.Values{"email": {user.Email}, "password": {"InitialPassword123!"}, "next": {"https://evil.example.com/phish"}}
+	req2 := httptest.NewRequest("POST", "/login", strings.NewReader(form2.Encode()))
+	req2.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec2 := httptest.NewRecorder()
+	handler.SubmitLogin(rec2, req2)
+	if rec2.Code != http.StatusSeeOther || rec2.Header().Get("Location") != "/account" {
+		t.Fatalf("expected external next URL rejected -> /account, got %d loc=%q", rec2.Code, rec2.Header().Get("Location"))
+	}
+}

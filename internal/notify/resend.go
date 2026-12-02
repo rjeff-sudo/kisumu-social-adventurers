@@ -3,6 +3,7 @@ package notify
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,7 +13,13 @@ import (
 	"strings"
 	"time"
 
+	qrcode "github.com/skip2/go-qrcode"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+)
+
+const (
+	maxQRAttachmentBytes    = 64 * 1024
+	maxTotalAttachmentBytes = 1024 * 1024
 )
 
 // EmailSender delivers an email notification.
@@ -50,12 +57,19 @@ func (c *ResendClient) SetHTTPClient(client *http.Client) {
 	c.httpClient = client
 }
 
+type resendAttachment struct {
+	Filename  string `json:"filename"`
+	Content   string `json:"content"`
+	ContentID string `json:"content_id,omitempty"`
+}
+
 type resendRequest struct {
-	From    string   `json:"from"`
-	To      []string `json:"to"`
-	Subject string   `json:"subject"`
-	HTML    string   `json:"html,omitempty"`
-	Text    string   `json:"text,omitempty"`
+	From        string             `json:"from"`
+	To          []string           `json:"to"`
+	Subject     string             `json:"subject"`
+	HTML        string             `json:"html,omitempty"`
+	Text        string             `json:"text,omitempty"`
+	Attachments []resendAttachment `json:"attachments,omitempty"`
 }
 
 // SendEmail delivers a notification via Resend.
@@ -67,14 +81,18 @@ func (c *ResendClient) SendEmail(ctx context.Context, n gen.Notification) error 
 		return errors.New("recipient address is empty")
 	}
 
-	subject, htmlBody, textBody := renderNotificationEmail(n.Kind, n.Payload)
+	subject, htmlBody, textBody, attachments, err := renderNotificationEmail(n.Kind, n.Payload)
+	if err != nil {
+		return fmt.Errorf("render notification email: %w", err)
+	}
 
 	reqPayload := resendRequest{
-		From:    c.from,
-		To:      []string{n.ToAddress},
-		Subject: subject,
-		HTML:    htmlBody,
-		Text:    textBody,
+		From:        c.from,
+		To:          []string{n.ToAddress},
+		Subject:     subject,
+		HTML:        htmlBody,
+		Text:        textBody,
+		Attachments: attachments,
 	}
 
 	jsonBytes, err := json.Marshal(reqPayload)
@@ -118,8 +136,8 @@ func (c *ResendClient) SendEmail(ctx context.Context, n gen.Notification) error 
 	return nil
 }
 
-// renderNotificationEmail formats subject, HTML and plain-text body for a notification.
-func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody, textBody string) {
+// renderNotificationEmail formats subject, HTML, plain-text body, and inline attachments for a notification.
+func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody, textBody string, attachments []resendAttachment, err error) {
 	var p map[string]any
 	if len(payloadRaw) > 0 {
 		_ = json.Unmarshal(payloadRaw, &p)
@@ -152,19 +170,92 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 	case "booking_confirmed":
 		ref := getStr("reference")
 		title := getStr("event_title")
+		eventDate := getStr("event_date")
+		meetingPoint := getStr("meeting_point")
 		seats := getInt("seats")
 		total := getInt("total_kes")
 		ticketsURL := getStr("tickets_url")
 
 		subject = fmt.Sprintf("Booking Confirmed: %s (%s)", title, ref)
-		textBody = fmt.Sprintf(
-			"Hello,\n\nYour booking for %s is confirmed!\n\nReference: %s\nSeats Reserved: %d\nTotal Paid: KES %d\n\nYou can view and download your tickets here:\n%s\n\nThank you for choosing Kisumu Social Adventures!",
-			title, ref, seats, total, ticketsURL,
-		)
-		htmlBody = fmt.Sprintf(
-			"<p>Hello,</p><p>Your booking for <strong>%s</strong> is confirmed!</p><p><strong>Reference:</strong> %s<br><strong>Seats:</strong> %d<br><strong>Total Paid:</strong> KES %d</p><p><a href=\"%s\">Click here to view and download your tickets</a>.</p><p>Kisumu Social Adventures</p>",
-			html.EscapeString(title), html.EscapeString(ref), seats, total, html.EscapeString(ticketsURL),
-		)
+
+		var textBuf strings.Builder
+		fmt.Fprintf(&textBuf, "Hello,\n\nYour booking for %s is confirmed!\n\nReference: %s\nEvent: %s\n", title, ref, title)
+		if eventDate != "" {
+			fmt.Fprintf(&textBuf, "Date: %s\n", eventDate)
+		}
+		if meetingPoint != "" {
+			fmt.Fprintf(&textBuf, "Meeting Point: %s\n", meetingPoint)
+		}
+		fmt.Fprintf(&textBuf, "Seats Reserved: %d\nTotal Paid: KES %d\n", seats, total)
+
+		var htmlBuf strings.Builder
+		fmt.Fprintf(&htmlBuf, "<p>Hello,</p><p>Your booking for <strong>%s</strong> is confirmed!</p>", html.EscapeString(title))
+		fmt.Fprintf(&htmlBuf, "<p><strong>Reference:</strong> %s<br><strong>Event:</strong> %s<br>", html.EscapeString(ref), html.EscapeString(title))
+		if eventDate != "" {
+			fmt.Fprintf(&htmlBuf, "<strong>Date:</strong> %s<br>", html.EscapeString(eventDate))
+		}
+		if meetingPoint != "" {
+			fmt.Fprintf(&htmlBuf, "<strong>Meeting Point:</strong> %s<br>", html.EscapeString(meetingPoint))
+		}
+		fmt.Fprintf(&htmlBuf, "<strong>Seats:</strong> %d<br><strong>Total Paid:</strong> KES %d</p>", seats, total)
+
+		if rawTickets, ok := p["tickets"].([]any); ok && len(rawTickets) > 0 {
+			safeRef := strings.Map(func(r rune) rune {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' {
+					return r
+				}
+				return '-'
+			}, ref)
+			if safeRef == "" {
+				safeRef = "booking"
+			}
+			totalAttachBytes := 0
+			for _, item := range rawTickets {
+				m, ok := item.(map[string]any)
+				if !ok {
+					continue
+				}
+				code, _ := m["code"].(string)
+				if code == "" {
+					continue
+				}
+				seatNo := int64(1)
+				if f, ok := m["seat_no"].(float64); ok && f > 0 {
+					seatNo = int64(f)
+				}
+				pngBytes, qrErr := qrcode.Encode(code, qrcode.Medium, 256)
+				if qrErr != nil {
+					return "", "", "", nil, fmt.Errorf("encode ticket qr seat %d: %w", seatNo, qrErr)
+				}
+				if len(pngBytes) > maxQRAttachmentBytes {
+					return "", "", "", nil, fmt.Errorf("qr attachment for seat %d exceeds %d byte cap", seatNo, maxQRAttachmentBytes)
+				}
+				if totalAttachBytes+len(pngBytes) > maxTotalAttachmentBytes {
+					return "", "", "", nil, fmt.Errorf("total email attachments exceed %d byte cap", maxTotalAttachmentBytes)
+				}
+				totalAttachBytes += len(pngBytes)
+
+				cid := fmt.Sprintf("ticket-%s-seat-%d", safeRef, seatNo)
+				filename := fmt.Sprintf("ticket-%s-seat-%d.png", safeRef, seatNo)
+				attachments = append(attachments, resendAttachment{
+					Filename:  filename,
+					Content:   base64.StdEncoding.EncodeToString(pngBytes),
+					ContentID: cid,
+				})
+
+				fmt.Fprintf(&textBuf, "\nSeat %d: QR ticket attached (%s)\n", seatNo, filename)
+				fmt.Fprintf(&htmlBuf, "<div style=\"margin:16px 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;\"><p style=\"margin:0 0 8px 0;\"><strong>Seat %d</strong></p><img src=\"cid:%s\" alt=\"Ticket QR Code Seat %d\" width=\"200\" height=\"200\" style=\"display:block;\" /></div>", seatNo, html.EscapeString(cid), seatNo)
+			}
+		}
+
+		if ticketsURL != "" {
+			fmt.Fprintf(&textBuf, "\nView on the website:\n%s\n", ticketsURL)
+			fmt.Fprintf(&htmlBuf, "<p><a href=\"%s\">View on the website</a></p>", html.EscapeString(ticketsURL))
+		}
+		textBuf.WriteString("\nThank you for choosing Kisumu Social Adventures!")
+		htmlBuf.WriteString("<p>Kisumu Social Adventures</p>")
+		textBody = textBuf.String()
+		htmlBody = htmlBuf.String()
 
 	case "booking_cancelled":
 		ref := getStr("reference")
@@ -277,5 +368,5 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		htmlBody = fmt.Sprintf("<p>Hello,</p><p>%s</p><p>Kisumu Social Adventures</p>", html.EscapeString(msg))
 	}
 
-	return subject, htmlBody, textBody
+	return subject, htmlBody, textBody, attachments, nil
 }

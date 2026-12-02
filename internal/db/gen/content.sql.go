@@ -1265,7 +1265,7 @@ UPDATE notifications SET
   attempts = attempts + 1,
   next_attempt_at = now() + (interval '1 minute' * (attempts + 1) * (attempts + 1)),
   last_error = $2,
-  payload = CASE WHEN attempts + 1 >= $1::int THEN payload - 'reset_url' - 'verify_url' ELSE payload END
+  payload = CASE WHEN attempts + 1 >= $1::int THEN payload - 'reset_url' - 'verify_url' - 'tickets' - 'qr_codes' ELSE payload END
 WHERE id = $3
 `
 
@@ -1284,7 +1284,7 @@ const markNotificationSent = `-- name: MarkNotificationSent :exec
 UPDATE notifications SET
   status = 'sent',
   sent_at = now(),
-  payload = payload - 'reset_url' - 'verify_url'
+  payload = payload - 'reset_url' - 'verify_url' - 'tickets' - 'qr_codes'
 WHERE id = $1
 `
 

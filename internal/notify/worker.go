@@ -2,6 +2,7 @@ package notify
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +11,23 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 )
+
+func sanitizePayloadForLog(raw []byte) string {
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return fmt.Sprint(httpx.SanitizeValue(string(raw)))
+	}
+	for _, k := range []string{"tickets", "qr_codes", "tickets_url", "reset_url", "verify_url"} {
+		if _, ok := m[k]; ok {
+			m[k] = "[redacted]"
+		}
+	}
+	cleaned, err := json.Marshal(m)
+	if err != nil {
+		return "[redacted]"
+	}
+	return fmt.Sprint(httpx.SanitizeValue(string(cleaned)))
+}
 
 // StartWorker runs the background notification delivery worker.
 func (s *Service) StartWorker(ctx context.Context, pollInterval time.Duration) {
@@ -100,7 +118,7 @@ func (s *Service) sendEmail(ctx context.Context, n gen.Notification) error {
 			"to", n.ToAddress,
 			"kind", n.Kind,
 			"from", s.cfg.EmailFrom,
-			"payload", httpx.SanitizeValue(string(n.Payload)),
+			"payload", sanitizePayloadForLog(n.Payload),
 		)
 		return nil
 	}

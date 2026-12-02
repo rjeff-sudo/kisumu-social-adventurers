@@ -222,6 +222,11 @@ type PageData struct {
 }
 
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, data PageData) {
+	e.RenderStatus(w, r, http.StatusOK, pageKey, data)
+}
+
+// RenderStatus renders a page using the site layout with an explicit HTTP status code.
+func (e *Engine) RenderStatus(w http.ResponseWriter, r *http.Request, status int, pageKey string, data PageData) {
 	if e.isDev {
 		_ = e.loadTemplates()
 	}
@@ -251,5 +256,18 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, 
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if status != http.StatusOK {
+		w.WriteHeader(status)
+	}
 	_, _ = buf.WriteTo(w)
+}
+
+// RenderError renders a styled error page using the normal site layout (never a blank page).
+func (e *Engine) RenderError(w http.ResponseWriter, r *http.Request, status int, title, message string) {
+	e.RenderStatus(w, r, status, "error", PageData{
+		Title: title,
+		Data: map[string]any{
+			"Message": message,
+		},
+	})
 }

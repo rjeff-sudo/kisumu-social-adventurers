@@ -1355,7 +1355,12 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		if h.notify != nil && newBookingStatus == "confirmed" {
 			user, _ := q.GetUserByID(r.Context(), booking.UserID)
 			event, _ := q.GetEventByID(r.Context(), booking.EventID)
-			h.notify.SendBookingConfirmed(r.Context(), booking.UserID, user.Email, payment.Phone, booking.Reference, event.Title, int(booking.Seats), newPaidKes)
+			finalTickets, _ := q.GetTicketsForBooking(r.Context(), booking.ID)
+			qrTickets := make([]notify.TicketQRInfo, 0, len(finalTickets))
+			for _, t := range finalTickets {
+				qrTickets = append(qrTickets, notify.TicketQRInfo{SeatNo: t.SeatNo, Code: t.Code})
+			}
+			h.notify.SendBookingConfirmed(r.Context(), booking.UserID, user.Email, payment.Phone, booking.Reference, event.Title, event.StartsAt, event.MeetingPoint, int(booking.Seats), newPaidKes, qrTickets)
 		}
 
 		return nil

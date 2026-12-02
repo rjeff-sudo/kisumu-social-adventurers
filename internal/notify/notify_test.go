@@ -3,8 +3,10 @@ package notify
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -608,4 +611,119 @@ func TestNotificationWorker_ScrubsResetURLOnSendAndDead(t *testing.T) {
 			t.Fatalf("token leaked in DB payload after dead failure: %s", string(payloadRaw))
 		}
 	})
+}
+
+func TestBookingConfirmedEmail_EmbedsPerSeatQRAndScrubsAfterSend(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+
+	var captured resendRequest
+	resendServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(body, &captured)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"id":"em_qr_test_123"}`))
+	}))
+	defer resendServer.Close()
+
+	cfg := &config.Config{
+		AppBaseURL:    "https://kisumusocialadventures.co.ke",
+		EmailFrom:     "tickets@kisumusocialadventures.co.ke",
+		EmailProvider: "resend",
+		EmailAPIKey:   "re_test_key_qr",
+	}
+	client := NewResendClient(cfg.EmailAPIKey, cfg.EmailFrom)
+	client.SetBaseURL(resendServer.URL)
+	client.SetHTTPClient(resendServer.Client())
+
+	svc := NewService(database.Queries, cfg)
+	svc.SetEmailSender(client)
+
+	phone := testutil.NextPhone()
+	email := testutil.NextEmail("qrmember")
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: email, PasswordHash: "hash", FullName: "QR Member", Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	ref := testutil.NextBookingRef()
+	code1 := fmt.Sprintf("KSA1:%s", strings.Repeat("a1", 24))
+	code2 := fmt.Sprintf("KSA1:%s", strings.Repeat("b2", 24))
+
+	// QR payload codes contain no personal data (no name, email, phone, or booking ref)
+	for _, code := range []string{code1, code2} {
+		if strings.Contains(code, email) || strings.Contains(code, phone) || strings.Contains(code, "QR Member") || strings.Contains(code, ref) {
+			t.Fatalf("ticket code %q unexpectedly contains personal data or booking ref", code)
+		}
+	}
+
+	startsAt := time.Date(2026, 12, 20, 9, 30, 0, 0, time.FixedZone("EAT", 3*3600))
+	svc.SendBookingConfirmed(ctx, u.ID, email, "", ref, "Dunga Sunset Cruise", startsAt, "Dunga Pier Main Gate", 2, 5000, []TicketQRInfo{
+		{SeatNo: 1, Code: code1},
+		{SeatNo: 2, Code: code2},
+	})
+
+	// Prioritize email notification and dispatch
+	if _, err := database.Pool.Exec(ctx, "UPDATE notifications SET next_attempt_at = now() - interval '1 year' WHERE to_address = $1", email); err != nil {
+		t.Fatalf("prioritize email: %v", err)
+	}
+	svc.dispatchDue(ctx)
+
+	// 1. Verify HTML & text contain booking metadata + fallback website link + NO data: URI
+	if strings.Contains(captured.HTML, "data:image") {
+		t.Errorf("email HTML must not use data: URIs for Gmail compatibility")
+	}
+	for _, mustContain := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Seat 1", "Seat 2", "View on the website", fmt.Sprintf("cid:ticket-%s-seat-1", ref), fmt.Sprintf("cid:ticket-%s-seat-2", ref)} {
+		if !strings.Contains(captured.HTML, mustContain) {
+			t.Errorf("expected email HTML to contain %q, got: %s", mustContain, captured.HTML)
+		}
+	}
+	for _, mustText := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Seat 1", "Seat 2"} {
+		if !strings.Contains(captured.Text, mustText) {
+			t.Errorf("expected email text to contain %q", mustText)
+		}
+	}
+
+	// 2. Verify 2 PNG attachments with matching Content-IDs and valid PNG headers
+	if len(captured.Attachments) != 2 {
+		t.Fatalf("expected 2 QR attachments, got %d", len(captured.Attachments))
+	}
+	for idx, att := range captured.Attachments {
+		expectedCID := fmt.Sprintf("ticket-%s-seat-%d", ref, idx+1)
+		if att.ContentID != expectedCID {
+			t.Errorf("attachment %d expected content_id %q, got %q", idx, expectedCID, att.ContentID)
+		}
+		pngData, err := base64.StdEncoding.DecodeString(att.Content)
+		if err != nil {
+			t.Fatalf("decode attachment %d base64: %v", idx, err)
+		}
+		if len(pngData) < 8 || string(pngData[:4]) != "\x89PNG" {
+			t.Errorf("attachment %d is not a valid PNG (len=%d)", idx, len(pngData))
+		}
+		if len(pngData) > maxQRAttachmentBytes {
+			t.Errorf("attachment %d exceeded byte cap: %d", idx, len(pngData))
+		}
+	}
+
+	// 3. Verify stored notification payload was scrubbed of ticket codes after sending
+	var status string
+	var storedPayload []byte
+	if err := database.Pool.QueryRow(ctx, "SELECT status, payload FROM notifications WHERE to_address = $1 AND kind = 'booking_confirmed'", email).Scan(&status, &storedPayload); err != nil {
+		t.Fatalf("query sent notification: %v", err)
+	}
+	if status != "sent" {
+		t.Errorf("expected status 'sent', got %s", status)
+	}
+	if strings.Contains(string(storedPayload), code1) || strings.Contains(string(storedPayload), code2) || strings.Contains(string(storedPayload), `"tickets"`) {
+		t.Errorf("expected ticket codes scrubbed from sent notification payload, got: %s", string(storedPayload))
+	}
+
+	// 4. Verify dev log sanitizer strips tickets & ticket URLs
+	sanitized := sanitizePayloadForLog([]byte(fmt.Sprintf(`{"tickets":[{"seat_no":1,"code":%q}],"tickets_url":"https://kisumusocialadventures.co.ke/tickets/%s"}`, code1, ref)))
+	if strings.Contains(sanitized, code1) || strings.Contains(sanitized, "/tickets/") {
+		t.Errorf("expected log sanitizer to redact ticket codes and URLs, got: %s", sanitized)
+	}
+	_ = uuid.Nil
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -88,26 +89,59 @@ func (s *Service) Queue(ctx context.Context, kind, channel string, userID *uuid.
 	return nil
 }
 
-// SendBookingConfirmed queues confirmation notifications via Email and SMS.
-func (s *Service) SendBookingConfirmed(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, seats int, totalKes int32) {
-	payload := map[string]any{
-		"reference":   reference,
-		"event_title": eventTitle,
-		"seats":       seats,
-		"total_kes":   totalKes,
-		"tickets_url": fmt.Sprintf("%s/tickets/%s", s.cfg.AppBaseURL, reference),
+// TicketQRInfo carries a single seat number and its unguessable ticket code for email QR embedding.
+type TicketQRInfo struct {
+	SeatNo int16  `json:"seat_no"`
+	Code   string `json:"code"`
+}
+
+// SendBookingConfirmed queues confirmation notifications via Email (with per-seat QR info) and SMS.
+func (s *Service) SendBookingConfirmed(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, eventStartsAt time.Time, meetingPoint string, seats int, totalKes int32, tickets []TicketQRInfo) {
+	loc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+	eventDateStr := ""
+	if !eventStartsAt.IsZero() {
+		eventDateStr = eventStartsAt.In(loc).Format("Mon 02 Jan 2006, 3:04 PM")
+	}
+
+	ticketsURL := ""
+	if s.cfg != nil && s.cfg.AppBaseURL != "" {
+		ticketsURL = fmt.Sprintf("%s/tickets/%s", strings.TrimRight(s.cfg.AppBaseURL, "/"), reference)
+	}
+
+	smsPayload := map[string]any{
+		"reference":     reference,
+		"event_title":   eventTitle,
+		"event_date":    eventDateStr,
+		"meeting_point": meetingPoint,
+		"seats":         seats,
+		"total_kes":     totalKes,
+		"tickets_url":   ticketsURL,
+	}
+
+	emailPayload := map[string]any{
+		"reference":     reference,
+		"event_title":   eventTitle,
+		"event_date":    eventDateStr,
+		"meeting_point": meetingPoint,
+		"seats":         seats,
+		"total_kes":     totalKes,
+		"tickets_url":   ticketsURL,
+		"tickets":       tickets,
 	}
 
 	// Queue Email
 	if email != "" {
 		emailDedupe := fmt.Sprintf("email:booking_confirmed:%s", reference)
-		_ = s.Queue(ctx, "booking_confirmed", "email", &userID, email, payload, emailDedupe)
+		_ = s.Queue(ctx, "booking_confirmed", "email", &userID, email, emailPayload, emailDedupe)
 	}
 
 	// Queue SMS
 	if phone != "" {
 		smsDedupe := fmt.Sprintf("sms:booking_confirmed:%s", reference)
-		_ = s.Queue(ctx, "booking_confirmed", "sms", &userID, phone, payload, smsDedupe)
+		_ = s.Queue(ctx, "booking_confirmed", "sms", &userID, phone, smsPayload, smsDedupe)
 	}
 }
 

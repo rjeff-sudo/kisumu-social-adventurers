@@ -72,3 +72,25 @@ func TestNormalizePhone(t *testing.T) {
 		}
 	}
 }
+
+func TestSanitizeReturnPath(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"/tickets/KSA-ABC123", "/tickets/KSA-ABC123"},
+		{"/account", "/account"},
+		{"/book/lake-cruise?plan=instalment", "/book/lake-cruise?plan=instalment"},
+		{"https://evil.com/tickets/KSA-ABC123", ""},
+		{"http://evil.com", ""},
+		{"//evil.com/tickets", ""},
+		{`/\evil.com`, ""},
+		{"javascript:alert(1)", ""},
+		{"", ""},
+	}
+	for _, tc := range tests {
+		if got := SanitizeReturnPath(tc.input); got != tc.want {
+			t.Errorf("SanitizeReturnPath(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}

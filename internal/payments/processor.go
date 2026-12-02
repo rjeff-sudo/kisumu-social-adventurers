@@ -594,7 +594,12 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 			event, _ := q.GetEventByID(ctx, booking.EventID)
 
 			if p.notify != nil {
-				p.notify.SendBookingConfirmed(ctx, booking.UserID, user.Email, input.PhonePaid, booking.Reference, event.Title, int(booking.Seats), newPaidKes)
+				finalTickets, _ := q.GetTicketsForBooking(ctx, booking.ID)
+				qrTickets := make([]notify.TicketQRInfo, 0, len(finalTickets))
+				for _, t := range finalTickets {
+					qrTickets = append(qrTickets, notify.TicketQRInfo{SeatNo: t.SeatNo, Code: t.Code})
+				}
+				p.notify.SendBookingConfirmed(ctx, booking.UserID, user.Email, input.PhonePaid, booking.Reference, event.Title, event.StartsAt, event.MeetingPoint, int(booking.Seats), newPaidKes, qrTickets)
 			}
 
 			if p.audit != nil {

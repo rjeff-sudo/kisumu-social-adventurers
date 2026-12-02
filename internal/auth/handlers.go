@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -47,6 +48,29 @@ func NewHandler(auth *Service, database *db.DB, engine *web.Engine, notify *noti
 
 func (h *Handler) SetSessionRevokerForTest(fn func(ctx context.Context, q *gen.Queries, userID uuid.UUID) error) {
 	h.revokeSessions = fn
+}
+
+// SanitizeReturnPath ensures post-login/register redirects only target same-site relative paths
+// and rejects open redirects (external schemes, protocol-relative //, backslashes, or control characters).
+func SanitizeReturnPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.ContainsAny(s, "\\\r\n\t") {
+		return ""
+	}
+	if !strings.HasPrefix(s, "/") || strings.HasPrefix(s, "//") {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.User != nil {
+		return ""
+	}
+	if !strings.HasPrefix(u.Path, "/") || strings.HasPrefix(u.Path, "//") {
+		return ""
+	}
+	return u.RequestURI()
 }
 
 func (h *Handler) ShowRegister(w http.ResponseWriter, r *http.Request) {
@@ -174,8 +198,8 @@ func (h *Handler) SubmitRegister(w http.ResponseWriter, r *http.Request) {
 		h.auth.SetSessionCookie(w, token, 86400*30)
 	}
 
-	next := r.FormValue("next")
-	if next != "" && strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+	next := SanitizeReturnPath(r.FormValue("next"))
+	if next != "" {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
@@ -183,14 +207,19 @@ func (h *Handler) SubmitRegister(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowLogin(w http.ResponseWriter, r *http.Request) {
+	safeNext := SanitizeReturnPath(r.URL.Query().Get("next"))
 	if CurrentUser(r) != nil {
+		if safeNext != "" {
+			http.Redirect(w, r, safeNext, http.StatusSeeOther)
+			return
+		}
 		http.Redirect(w, r, "/account", http.StatusSeeOther)
 		return
 	}
 	h.engine.Render(w, r, "auth/login", web.PageData{
 		Title:     "Log In | Kisumu Social Adventures",
 		ActiveNav: "login",
-		Data:      map[string]string{"Next": r.URL.Query().Get("next")},
+		Data:      map[string]string{"Next": safeNext},
 	})
 }
 
@@ -202,7 +231,7 @@ func (h *Handler) SubmitLogin(w http.ResponseWriter, r *http.Request) {
 
 	email := strings.ToLower(strings.TrimSpace(r.FormValue("email")))
 	password := r.FormValue("password")
-	next := r.FormValue("next")
+	next := SanitizeReturnPath(r.FormValue("next"))
 
 	user, err := h.q.GetUserByEmail(r.Context(), email)
 	if err != nil {
@@ -267,7 +296,7 @@ func (h *Handler) SubmitLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if next != "" && strings.HasPrefix(next, "/") && !strings.HasPrefix(next, "//") {
+	if next != "" {
 		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}

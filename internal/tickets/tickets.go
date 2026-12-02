@@ -2,6 +2,7 @@ package tickets
 
 import (
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -28,15 +29,24 @@ func NewHandler(database *db.DB, engine *web.Engine, audit *audit.Service) *Hand
 
 func (h *Handler) ShowTickets(w http.ResponseWriter, r *http.Request) {
 	ref := strings.TrimPrefix(r.URL.Path, "/tickets/")
-	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
-	if err != nil {
-		http.NotFound(w, r)
+	user := auth.CurrentUser(r)
+	if user == nil {
+		next := auth.SanitizeReturnPath(r.URL.RequestURI())
+		if next == "" {
+			next = "/account"
+		}
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
 		return
 	}
 
-	user := auth.CurrentUser(r)
-	if user == nil || (user.ID != booking.UserID && user.Role != "admin" && user.Role != "staff") {
-		http.NotFound(w, r)
+	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
+	if err != nil {
+		h.engine.RenderError(w, r, http.StatusNotFound, "Tickets Not Found", "We could not find tickets for that booking reference.")
+		return
+	}
+
+	if user.ID != booking.UserID && user.Role != "admin" && user.Role != "staff" {
+		h.engine.RenderError(w, r, http.StatusNotFound, "Tickets Not Found", "We could not find tickets for that booking reference.")
 		return
 	}
 
