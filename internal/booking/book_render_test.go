@@ -324,3 +324,74 @@ func TestRenderAllMemberPages(t *testing.T) {
 		})
 	}
 }
+
+func TestAccountBookings_MixedActiveAndCompactPast(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	handler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+
+	user, _ := createBookingTestMemberAndEvent(ctx, t, database, 2000, false)
+
+	statuses := []string{"confirmed", "pending_payment", "reserved", "expired", "cancelled", "refunded"}
+	refs := make(map[string]string, len(statuses))
+	for _, st := range statuses {
+		_, ev := createBookingTestMemberAndEvent(ctx, t, database, 2500, st == "reserved")
+		ref := testutil.NextBookingRef()
+		refs[st] = ref
+		plan := "full"
+		if st == "reserved" {
+			plan = "instalment"
+		}
+		b, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference: ref, UserID: user.ID, EventID: ev.ID, Seats: 1,
+			UnitPriceKes: 2500, TotalKes: 2500,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+			Plan:      plan, TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking %s: %v", st, err)
+		}
+		switch st {
+		case "confirmed":
+			_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: b.ID, Status: "confirmed", PaidKes: 2500})
+		case "reserved":
+			_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: b.ID, Status: "reserved", PaidKes: 1250})
+		case "expired", "cancelled", "refunded":
+			_, _ = database.Queries.UpdateBookingStatus(ctx, gen.UpdateBookingStatusParams{ID: b.ID, Status: st})
+		}
+	}
+
+	req := withMemberCtx(httptest.NewRequest("GET", "/account", nil), user)
+	rec := httptest.NewRecorder()
+	handler.AccountBookings(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK on /account, got %d: %s", rec.Code, rec.Body.String())
+	}
+	assertNoTemplateError(t, "account mixed bookings", rec)
+
+	body := rec.Body.String()
+	for _, st := range statuses {
+		if !strings.Contains(body, refs[st]) {
+			t.Errorf("expected %s booking ref %s on account page", st, refs[st])
+		}
+	}
+	if !strings.Contains(body, "Past &amp; Expired Bookings") {
+		t.Errorf("expected compact Past & Expired Bookings section on account page")
+	}
+	// Active cards must appear before the compact Past & Expired section
+	pastIdx := strings.Index(body, "Past &amp; Expired Bookings")
+	if strings.Index(body, refs["confirmed"]) > pastIdx ||
+		strings.Index(body, refs["pending_payment"]) > pastIdx ||
+		strings.Index(body, refs["reserved"]) > pastIdx {
+		t.Errorf("expected active bookings before compact past section")
+	}
+	if strings.Index(body, refs["expired"]) < pastIdx ||
+		strings.Index(body, refs["cancelled"]) < pastIdx ||
+		strings.Index(body, refs["refunded"]) < pastIdx {
+		t.Errorf("expected finished bookings inside compact past section")
+	}
+}

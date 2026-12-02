@@ -1152,10 +1152,23 @@ func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var activeBookings []gen.ListBookingsByUserRow
+	var pastBookings []gen.ListBookingsByUserRow
+	for _, b := range bookings {
+		switch b.Status {
+		case "confirmed", "reserved", "pending_payment":
+			activeBookings = append(activeBookings, b)
+		default:
+			pastBookings = append(pastBookings, b)
+		}
+	}
+
 	h.engine.Render(w, r, "account/index", web.PageData{
 		Title: "My Account | Kisumu Social Adventures",
 		Data: map[string]any{
 			"Bookings":           bookings,
+			"ActiveBookings":     activeBookings,
+			"PastBookings":       pastBookings,
 			"Credits":            credits,
 			"TotalCreditBalance": totalCreditBalance,
 		},
