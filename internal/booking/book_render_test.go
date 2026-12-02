@@ -307,6 +307,20 @@ func TestRenderAllMemberPages(t *testing.T) {
 				t.Fatalf("page %s returned HTTP %d: %s", tc.name, rec.Code, rec.Body.String())
 			}
 			assertNoTemplateError(t, tc.name, rec)
+			body := rec.Body.String()
+			if strings.Contains(body, "/static/media/logo.png") {
+				t.Errorf("page %s still references deleted /static/media/logo.png", tc.name)
+			}
+			if tc.name == "terms" {
+				logoIdx := strings.Index(body, "/static/media/logo-adventures.png")
+				taglineIdx := strings.Index(body, "Escape. Explore. Connect.")
+				sec1Idx := strings.Index(body, "Membership Eligibility")
+				if logoIdx < 0 || taglineIdx < 0 || sec1Idx < 0 {
+					t.Errorf("terms page missing expected logo/tagline/section1 (logo=%d tagline=%d sec1=%d)", logoIdx, taglineIdx, sec1Idx)
+				} else if taglineIdx > sec1Idx {
+					t.Errorf("expected terms logo+tagline before Section 1, got tagline=%d sec1=%d", taglineIdx, sec1Idx)
+				}
+			}
 		})
 	}
 }
