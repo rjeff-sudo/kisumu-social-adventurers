@@ -43,6 +43,9 @@ go run ./cmd/seed
 
 ### 4. Build and Start Server
 ```bash
+# Rebuild minified Tailwind CSS (when template classes change)
+make css
+
 # Build binary
 go build -o bin/server ./cmd/web
 
