@@ -679,6 +679,84 @@ func TestRejectFlaggedPayment_QuerySuccessRequiresConfirmationAndLeavesTransacti
 	}
 }
 
+func TestRejectFlaggedPayment_PendingUnconfirmedRequiresStatementConfirmation(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+
+	auditSvc := audit.NewService(database.Queries)
+	adminHandler := admin.NewHandler(database, nil, auditSvc, nil, nil)
+	adminUser := createTestAdminUser(ctx, t, database)
+	memberUser := createTestMemberUser(ctx, t, database)
+
+	event, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: fmt.Sprintf("Unconfirmed Reject Event %d", testutil.NextSeq()), Slug: testutil.NextSlug("unconfirmed-reject"),
+		Category: "social", LocationName: "Kisumu Port", MeetingPoint: "Pier", PriceKes: 3000, Capacity: 20,
+		StartsAt: time.Now().Add(7 * 24 * time.Hour), Status: "published",
+		CreatedBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: event.ID, SeatsHeld: 1})
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: testutil.NextBookingRef(), UserID: memberUser.ID, EventID: event.ID, Seats: 1,
+		UnitPriceKes: 3000, TotalKes: 3000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan: "full", TermsVersion: memberUser.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	coID := testutil.NextCheckoutID("UNCONF")
+	pmt, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: bkg.ID, AmountKes: 3000, Phone: *memberUser.Phone, CheckoutRequestID: &coID,
+	})
+	if err != nil {
+		t.Fatalf("create payment: %v", err)
+	}
+	flagReason := payments.FlagReasonPendingUnconfirmed
+	_, _ = database.Queries.UpdatePaymentStatus(ctx, gen.UpdatePaymentStatusParams{
+		ID: pmt.ID, Status: "flagged", FlaggedReason: &flagReason,
+	})
+
+	ctxWithUser := context.WithValue(context.Background(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email,
+	})
+
+	// 1. Without statement_confirm -> 400 and payment remains flagged
+	formNoConfirm := url.Values{"reason": {"No confirmation yet"}}
+	reqNoConfirm := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(formNoConfirm.Encode()))
+	reqNoConfirm.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqNoConfirm = reqNoConfirm.WithContext(ctxWithUser)
+	recNoConfirm := httptest.NewRecorder()
+	adminHandler.RejectFlaggedPayment(recNoConfirm, reqNoConfirm)
+	if recNoConfirm.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 without statement_confirm on FlagReasonPendingUnconfirmed, got %d: %s", recNoConfirm.Code, recNoConfirm.Body.String())
+	}
+	pStillFlagged, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if pStillFlagged.Status != "flagged" || pStillFlagged.ResolvedAt.Valid {
+		t.Fatalf("expected payment to remain unresolved flagged, got status=%s resolved=%v", pStillFlagged.Status, pStillFlagged.ResolvedAt)
+	}
+
+	// 2. With statement_confirm -> 303 and payment becomes failed
+	formOk := url.Values{
+		"reason":            {"Checked statement after 10m timeout"},
+		"statement_confirm": {"I checked the M-Pesa statement and no money was received"},
+	}
+	reqOk := httptest.NewRequest("POST", fmt.Sprintf("/admin/payments/%s/reject", pmt.ID), strings.NewReader(formOk.Encode()))
+	reqOk.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqOk = reqOk.WithContext(ctxWithUser)
+	recOk := httptest.NewRecorder()
+	adminHandler.RejectFlaggedPayment(recOk, reqOk)
+	if recOk.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 with statement_confirm, got %d: %s", recOk.Code, recOk.Body.String())
+	}
+	pDone, _ := database.Queries.GetPaymentByID(ctx, pmt.ID)
+	if pDone.Status != "failed" || !pDone.ResolvedAt.Valid {
+		t.Errorf("expected payment failed and resolved, got status=%s resolved=%v", pDone.Status, pDone.ResolvedAt)
+	}
+}
+
 func TestRejectFlaggedPayment_ReleaseFailureRollsBackCompletely(t *testing.T) {
 	database := getTestDB(t)
 	if database == nil {

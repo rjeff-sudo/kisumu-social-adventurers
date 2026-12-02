@@ -149,6 +149,26 @@ func TestRenderAdminAttentionPage_FlaggedPaymentCases(t *testing.T) {
 			t.Errorf("query-success row missing exact confirmation text")
 		}
 	})
+
+	t.Run("pending_unconfirmed_past_10m_reason", func(t *testing.T) {
+		unconfirmedReason := payments.FlagReasonPendingUnconfirmed
+		rec := renderAttention([]gen.ListFlaggedPaymentsAdminRow{
+			makeRow("KSA-10M01", &unconfirmedReason, nil, nil),
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected HTTP 200 rendering pending-unconfirmed row, got %d: %s", rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if !strings.Contains(body, unconfirmedReason) {
+			t.Errorf("expected reason %q in body", unconfirmedReason)
+		}
+		if !strings.Contains(body, `name="statement_confirm"`) {
+			t.Errorf("pending-unconfirmed row MUST contain statement_confirm checkbox")
+		}
+		if !strings.Contains(body, "I checked the M-Pesa statement and no money was received") {
+			t.Errorf("pending-unconfirmed row missing exact confirmation text")
+		}
+	})
 }
 
 func TestRenderAllAdminListPages_RealHandlerAndDB(t *testing.T) {

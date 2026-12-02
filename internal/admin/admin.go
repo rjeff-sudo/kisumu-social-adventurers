@@ -454,7 +454,7 @@ func BuildFlaggedPaymentViews(rows []gen.ListFlaggedPaymentsAdminRow) []FlaggedP
 	for i, fp := range rows {
 		views[i] = FlaggedPaymentView{
 			ListFlaggedPaymentsAdminRow: fp,
-			IsQuerySuccessFlag:          fp.FlaggedReason != nil && *fp.FlaggedReason == payments.FlagReasonVerifyStatement,
+			IsQuerySuccessFlag:          payments.FlagMeansMoneyMayBeTaken(fp.FlaggedReason),
 		}
 	}
 	return views
@@ -1443,8 +1443,8 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 			return domainErr("payment %s cannot be rejected in status '%s'", paymentID, payment.Status)
 		}
 
-		// 2b. Query-success flagged payments require explicit confirmation that M-Pesa statement was checked
-		isQuerySuccessFlag := payment.FlaggedReason != nil && *payment.FlaggedReason == payments.FlagReasonVerifyStatement
+		// 2b. Payments whose flag indicates money may have been taken require explicit statement confirmation
+		isQuerySuccessFlag := payments.FlagMeansMoneyMayBeTaken(payment.FlaggedReason)
 		if isQuerySuccessFlag && statementConfirm != expectedStatementConfirm {
 			return domainErr("explicit confirmation is required before rejecting a query-success payment: %q", expectedStatementConfirm)
 		}

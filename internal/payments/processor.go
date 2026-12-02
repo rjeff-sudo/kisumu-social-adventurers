@@ -88,6 +88,17 @@ const FlagReasonVerifyStatement = "verify in the M-Pesa statement"
 // remains unconfirmed (e.g. repeated 4999 / unknown / error query results) past the 10-minute window.
 const FlagReasonPendingUnconfirmed = "Payment unconfirmed after 10 minutes — verify in the M-Pesa statement"
 
+// FlagMeansMoneyMayBeTaken reports whether a flagged_reason indicates M-Pesa funds
+// may have been deducted (either Daraja query reported success without a callback, or
+// pending verification timed out past 10 minutes), requiring an M-Pesa statement check
+// and explicit confirmation before rejecting.
+func FlagMeansMoneyMayBeTaken(reason *string) bool {
+	if reason == nil {
+		return false
+	}
+	return *reason == FlagReasonVerifyStatement || *reason == FlagReasonPendingUnconfirmed
+}
+
 // FlagUnconfirmedSuccess flags a payment as unconfirmed when the reconciliation worker
 // receives a success response from Daraja STK query without a real callback.
 // It only flags a payment that is still pending, sets the flagged reason to
