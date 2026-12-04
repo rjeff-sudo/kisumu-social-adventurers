@@ -125,8 +125,8 @@
         </label>
 
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
-          <input type="checkbox" name="is_trip" class="rounded text-primary-700">
-          <span>Flag as Multi-day Trip</span>
+          <input type="checkbox" name="is_trip" {{if .Data.Event.IsTrip}}checked{{end}} class="rounded text-primary-700">
+          <span>This is a multi-day trip</span>
         </label>
 
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">

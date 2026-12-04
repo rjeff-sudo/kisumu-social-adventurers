@@ -42,6 +42,12 @@ SELECT * FROM lodges ORDER BY sort_order ASC, name ASC;
 -- name: GetLodgeByID :one
 SELECT * FROM lodges WHERE id = $1;
 
+-- name: GetLodgeBySlug :one
+SELECT * FROM lodges WHERE slug = $1;
+
+-- name: ToggleLodgeActive :one
+UPDATE lodges SET is_active = NOT is_active WHERE id = $1 RETURNING *;
+
 -- name: CreateLodge :one
 INSERT INTO lodges (
   slug, name, location, description, amenities, price_from_kes,

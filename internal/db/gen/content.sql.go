@@ -643,6 +643,34 @@ func (q *Queries) GetLodgeByID(ctx context.Context, id uuid.UUID) (Lodge, error)
 	return i, err
 }
 
+const getLodgeBySlug = `-- name: GetLodgeBySlug :one
+SELECT id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at FROM lodges WHERE slug = $1
+`
+
+func (q *Queries) GetLodgeBySlug(ctx context.Context, slug string) (Lodge, error) {
+	row := q.db.QueryRow(ctx, getLodgeBySlug, slug)
+	var i Lodge
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Location,
+		&i.Description,
+		&i.Amenities,
+		&i.PriceFromKes,
+		&i.ImageKey,
+		&i.ImageAlt,
+		&i.FocalX,
+		&i.FocalY,
+		&i.IsFeatured,
+		&i.IsActive,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getPhotoByID = `-- name: GetPhotoByID :one
 SELECT id, album_id, file_key, width, height, alt_text, focal_x, focal_y, sort_order, is_hidden, uploaded_by, created_at FROM photos WHERE id = $1
 `
@@ -1631,6 +1659,34 @@ func (q *Queries) ResolvePaymentIssue(ctx context.Context, arg ResolvePaymentIss
 		&i.ResolutionNote,
 		&i.Ip,
 		&i.UserAgent,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const toggleLodgeActive = `-- name: ToggleLodgeActive :one
+UPDATE lodges SET is_active = NOT is_active WHERE id = $1 RETURNING id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at
+`
+
+func (q *Queries) ToggleLodgeActive(ctx context.Context, id uuid.UUID) (Lodge, error) {
+	row := q.db.QueryRow(ctx, toggleLodgeActive, id)
+	var i Lodge
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Location,
+		&i.Description,
+		&i.Amenities,
+		&i.PriceFromKes,
+		&i.ImageKey,
+		&i.ImageAlt,
+		&i.FocalX,
+		&i.FocalY,
+		&i.IsFeatured,
+		&i.IsActive,
+		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

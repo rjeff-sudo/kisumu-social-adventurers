@@ -1,0 +1,96 @@
+{{define "content"}}
+<div class="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex items-center justify-between border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Content Management</span>
+      <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">{{if .Data.IsNew}}Add Lodge{{else}}Edit Lodge{{end}}</h1>
+    </div>
+    <a href="/admin/lodges" class="text-xs text-muted hover:text-ink font-semibold">&larr; Back to Lodges</a>
+  </div>
+
+  {{template "admin_tabs" .}}
+
+  <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder shadow-md">
+    <form method="POST" action="{{if .Data.IsNew}}/admin/lodges{{else}}/admin/lodges/{{.Data.Lodge.ID}}{{end}}" enctype="multipart/form-data" class="space-y-6">
+      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Lodge Name *</label>
+          <input type="text" name="name" required value="{{.Data.Lodge.Name}}" placeholder="Dunga Eco Camp" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Slug (auto-generated if blank)</label>
+          <input type="text" name="slug" value="{{.Data.Lodge.Slug}}" placeholder="dunga-eco-camp" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div class="sm:col-span-1">
+          <label class="block text-xs font-semibold text-ink mb-1">Location *</label>
+          <input type="text" name="location" required value="{{.Data.Lodge.Location}}" placeholder="Kisumu, Kenya" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Price From (KES / night)</label>
+          <input type="number" name="price_from_kes" min="0" value="{{if .Data.Lodge.PriceFromKes}}{{.Data.Lodge.PriceFromKes}}{{end}}" placeholder="4500" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Sort Order</label>
+          <input type="number" name="sort_order" value="{{.Data.Lodge.SortOrder}}" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold text-ink mb-1">Description</label>
+        <textarea name="description" rows="4" placeholder="Describe the lodge, setting, and highlights..." class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">{{.Data.Lodge.Description}}</textarea>
+      </div>
+
+      <div>
+        <label class="block text-xs font-semibold text-ink mb-1">Amenities (one per line or comma-separated)</label>
+        <textarea name="amenities" rows="3" placeholder="Lake view&#10;Breakfast included&#10;Wi-Fi" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 font-mono text-xs">{{range .Data.Lodge.Amenities}}{{.}}
+{{end}}</textarea>
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Lodge Image (JPEG, PNG, WebP, max 5 MB)</label>
+          <input type="file" name="image" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp" class="w-full text-xs text-slate-700 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-semibold file:bg-primary-50 file:text-primary-700 hover:file:bg-primary-100">
+          {{if .Data.Lodge.ImageKey}}
+            <div class="mt-2 flex items-center gap-2 text-[11px] text-muted">
+              <img src="/static/media/{{.Data.Lodge.ImageKey}}" alt="{{.Data.Lodge.ImageAlt}}" class="w-12 h-9 object-cover rounded border border-cardborder">
+              <span>Current image kept unless you upload a new one.</span>
+            </div>
+          {{end}}
+        </div>
+
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Image Alt Text</label>
+          <input type="text" name="image_alt" value="{{.Data.Lodge.ImageAlt}}" placeholder="View of the lodge overlooking Lake Victoria" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-6 pt-2">
+        <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
+          <input type="checkbox" name="is_active" {{if .Data.Lodge.IsActive}}checked{{end}} class="rounded text-primary-700">
+          <span><strong>Visible on public Trips &amp; Lodges page</strong></span>
+        </label>
+
+        <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
+          <input type="checkbox" name="is_featured" {{if .Data.Lodge.IsFeatured}}checked{{end}} class="rounded text-primary-700">
+          <span>Featured</span>
+        </label>
+      </div>
+
+      <div class="pt-4 border-t border-slate-100 flex items-center justify-end gap-3">
+        <a href="/admin/lodges" class="px-5 py-2.5 rounded-xl border border-cardborder text-xs font-semibold text-muted hover:text-ink">Cancel</a>
+        <button type="submit" class="px-6 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs shadow-sm transition">
+          {{if .Data.IsNew}}Create Lodge{{else}}Save Changes{{end}}
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+{{end}}

@@ -84,3 +84,22 @@ func FormatSupportPhone(raw string) string {
 	}
 	return raw
 }
+
+// WhatsAppPhoneDigits converts a phone string into digits-only international format
+// suitable for wa.me links (stripping +, spaces, dashes; converting leading 0 to 254).
+func WhatsAppPhoneDigits(raw string) string {
+	var b strings.Builder
+	for _, r := range raw {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	digits := b.String()
+	if digits == "" {
+		return ""
+	}
+	if strings.HasPrefix(digits, "0") && len(digits) > 1 {
+		digits = "254" + digits[1:]
+	}
+	return digits
+}

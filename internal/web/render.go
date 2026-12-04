@@ -188,6 +188,7 @@ func funcMap() template.FuncMap {
 		"lower":              strings.ToLower,
 		"title":              strings.Title,
 		"formatSupportPhone": db.FormatSupportPhone,
+		"waPhoneDigits":      db.WhatsAppPhoneDigits,
 		"isEventClosed": func(ev gen.Event) bool {
 			return db.IsEventClosed(ev, time.Now())
 		},

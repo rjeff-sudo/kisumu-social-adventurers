@@ -12,6 +12,7 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -210,6 +211,44 @@ func randomHexFilename(ext string) (string, error) {
 	return hex.EncodeToString(buf[:]) + ext, nil
 }
 
+// saveValidatedUploadedImage validates fh (JPEG/PNG/WebP only via real header bytes, <= 5 MB),
+// generates a random hex filename, writes it under <mediaDir>/<subdir>/, and returns
+// (fileKey, diskPath, width, height, err).
+func (h *Handler) saveValidatedUploadedImage(fh *multipart.FileHeader, subdir string) (fileKey, diskPath string, width, height int, err error) {
+	if fh.Size > maxPhotoBytes {
+		return "", "", 0, 0, domainErr("each image must be 5 MB or smaller")
+	}
+	f, err := fh.Open()
+	if err != nil {
+		return "", "", 0, 0, fmt.Errorf("open uploaded file: %w", err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(f, maxPhotoBytes+1))
+	_ = f.Close()
+	if readErr != nil {
+		return "", "", 0, 0, fmt.Errorf("read uploaded file: %w", readErr)
+	}
+
+	ext, width, height, valErr := inspectUploadedImage(data)
+	if valErr != nil {
+		return "", "", 0, 0, valErr
+	}
+
+	targetDir := filepath.Join(h.resolvedMediaDir(), subdir)
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return "", "", 0, 0, fmt.Errorf("prepare media directory: %w", err)
+	}
+
+	filename, err := randomHexFilename(ext)
+	if err != nil {
+		return "", "", 0, 0, fmt.Errorf("generate filename: %w", err)
+	}
+	diskPath = filepath.Join(targetDir, filename)
+	if err := os.WriteFile(diskPath, data, 0o644); err != nil {
+		return "", "", 0, 0, fmt.Errorf("save image: %w", err)
+	}
+	return subdir + "/" + filename, diskPath, width, height, nil
+}
+
 func (h *Handler) UploadEventPhotos(w http.ResponseWriter, r *http.Request) {
 	eventID, err := h.parseEventIDFromPhotosPath(r.URL.Path)
 	if err != nil {
@@ -248,12 +287,6 @@ func (h *Handler) UploadEventPhotos(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	galleryDir := filepath.Join(h.resolvedMediaDir(), "gallery")
-	if err := os.MkdirAll(galleryDir, 0o755); err != nil {
-		h.respondDomainOrInternalError(w, r, err, "Could not prepare media directory")
-		return
-	}
-
 	clientIP := httpx.ClientIP(r)
 	altText := strings.TrimSpace(r.FormValue("alt_text"))
 	if altText == "" {
@@ -262,40 +295,11 @@ func (h *Handler) UploadEventPhotos(w http.ResponseWriter, r *http.Request) {
 
 	uploadedCount := 0
 	for _, fh := range files {
-		if fh.Size > maxPhotoBytes {
-			h.respondDomainOrInternalError(w, r, domainErr("each image must be 5 MB or smaller"), "File too large")
+		fileKey, diskPath, width, height, upErr := h.saveValidatedUploadedImage(fh, "gallery")
+		if upErr != nil {
+			h.respondDomainOrInternalError(w, r, upErr, "Invalid image upload")
 			return
 		}
-		f, err := fh.Open()
-		if err != nil {
-			h.respondDomainOrInternalError(w, r, err, "Failed to read uploaded file")
-			return
-		}
-		data, readErr := io.ReadAll(io.LimitReader(f, maxPhotoBytes+1))
-		_ = f.Close()
-		if readErr != nil {
-			h.respondDomainOrInternalError(w, r, readErr, "Failed to read uploaded file")
-			return
-		}
-
-		ext, width, height, valErr := inspectUploadedImage(data)
-		if valErr != nil {
-			h.respondDomainOrInternalError(w, r, valErr, "Invalid image upload")
-			return
-		}
-
-		filename, err := randomHexFilename(ext)
-		if err != nil {
-			h.respondDomainOrInternalError(w, r, err, "Failed to generate filename")
-			return
-		}
-		diskPath := filepath.Join(galleryDir, filename)
-		if err := os.WriteFile(diskPath, data, 0o644); err != nil {
-			h.respondDomainOrInternalError(w, r, err, "Failed to save image")
-			return
-		}
-
-		fileKey := "gallery/" + filename
 		photo, err := h.db.Queries.CreatePhoto(r.Context(), gen.CreatePhotoParams{
 			AlbumID:    album.ID,
 			FileKey:    fileKey,
