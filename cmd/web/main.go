@@ -153,6 +153,7 @@ func main() {
 	mux.HandleFunc("GET /pay/{ref}/status", bookingHandler.PaymentStatus)
 	mux.HandleFunc("GET /tickets/{ref}", ticketsHandler.ShowTickets)
 	mux.HandleFunc("GET /tickets/{ref}/{seat}/qr.png", ticketsHandler.ServeTicketQR)
+	mux.HandleFunc("GET /tickets/{ref}/{seat}/download.png", ticketsHandler.DownloadTicketPNG)
 
 	// Member Account
 	mux.HandleFunc("GET /account", bookingHandler.AccountBookings)

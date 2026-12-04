@@ -1,8 +1,10 @@
 package tickets_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -178,6 +180,9 @@ func TestShowTickets_ReceiptRedesign(t *testing.T) {
 		ref + "-2",
 		"/tickets/" + ref + "/1/qr.png",
 		"/tickets/" + ref + "/2/qr.png",
+		"/tickets/" + ref + "/1/download.png",
+		"/tickets/" + ref + "/2/download.png",
+		"Download ticket",
 		"0714 434 805",
 		"PAID - VALID",
 		"USED (",
@@ -200,5 +205,168 @@ func TestShowTickets_ReceiptRedesign(t *testing.T) {
 	visible := regexp.MustCompile(`<[^>]+>`).ReplaceAllString(noScripts, " ")
 	if m := regexp.MustCompile(`(?i)\bseats?\b`).FindString(visible); m != "" {
 		t.Errorf("tickets page visible text must not contain %q", m)
+	}
+}
+
+func TestDownloadTicketPNG_Auth_Status_Slot_And_Render(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	engine.SetSupportPhoneLoader(func(ctx context.Context) string {
+		return db.ReadSupportPhone(ctx, database.Queries)
+	})
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	p1 := testutil.NextPhone()
+	owner, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("tktdl1"), PasswordHash: "hash", FullName: "Owner Member",
+		Phone: &p1, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create owner: %v", err)
+	}
+	p2 := testutil.NextPhone()
+	otherUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("tktdl2"), PasswordHash: "hash", FullName: "Other Member",
+		Phone: &p2, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create otherUser: %v", err)
+	}
+
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Dunga Boat Sunset", Slug: testutil.NextSlug("dl-boat"), Category: "social",
+		StartsAt: time.Now().Add(24 * time.Hour),
+		LocationName: "Dunga Beach, Kisumu", MeetingPoint: "Dunga Pier Gate",
+		PriceKes: 1500, Capacity: 30, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// Confirmed booking with 1 slot
+	confRef := testutil.NextBookingRef()
+	confBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: confRef, UserID: owner.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: owner.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create confirmed booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: confBkg.ID, Status: "confirmed", PaidKes: 1500,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: confBkg.ID, SeatNo: 1, Code: fmt.Sprintf("DLTESTCODETICKET%016d", time.Now().UnixNano()),
+	}); err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+
+	// Pending/unconfirmed booking
+	pendRef := testutil.NextBookingRef()
+	if _, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: pendRef, UserID: owner.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: owner.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	}); err != nil {
+		t.Fatalf("create pending booking: %v", err)
+	}
+
+	withUser := func(r *http.Request, u gen.User) *http.Request {
+		return r.WithContext(context.WithValue(r.Context(), httpx.UserKey, &httpx.UserContext{
+			ID: u.ID, Role: u.Role, Email: u.Email,
+		}))
+	}
+
+	// 1. Another user refused (404, no PNG)
+	recOther := httptest.NewRecorder()
+	h.DownloadTicketPNG(recOther, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/1/download.png", nil), otherUser))
+	if recOther.Code != http.StatusNotFound {
+		t.Errorf("expected 404 for another user, got %d", recOther.Code)
+	}
+
+	// 2. Unconfirmed booking refused (403, no PNG)
+	recPend := httptest.NewRecorder()
+	h.DownloadTicketPNG(recPend, withUser(httptest.NewRequest("GET", "/tickets/"+pendRef+"/1/download.png", nil), owner))
+	if recPend.Code != http.StatusForbidden {
+		t.Errorf("expected 403 for unconfirmed booking, got %d", recPend.Code)
+	}
+
+	// 3. Bad slot numbers refused (0, 2 when Seats==1, non-numeric)
+	for _, badSlot := range []string{"0", "2", "abc"} {
+		recBad := httptest.NewRecorder()
+		h.DownloadTicketPNG(recBad, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/"+badSlot+"/download.png", nil), owner))
+		if recBad.Code != http.StatusNotFound {
+			t.Errorf("expected 404 for bad slot %q, got %d", badSlot, recBad.Code)
+		}
+	}
+
+	// 4. Valid request returns valid PNG with expected headers & dimensions
+	recOK := httptest.NewRecorder()
+	h.DownloadTicketPNG(recOK, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/1/download.png", nil), owner))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for valid download, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+	if ct := recOK.Header().Get("Content-Type"); ct != "image/png" {
+		t.Errorf("expected Content-Type image/png, got %q", ct)
+	}
+	wantDisp := fmt.Sprintf(`attachment; filename="KSA-%s-1.png"`, confRef)
+	if disp := recOK.Header().Get("Content-Disposition"); disp != wantDisp {
+		t.Errorf("expected Content-Disposition %q, got %q", wantDisp, disp)
+	}
+	img, err := png.Decode(bytes.NewReader(recOK.Body.Bytes()))
+	if err != nil {
+		t.Fatalf("response did not decode as valid PNG: %v", err)
+	}
+	if img.Bounds().Dx() != 800 || img.Bounds().Dy() < 800 {
+		t.Errorf("unexpected PNG dimensions: %dx%d (want width=800, height>=800)", img.Bounds().Dx(), img.Bounds().Dy())
+	}
+}
+
+func TestRenderTicketPNG_LongAndEmptyValues(t *testing.T) {
+	loc, _ := time.LoadLocation("Africa/Nairobi")
+	longPNG, err := tickets.RenderTicketPNG(tickets.TicketPNGData{
+		Reference:     "KSA-LONG99",
+		SeatNo:        2,
+		TotalSeats:    4,
+		EventTitle:    "Kisumu Social Adventures Extended Weekend Expedition Around Lake Victoria & Rusinga Island",
+		StartsAt:      time.Date(2026, 12, 20, 7, 30, 0, 0, loc),
+		Venue:         "Private Own Compound Near The Lakefront Promenade & Dunga Boardwalk Extension",
+		MeetingPoint:  "Kisumu Central Bus Park Opposite Main Entrance Gate Number Four Near The Clocktower",
+		HolderName:    "Bartholomew Maximilian Ochieng-Otieno-Superlongunbreakabletoken1234567890",
+		UnitPriceKes:  2500,
+		TotalKes:      10000,
+		PaidKes:       10000,
+		StatusLabel:   "PAID - VALID",
+		QRCodeContent: "QR-LONG-TEST",
+		PurchasedAt:   time.Date(2026, 12, 1, 10, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatalf("long render failed: %v", err)
+	}
+	imgLong, err := png.Decode(bytes.NewReader(longPNG))
+	if err != nil || imgLong.Bounds().Dx() != 800 {
+		t.Fatalf("long PNG decode failed or wrong width: err=%v bounds=%v", err, imgLong)
+	}
+
+	emptyPNG, err := tickets.RenderTicketPNG(tickets.TicketPNGData{
+		Reference:     "KSA-EMPTY1",
+		SeatNo:        1,
+		TotalSeats:    1,
+		StartsAt:      time.Now(),
+		QRCodeContent: "QR-EMPTY-TEST",
+		PurchasedAt:   time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("empty render failed: %v", err)
+	}
+	imgEmpty, err := png.Decode(bytes.NewReader(emptyPNG))
+	if err != nil || imgEmpty.Bounds().Dx() != 800 {
+		t.Fatalf("empty PNG decode failed or wrong width: err=%v", err)
 	}
 }
