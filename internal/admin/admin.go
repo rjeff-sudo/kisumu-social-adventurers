@@ -68,6 +68,12 @@ type Handler struct {
 	notify      *notify.Service
 	logger      *slog.Logger
 	expireHooks db.ExpiryReleaseHooks
+	mediaDir    string
+}
+
+// SetMediaDir configures the directory where uploaded gallery photos are stored.
+func (h *Handler) SetMediaDir(dir string) {
+	h.mediaDir = dir
 }
 
 func (h *Handler) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {

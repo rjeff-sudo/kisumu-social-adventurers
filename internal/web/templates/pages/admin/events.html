@@ -38,6 +38,7 @@
               <td class="p-4 text-right space-x-2 whitespace-nowrap">
                 <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>
                 <a href="/events/{{.Slug}}" target="_blank" class="text-muted hover:text-ink font-semibold">View</a>
+                <a href="/admin/events/{{.ID}}/photos" class="text-primary-700 hover:underline font-semibold text-[11px]">Manage photos</a>
                 
                 {{if eq .Status "published"}}
                   <!-- Postpone / Reschedule -->

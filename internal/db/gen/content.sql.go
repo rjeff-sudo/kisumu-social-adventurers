@@ -443,6 +443,20 @@ func (q *Queries) DeletePhoto(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const deletePhotoByID = `-- name: DeletePhotoByID :exec
+DELETE FROM photos WHERE id = $1 AND album_id = $2
+`
+
+type DeletePhotoByIDParams struct {
+	ID      uuid.UUID
+	AlbumID uuid.UUID
+}
+
+func (q *Queries) DeletePhotoByID(ctx context.Context, arg DeletePhotoByIDParams) error {
+	_, err := q.db.Exec(ctx, deletePhotoByID, arg.ID, arg.AlbumID)
+	return err
+}
+
 const fetchDueNotifications = `-- name: FetchDueNotifications :many
 SELECT id, kind, channel, user_id, to_address, payload, status, attempts, next_attempt_at, last_error, dedupe_key, sent_at, created_at FROM notifications
 WHERE status IN ('queued','failed') AND next_attempt_at <= now()
@@ -515,6 +529,30 @@ func (q *Queries) FindMatchingPaymentForIssue(ctx context.Context, mpesaReceipt 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const getAlbumByEventIDAny = `-- name: GetAlbumByEventIDAny :one
+SELECT id, slug, title, album_date, event_id, cover_photo_id, is_published, created_at, updated_at FROM albums
+WHERE event_id = $1
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+func (q *Queries) GetAlbumByEventIDAny(ctx context.Context, eventID pgtype.UUID) (Album, error) {
+	row := q.db.QueryRow(ctx, getAlbumByEventIDAny, eventID)
+	var i Album
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.AlbumDate,
+		&i.EventID,
+		&i.CoverPhotoID,
+		&i.IsPublished,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -601,6 +639,30 @@ func (q *Queries) GetLodgeByID(ctx context.Context, id uuid.UUID) (Lodge, error)
 		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPhotoByID = `-- name: GetPhotoByID :one
+SELECT id, album_id, file_key, width, height, alt_text, focal_x, focal_y, sort_order, is_hidden, uploaded_by, created_at FROM photos WHERE id = $1
+`
+
+func (q *Queries) GetPhotoByID(ctx context.Context, id uuid.UUID) (Photo, error) {
+	row := q.db.QueryRow(ctx, getPhotoByID, id)
+	var i Photo
+	err := row.Scan(
+		&i.ID,
+		&i.AlbumID,
+		&i.FileKey,
+		&i.Width,
+		&i.Height,
+		&i.AltText,
+		&i.FocalX,
+		&i.FocalY,
+		&i.SortOrder,
+		&i.IsHidden,
+		&i.UploadedBy,
+		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1132,6 +1194,45 @@ ORDER BY sort_order ASC, created_at ASC
 
 func (q *Queries) ListPhotosForAlbum(ctx context.Context, albumID uuid.UUID) ([]Photo, error) {
 	rows, err := q.db.Query(ctx, listPhotosForAlbum, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Photo
+	for rows.Next() {
+		var i Photo
+		if err := rows.Scan(
+			&i.ID,
+			&i.AlbumID,
+			&i.FileKey,
+			&i.Width,
+			&i.Height,
+			&i.AltText,
+			&i.FocalX,
+			&i.FocalY,
+			&i.SortOrder,
+			&i.IsHidden,
+			&i.UploadedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPhotosForAlbumAdmin = `-- name: ListPhotosForAlbumAdmin :many
+SELECT id, album_id, file_key, width, height, alt_text, focal_x, focal_y, sort_order, is_hidden, uploaded_by, created_at FROM photos
+WHERE album_id = $1
+ORDER BY sort_order ASC, created_at ASC
+`
+
+func (q *Queries) ListPhotosForAlbumAdmin(ctx context.Context, albumID uuid.UUID) ([]Photo, error) {
+	rows, err := q.db.Query(ctx, listPhotosForAlbumAdmin, albumID)
 	if err != nil {
 		return nil, err
 	}

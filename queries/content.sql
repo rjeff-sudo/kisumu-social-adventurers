@@ -100,6 +100,23 @@ SELECT * FROM photos
 WHERE album_id = $1 AND is_hidden = false
 ORDER BY sort_order ASC, created_at ASC;
 
+-- name: GetAlbumByEventIDAny :one
+SELECT * FROM albums
+WHERE event_id = $1
+ORDER BY created_at ASC
+LIMIT 1;
+
+-- name: ListPhotosForAlbumAdmin :many
+SELECT * FROM photos
+WHERE album_id = $1
+ORDER BY sort_order ASC, created_at ASC;
+
+-- name: GetPhotoByID :one
+SELECT * FROM photos WHERE id = $1;
+
+-- name: DeletePhotoByID :exec
+DELETE FROM photos WHERE id = $1 AND album_id = $2;
+
 -- name: CreateAlbum :one
 INSERT INTO albums (slug, title, album_date, event_id, is_published)
 VALUES ($1, $2, $3, $4, $5)

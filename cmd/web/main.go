@@ -117,6 +117,7 @@ func main() {
 		staticDir = filepath.Join("..", staticDir)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
+	adminHandler.SetMediaDir(filepath.Join(staticDir, "media"))
 
 	// Public Pages
 	mux.HandleFunc("GET /{$}", eventsHandler.Home)
@@ -173,6 +174,9 @@ func main() {
 	mux.HandleFunc("GET /admin/events/{id}/guests.csv", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ExportGuestsCSV)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/cancel", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowCancelEventForm)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/postpone", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowPostponeEventForm)).ServeHTTP)
+	mux.HandleFunc("GET /admin/events/{id}/photos", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowEventPhotos)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/photos", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UploadEventPhotos)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/photos/{photoID}/delete", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.DeleteEventPhoto)).ServeHTTP)
 	mux.HandleFunc("GET /admin/bookings", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/reserved", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListReservedBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/attention", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListAttentionQueue)).ServeHTTP)
