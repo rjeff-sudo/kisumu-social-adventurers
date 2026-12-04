@@ -158,7 +158,7 @@ function renderHUD(data) {
     icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-emerald-700';
     icon.innerHTML = '&check;';
     title.innerText = "VALID TICKET";
-    msg.innerText = data.holder + " &bull; " + (data.seat || "Seat 1");
+    msg.innerText = data.holder + " &bull; " + (data.seat || "Slot 1");
     details.innerHTML = `<div>Ref: <strong>${data.reference}</strong></div><div>Event Progress: ${data.checked_in} of ${data.total} checked in</div>`;
   } else if (data.result === 'already_used') {
     hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-amber-500 text-white';
@@ -194,7 +194,7 @@ async function searchManual() {
     container.innerHTML = results.map(t => `
       <div class="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
         <div>
-          <span class="font-bold text-ink block">${t.holder} (Seat ${t.seat_no})</span>
+          <span class="font-bold text-ink block">${t.holder} (Slot ${t.seat_no})</span>
           <span class="text-[11px] text-muted font-mono">Ref: ${t.reference} &bull; Phone: ...${t.phone_last3}</span>
         </div>
         <div>

@@ -36,7 +36,7 @@
       <div class="bg-white rounded-3xl p-6 border-2 border-cardborder shadow-md flex flex-col items-center text-center space-y-4 relative overflow-hidden">
         <!-- Top Seat Banner -->
         <div class="w-full flex items-center justify-between border-b border-slate-100 pb-3 text-xs">
-          <span class="font-bold text-ink uppercase tracking-wider">Seat {{.SeatNo}} of {{$booking.Seats}}</span>
+          <span class="font-bold text-ink uppercase tracking-wider">Slot {{.SeatNo}} of {{$booking.Seats}}</span>
           {{if .CheckedInAt.Valid}}
             <span class="bg-slate-100 text-slate-700 text-[10px] font-bold px-2 py-0.5 rounded-full">Used at {{formatDate .CheckedInAt.Time}}</span>
           {{else}}

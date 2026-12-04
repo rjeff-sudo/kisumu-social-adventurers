@@ -186,7 +186,7 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		if meetingPoint != "" {
 			fmt.Fprintf(&textBuf, "Meeting Point: %s\n", meetingPoint)
 		}
-		fmt.Fprintf(&textBuf, "Seats Reserved: %d\nTotal Paid: KES %d\n", seats, total)
+		fmt.Fprintf(&textBuf, "Slots Reserved: %d\nTotal Paid: KES %d\n", seats, total)
 
 		var htmlBuf strings.Builder
 		fmt.Fprintf(&htmlBuf, "<p>Hello,</p><p>Your booking for <strong>%s</strong> is confirmed!</p>", html.EscapeString(title))
@@ -197,7 +197,7 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		if meetingPoint != "" {
 			fmt.Fprintf(&htmlBuf, "<strong>Meeting Point:</strong> %s<br>", html.EscapeString(meetingPoint))
 		}
-		fmt.Fprintf(&htmlBuf, "<strong>Seats:</strong> %d<br><strong>Total Paid:</strong> KES %d</p>", seats, total)
+		fmt.Fprintf(&htmlBuf, "<strong>Slots:</strong> %d<br><strong>Total Paid:</strong> KES %d</p>", seats, total)
 
 		if rawTickets, ok := p["tickets"].([]any); ok && len(rawTickets) > 0 {
 			safeRef := strings.Map(func(r rune) rune {
@@ -243,8 +243,8 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 					ContentID: cid,
 				})
 
-				fmt.Fprintf(&textBuf, "\nSeat %d: QR ticket attached (%s)\n", seatNo, filename)
-				fmt.Fprintf(&htmlBuf, "<div style=\"margin:16px 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;\"><p style=\"margin:0 0 8px 0;\"><strong>Seat %d</strong></p><img src=\"cid:%s\" alt=\"Ticket QR Code Seat %d\" width=\"200\" height=\"200\" style=\"display:block;\" /></div>", seatNo, html.EscapeString(cid), seatNo)
+				fmt.Fprintf(&textBuf, "\nSlot %d: QR ticket attached (%s)\n", seatNo, filename)
+				fmt.Fprintf(&htmlBuf, "<div style=\"margin:16px 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;\"><p style=\"margin:0 0 8px 0;\"><strong>Slot %d</strong></p><img src=\"cid:%s\" alt=\"Ticket QR Code Slot %d\" width=\"200\" height=\"200\" style=\"display:block;\" /></div>", seatNo, html.EscapeString(cid), seatNo)
 			}
 		}
 

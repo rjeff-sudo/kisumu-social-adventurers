@@ -4,8 +4,8 @@
     <nav class="text-xs text-muted mb-2 flex items-center gap-2">
       <a href="/events/{{.Data.Event.Slug}}" class="hover:text-primary-700">&larr; Back to event</a>
     </nav>
-    <h1 class="text-3xl font-outfit font-bold text-ink">Book Your Seat</h1>
-    <p class="text-xs text-muted mt-1">Review your group size and reserve seats with instant M-Pesa checkout.</p>
+    <h1 class="text-3xl font-outfit font-bold text-ink">Book Your Slot</h1>
+    <p class="text-xs text-muted mt-1">Review your group size and reserve slots with instant M-Pesa checkout.</p>
   </div>
 
   <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
@@ -29,7 +29,7 @@
         </div>
       </div>
       <div class="pt-3 border-t border-slate-100 flex items-center justify-between text-xs">
-        <span class="text-muted">Price per seat:</span>
+        <span class="text-muted">Price per slot:</span>
         <span class="font-bold text-primary-700 text-sm">KES {{formatMoney .Data.Event.PriceKes}}</span>
       </div>
     </div>
@@ -39,9 +39,9 @@
       <form method="POST" action="/book/{{.Data.Event.Slug}}" class="space-y-6" id="booking-form">
         <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
 
-        <!-- Seat Selector -->
+        <!-- Slot Selector -->
         <div>
-          <label class="block text-xs font-semibold text-ink mb-2">Number of Seats (1 to 5)</label>
+          <label class="block text-xs font-semibold text-ink mb-2">Number of Slots (1 to 5)</label>
           <div class="flex items-center gap-4">
             <button type="button" onclick="changeSeats(-1)" class="w-12 h-12 rounded-xl border border-cardborder bg-slate-50 hover:bg-slate-100 text-ink font-bold text-lg flex items-center justify-center transition">
               &minus;
@@ -50,7 +50,7 @@
             <button type="button" onclick="changeSeats(1)" class="w-12 h-12 rounded-xl border border-cardborder bg-slate-50 hover:bg-slate-100 text-ink font-bold text-lg flex items-center justify-center transition">
               +
             </button>
-            <span class="text-xs text-muted">({{sub .Data.Event.Capacity .Data.Event.SeatsHeld}} seats available)</span>
+            <span class="text-xs text-muted">({{sub .Data.Event.Capacity .Data.Event.SeatsHeld}} slots available)</span>
           </div>
         </div>
 
@@ -74,13 +74,13 @@
                     <span>Lipa Mdogo Mdogo</span>
                     <span class="bg-amber-100 text-amber-800 text-[9px] px-1.5 py-0.5 rounded font-extrabold uppercase">{{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% Deposit</span>
                   </span>
-                  <span class="block text-[11px] text-muted">Pay at least {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit now to reserve seats. Pay remaining balance before departure.</span>
+                  <span class="block text-[11px] text-muted">Pay at least {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit now to reserve slots. Pay remaining balance before departure.</span>
                 </div>
               </label>
             </div>
 
             <div id="instalment-info-box" class="hidden text-[11px] text-amber-900 bg-amber-100/60 p-3 rounded-xl border border-amber-200 space-y-1">
-              <p><strong>Reservation Policy:</strong> A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your seat. Your ticket QR code will only be issued once the balance is completed. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your seat is forfeited and you will need to contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting your booking reference.</p>
+              <p><strong>Reservation Policy:</strong> A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your slot. Your ticket QR code will only be issued once the balance is completed. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your slot is forfeited and you will need to contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting your booking reference.</p>
             </div>
           </div>
         {{else}}
@@ -133,7 +133,7 @@
         <!-- Cost Breakdown -->
         <div class="bg-cream rounded-2xl p-4 border border-cardborder space-y-2 text-xs">
           <div class="flex justify-between text-muted">
-            <span>Seats (<span id="summary-seat-count">1</span> &times; KES {{formatMoney .Data.Event.PriceKes}}):</span>
+            <span>Slots (<span id="summary-seat-count">1</span> &times; KES {{formatMoney .Data.Event.PriceKes}}):</span>
             <span class="font-semibold text-ink" id="summary-subtotal">KES {{formatMoney .Data.Event.PriceKes}}</span>
           </div>
           <div class="flex justify-between text-emerald-700 hidden" id="discount-row">
@@ -160,7 +160,7 @@
         </button>
 
         <p class="text-[11px] text-center text-muted">
-          Submitting holds your seats for {{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}} minutes. You will be prompted for your M-Pesa PIN on the next step.
+          Submitting holds your slots for {{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}} minutes. You will be prompted for your M-Pesa PIN on the next step.
         </p>
       </form>
     </div>

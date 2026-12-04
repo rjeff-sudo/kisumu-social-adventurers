@@ -475,7 +475,7 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 					return fmt.Errorf("update payment succeeded: %w", err)
 				}
 
-				detailMsg := "Payment succeeded but seats were sold out; refund queued"
+				detailMsg := "Payment succeeded but slots were sold out; refund queued"
 				_, err = q.LogPaymentEvent(ctx, gen.LogPaymentEventParams{
 					PaymentID:  payment.ID,
 					FromStatus: &payment.Status,

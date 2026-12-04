@@ -26,10 +26,16 @@ func NewHandler(q *gen.Queries, engine *web.Engine) *Handler {
 	}
 }
 
+var faqSeatReplacer = strings.NewReplacer("Seats", "Slots", "seats", "slots", "Seat", "Slot", "seat", "slot")
+
 func (h *Handler) Support(w http.ResponseWriter, r *http.Request) {
 	faqs, err := h.q.ListPublishedFaqs(r.Context())
 	if err != nil {
 		faqs = []gen.Faq{}
+	}
+	for i := range faqs {
+		faqs[i].Question = faqSeatReplacer.Replace(faqs[i].Question)
+		faqs[i].Answer = faqSeatReplacer.Replace(faqs[i].Answer)
 	}
 
 	h.engine.Render(w, r, "support", web.PageData{

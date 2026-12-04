@@ -294,7 +294,7 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if capacity <= 0 {
-		h.respondError(w, r, http.StatusBadRequest, "Event capacity must be at least 1 seat", nil)
+		h.respondError(w, r, http.StatusBadRequest, "Event capacity must be at least 1 slot", nil)
 		return
 	}
 	if status == "" {
@@ -369,7 +369,7 @@ func (h *Handler) ExportGuestsCSV(w http.ResponseWriter, r *http.Request) {
 	defer cw.Flush()
 
 	// Header
-	_ = cw.Write([]string{"Booking Ref", "Holder Name", "Email", "Phone", "Seats", "Total KES", "Status", "Created At"})
+	_ = cw.Write([]string{"Booking Ref", "Holder Name", "Email", "Phone", "Slots", "Total KES", "Status", "Created At"})
 
 	for _, b := range bookings {
 		phone := ""
@@ -1095,7 +1095,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 		// or consume another booking's held seats: record the real money, queue a refund, and issue no tickets.
 		if !hasValidSelfHold {
 			if booking.Status == "pending_payment" {
-				cancelReason := "Seat hold expired"
+				cancelReason := "Slot hold expired"
 				_, err = q.UpdateBookingStatus(r.Context(), gen.UpdateBookingStatusParams{
 					ID:           booking.ID,
 					Status:       "expired",

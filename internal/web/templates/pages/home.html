@@ -18,7 +18,7 @@
         Discover Kisumu and beyond together.
       </h1>
       <p class="text-base sm:text-lg text-slate-300 max-w-xl mx-auto lg:mx-0 leading-relaxed">
-        Join 200+ members for lake cruises, rock climbing, camping and safari trips. Book your seat online and pay seamlessly with M-Pesa.
+        Join 200+ members for lake cruises, rock climbing, camping and safari trips. Book your slot online and pay seamlessly with M-Pesa.
       </p>
       <div class="flex flex-col sm:flex-row items-center justify-center lg:justify-start gap-4 pt-2">
         <a href="/events" class="w-full sm:w-auto px-6 py-3.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-center transition shadow-lg">
@@ -57,7 +57,7 @@
             </div>
           </div>
           <a href="/events/{{.Data.NextEvent.Slug}}" class="block w-full py-3 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-center transition">
-            Book My Seat &rarr;
+            Book My Slot &rarr;
           </a>
         </div>
       {{else}}
@@ -108,9 +108,9 @@
     <div class="grid grid-cols-1 md:grid-cols-3 gap-8">
       <div class="p-6 rounded-2xl bg-cream border border-cardborder space-y-3">
         <span class="w-10 h-10 rounded-xl bg-primary-700 text-white font-outfit font-bold flex items-center justify-center text-lg">1</span>
-        <h3 class="font-outfit font-bold text-lg text-ink">Choose Event & Seats</h3>
+        <h3 class="font-outfit font-bold text-lg text-ink">Choose Event & Slots</h3>
         <p class="text-xs text-muted leading-relaxed">
-          Select 1 to 5 seats on any upcoming event. Your seats are held for 10 minutes while you complete payment.
+          Select 1 to 5 slots on any upcoming event. Your slots are held for 10 minutes while you complete payment.
         </p>
       </div>
 
@@ -126,7 +126,7 @@
         <span class="w-10 h-10 rounded-xl bg-lake-700 text-white font-outfit font-bold flex items-center justify-center text-lg">3</span>
         <h3 class="font-outfit font-bold text-lg text-ink">Get Your QR Ticket</h3>
         <p class="text-xs text-muted leading-relaxed">
-          Receive a unique QR ticket per seat instantly. Show it on your phone or download it for gate check-in.
+          Receive a unique QR ticket per slot instantly. Show it on your phone or download it for gate check-in.
         </p>
       </div>
     </div>
@@ -166,7 +166,7 @@
   <div class="bg-primary-800 rounded-3xl p-8 sm:p-12 text-center text-white space-y-4 shadow-xl">
     <h2 class="text-2xl sm:text-3xl font-outfit font-bold">Never miss an adventure</h2>
     <p class="text-xs sm:text-sm text-emerald-200 max-w-lg mx-auto">
-      Get early access to secret getaways, weekend camping dates, and member outings before seats sell out.
+      Get early access to secret getaways, weekend camping dates, and member outings before slots sell out.
     </p>
     <form method="POST" action="/newsletter" class="max-w-md mx-auto flex flex-col sm:flex-row gap-2 pt-2">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">

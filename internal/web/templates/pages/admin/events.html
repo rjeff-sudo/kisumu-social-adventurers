@@ -33,7 +33,7 @@
               <td class="p-4 uppercase text-[10px] font-semibold text-muted">{{.Category}}</td>
               <td class="p-4 text-muted">{{formatDate .StartsAt}}</td>
               <td class="p-4 font-semibold text-primary-700">KES {{formatMoney .PriceKes}}</td>
-              <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} seats</td>
+              <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} slots</td>
               <td class="p-4">{{template "status_badge" .Status}}</td>
               <td class="p-4 text-right space-x-2 whitespace-nowrap">
                 <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>

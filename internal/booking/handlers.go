@@ -35,7 +35,7 @@ var (
 	ErrFlaggedPaymentPending = errors.New("flagged payment awaiting verification")
 	ErrBookingNotPayable     = errors.New("booking is not in a payable status")
 	ErrBookingAlreadyPaid    = errors.New("booking has already been paid in full")
-	ErrHoldExpired           = errors.New("seat reservation hold has expired")
+	ErrHoldExpired           = errors.New("slot reservation hold has expired")
 	ErrBalanceDeadlinePassed = errors.New("balance due deadline has passed")
 	ErrBookingNotCancellable error = &DomainError{Msg: "This booking cannot be cancelled from its current status."}
 )
@@ -285,7 +285,7 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 	})
 
 	h.engine.Render(w, r, "booking/book", web.PageData{
-		Title:     "Book Seats | " + event.Title,
+		Title:     "Book Slots | " + event.Title,
 		ActiveNav: "events",
 		Data:      data,
 	})
@@ -383,7 +383,7 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 
 	if !termsAgreed {
 		h.engine.Render(w, r, "booking/book", web.PageData{
-			Title:     "Book Seats | " + event.Title,
+			Title:     "Book Slots | " + event.Title,
 			ActiveNav: "events",
 			Error:     ErrTermsRequired.Error(),
 			Data:      h.buildBookPageData(r.Context(), event, user, formVals),
@@ -435,7 +435,7 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		}
 
 		h.engine.Render(w, r, "booking/book", web.PageData{
-			Title:     "Book Seats | " + latestEvent.Title,
+			Title:     "Book Slots | " + latestEvent.Title,
 			ActiveNav: "events",
 			Error:     errMsg,
 			Data:      h.buildBookPageData(r.Context(), latestEvent, user, formVals),
@@ -556,7 +556,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if booking.Status == "pending_payment" && booking.ExpiresAt.Valid && booking.ExpiresAt.Time.Before(now) {
-		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Seat reservation hold has expired. Please select seats again.", httpx.GetRequestID(r))
+		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Slot reservation hold has expired. Please select slots again.", httpx.GetRequestID(r))
 		return
 	}
 	if booking.Status == "reserved" && booking.BalanceDueAt.Valid && booking.BalanceDueAt.Time.Before(now) {
@@ -800,7 +800,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if errors.Is(err, ErrHoldExpired) {
-		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Seat reservation hold has expired. Please select seats again.", httpx.GetRequestID(r))
+		httpx.ErrorJSON(w, http.StatusBadRequest, "hold_expired", "Slot reservation hold has expired. Please select slots again.", httpx.GetRequestID(r))
 		return
 	}
 	if errors.Is(err, ErrBalanceDeadlinePassed) {

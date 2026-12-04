@@ -106,7 +106,7 @@ func (h *Handler) CheckIn(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, http.StatusOK, map[string]any{
 			"result":     "valid",
 			"holder":     holder,
-			"seat":       fmt.Sprintf("Seat %d", res.SeatNo),
+			"seat":       fmt.Sprintf("Slot %d", res.SeatNo),
 			"reference":  res.Reference,
 			"checked_in": counts.CheckedInCount,
 			"total":      counts.TotalTickets,

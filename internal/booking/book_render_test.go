@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,6 +27,21 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/tickets"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
+
+var (
+	reScriptStyle = regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`)
+	reHTMLTags    = regexp.MustCompile(`<[^>]+>`)
+	reSeatWord    = regexp.MustCompile(`(?i)\bseats?\b`)
+)
+
+func assertNoSeatInVisibleText(t *testing.T, page, htmlBody string) {
+	t.Helper()
+	noScripts := reScriptStyle.ReplaceAllString(htmlBody, " ")
+	visible := reHTMLTags.ReplaceAllString(noScripts, " ")
+	if match := reSeatWord.FindString(visible); match != "" {
+		t.Errorf("%s visible text still contains %q", page, match)
+	}
+}
 
 func assertNoTemplateError(t *testing.T, page string, rec *httptest.ResponseRecorder) {
 	t.Helper()
@@ -144,7 +160,7 @@ func TestBookingFormAndSubmit_TemplateAndErrorSafety(t *testing.T) {
 			t.Fatalf("expected 200 re-render when sold out, got %d", recPost.Code)
 		}
 		assertNoTemplateError(t, "POST booking/book (sold out)", recPost)
-		if !strings.Contains(strings.ToLower(recPost.Body.String()), "not enough seats") {
+		if !strings.Contains(strings.ToLower(recPost.Body.String()), "not enough slots") {
 			t.Errorf("expected friendly sold-out domain message")
 		}
 
@@ -313,6 +329,7 @@ func TestRenderAllMemberPages(t *testing.T) {
 			}
 			assertNoTemplateError(t, tc.name, rec)
 			body := rec.Body.String()
+			assertNoSeatInVisibleText(t, tc.name, body)
 			if strings.Contains(body, "/static/media/logo.png") {
 				t.Errorf("page %s still references deleted /static/media/logo.png", tc.name)
 			}

@@ -44,10 +44,10 @@ func (e *PendingBookingError) Error() string {
 }
 
 var (
-	ErrEventSoldOut              error = &DomainError{Msg: "Sorry, there are not enough seats left for this event."}
-	ErrInvalidSeats              error = &DomainError{Msg: "You can book between 1 and 5 seats per booking."}
+	ErrEventSoldOut              error = &DomainError{Msg: "Sorry, there are not enough slots left for this event."}
+	ErrInvalidSeats              error = &DomainError{Msg: "You can book between 1 and 5 slots per booking."}
 	ErrEventPast                 error = &DomainError{Msg: "This event has already started or is closed for booking."}
-	ErrBookingExpired            error = &DomainError{Msg: "Your seat reservation hold has expired. Please select seats again."}
+	ErrBookingExpired            error = &DomainError{Msg: "Your slot reservation hold has expired. Please select slots again."}
 	ErrTermsRequired             error = &DomainError{Msg: "You must agree to the Membership Terms & Conditions (confirming you are at least 20 years old) to proceed."}
 	ErrAdultConfirmationRequired error = &DomainError{Msg: "You must confirm that you are at least 20 years old to book."}
 	ErrInvalidPromo              error = &DomainError{Msg: "That promo code is invalid, inactive, or has expired."}

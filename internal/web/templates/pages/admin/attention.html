@@ -4,7 +4,7 @@
     <div>
       <span class="text-xs font-bold uppercase tracking-wider text-rose-700">Administration & Exceptions</span>
       <h1 class="text-3xl font-outfit font-bold text-ink mt-0.5">Payment Attention Queue</h1>
-      <p class="text-xs text-muted mt-1">Bookings requiring refunds, late callbacks after seat hold expiry, forfeited payments, and flagged transactions.</p>
+      <p class="text-xs text-muted mt-1">Bookings requiring refunds, late callbacks after slot hold expiry, forfeited payments, and flagged transactions.</p>
     </div>
     <div class="flex items-center gap-3">
       <a href="/admin/reserved" class="px-4 py-2 rounded-xl border border-cardborder text-xs font-semibold text-muted hover:text-ink">
@@ -55,7 +55,7 @@
                 <td class="p-4 text-[11px] text-muted max-w-xs truncate">{{if .CancelReason}}{{.CancelReason}}{{else}}-{{end}}</td>
                 <td class="p-4 space-x-1">
                   {{if eq .Status "forfeited"}}
-                    <form method="POST" action="/admin/bookings/{{.ID}}/reinstate" class="inline" onsubmit="return confirm('Reinstate this forfeited booking? This will re-hold seats if available.');">
+                    <form method="POST" action="/admin/bookings/{{.ID}}/reinstate" class="inline" onsubmit="return confirm('Reinstate this forfeited booking? This will re-hold slots if available.');">
                       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                       <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100 text-[11px] font-semibold">
                         Reinstate

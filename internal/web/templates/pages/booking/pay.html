@@ -5,9 +5,9 @@
     <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
       <svg class="w-4 h-4 text-amber-600 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
       {{if .Data.IsInstalment}}
-        <span>{{if eq .Data.Booking.Status "reserved"}}Seat reserved &bull; Pay balance before departure{{else}}Seats held for <strong id="countdown-timer">{{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}}:00</strong>{{end}}</span>
+        <span>{{if eq .Data.Booking.Status "reserved"}}Slot reserved &bull; Pay balance before departure{{else}}Slots held for <strong id="countdown-timer">{{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}}:00</strong>{{end}}</span>
       {{else}}
-        <span>Seats held for <strong id="countdown-timer">{{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}}:00</strong></span>
+        <span>Slots held for <strong id="countdown-timer">{{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}}:00</strong></span>
       {{end}}
     </div>
 
@@ -30,7 +30,7 @@
       <p class="text-xs text-muted max-w-sm mx-auto" id="pay-desc">
         {{if .Data.IsInstalment}}
           {{if eq .Data.Booking.PaidKes 0}}
-            Pay at least <strong>KES {{formatMoney .Data.MinPayAmount}}</strong> (50% deposit) to reserve your seat for {{.Data.Booking.EventTitle}}.
+            Pay at least <strong>KES {{formatMoney .Data.MinPayAmount}}</strong> (50% deposit) to reserve your slot for {{.Data.Booking.EventTitle}}.
           {{else}}
             You have paid <strong class="text-emerald-700">KES {{formatMoney .Data.Booking.PaidKes}}</strong>. Remaining balance: <strong class="text-primary-700">KES {{formatMoney .Data.RemainingBalance}}</strong>.
           {{end}}
@@ -47,8 +47,8 @@
         <span class="font-bold text-ink">{{.Data.Booking.Reference}}</span>
       </div>
       <div class="flex justify-between text-muted">
-        <span>Seats:</span>
-        <span class="font-semibold text-ink">{{.Data.Booking.Seats}} seats</span>
+        <span>Slots:</span>
+        <span class="font-semibold text-ink">{{.Data.Booking.Seats}} slots</span>
       </div>
       <div class="flex justify-between text-muted">
         <span>Total Price:</span>
@@ -74,7 +74,7 @@
     <!-- Instalment Notice -->
     {{if .Data.IsInstalment}}
       <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 text-left space-y-1">
-        <p><strong>Lipa Mdogo Mdogo Policy:</strong> Your seat is held once the deposit is paid. Official tickets & check-in QR codes are issued <em>only upon full payment</em>. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your seat is forfeited—contact KSA admin{{if $.SupportPhone}} on <strong>{{formatSupportPhone $.SupportPhone}}</strong>{{end}} quoting your booking reference.</p>
+        <p><strong>Lipa Mdogo Mdogo Policy:</strong> Your slot is held once the deposit is paid. Official tickets & check-in QR codes are issued <em>only upon full payment</em>. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your slot is forfeited—contact KSA admin{{if $.SupportPhone}} on <strong>{{formatSupportPhone $.SupportPhone}}</strong>{{end}} quoting your booking reference.</p>
       </div>
     {{end}}
 
@@ -137,8 +137,8 @@ if (timerEl && bookingStatus !== 'reserved') {
       timerEl.innerText = formatTime(secondsLeft);
     } else {
       clearInterval(interval);
-      document.getElementById('pay-title').innerText = "Seat Hold Expired";
-      document.getElementById('pay-desc').innerText = "Your seat hold ended. Please re-book your seats.";
+      document.getElementById('pay-title').innerText = "Slot Hold Expired";
+      document.getElementById('pay-desc').innerText = "Your slot hold ended. Please re-book your slots.";
     }
   }, 1000);
 }

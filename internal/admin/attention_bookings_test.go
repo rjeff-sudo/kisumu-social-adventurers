@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +36,7 @@ func TestAdminTabs_AttentionLinkAndBadgeCount(t *testing.T) {
 	h := admin.NewHandler(database, engine, nil, nil, nil)
 
 	// Start with a clean attention queue + add a failed notification (must NOT count!)
-	if _, err := database.Pool.Exec(ctx, "TRUNCATE bookings, notifications CASCADE"); err != nil {
+	if _, err := database.Pool.Exec(ctx, "TRUNCATE events, bookings, notifications CASCADE"); err != nil {
 		t.Fatalf("clean tables: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `INSERT INTO notifications (kind, channel, to_address, payload, status, dedupe_key) VALUES ('booking_confirmed', 'email', 'fail@example.com', '{}'::jsonb, 'failed', $1)`, fmt.Sprintf("test-fail-notif-%d", time.Now().UnixNano())); err != nil {
@@ -68,6 +69,11 @@ func TestAdminTabs_AttentionLinkAndBadgeCount(t *testing.T) {
 		}
 		if strings.Contains(body, "bg-rose-600 text-white") {
 			t.Errorf("%s should not render red attention badge when count is 0", tc.name)
+		}
+		noScripts := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`).ReplaceAllString(body, " ")
+		visible := regexp.MustCompile(`<[^>]+>`).ReplaceAllString(noScripts, " ")
+		if m := regexp.MustCompile(`(?i)\bseats?\b`).FindString(visible); m != "" {
+			t.Errorf("admin page %s visible text still contains %q", tc.name, m)
 		}
 	}
 

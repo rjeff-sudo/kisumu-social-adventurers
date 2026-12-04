@@ -675,12 +675,12 @@ func TestBookingConfirmedEmail_EmbedsPerSeatQRAndScrubsAfterSend(t *testing.T) {
 	if strings.Contains(captured.HTML, "data:image") {
 		t.Errorf("email HTML must not use data: URIs for Gmail compatibility")
 	}
-	for _, mustContain := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Seat 1", "Seat 2", "View on the website", fmt.Sprintf("cid:ticket-%s-seat-1", ref), fmt.Sprintf("cid:ticket-%s-seat-2", ref)} {
+	for _, mustContain := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Slot 1", "Slot 2", "View on the website", fmt.Sprintf("cid:ticket-%s-seat-1", ref), fmt.Sprintf("cid:ticket-%s-seat-2", ref)} {
 		if !strings.Contains(captured.HTML, mustContain) {
 			t.Errorf("expected email HTML to contain %q, got: %s", mustContain, captured.HTML)
 		}
 	}
-	for _, mustText := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Seat 1", "Seat 2"} {
+	for _, mustText := range []string{ref, "Dunga Sunset Cruise", "Dunga Pier Main Gate", "Slot 1", "Slot 2"} {
 		if !strings.Contains(captured.Text, mustText) {
 			t.Errorf("expected email text to contain %q", mustText)
 		}

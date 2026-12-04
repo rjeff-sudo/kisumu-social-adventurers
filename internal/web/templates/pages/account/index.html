@@ -107,7 +107,7 @@
                     📅 {{formatDate .EventStartsAt}} &bull; 📍 {{.EventLocation}}
                   </p>
                   <p class="text-xs text-muted">
-                    <strong>{{.Seats}} seats</strong> &bull; Total: <strong class="text-ink font-bold">KES {{formatMoney .TotalKes}}</strong>
+                    <strong>{{.Seats}} slots</strong> &bull; Total: <strong class="text-ink font-bold">KES {{formatMoney .TotalKes}}</strong>
                     {{if eq .Plan "instalment"}}
                       &bull; Paid: <strong class="text-emerald-700 font-bold">KES {{formatMoney .PaidKes}}</strong>
                       {{if lt .PaidKes .TotalKes}}
@@ -117,7 +117,7 @@
                   </p>
                   {{if eq .Status "reserved"}}
                     <p class="text-[11px] text-amber-800 font-medium">
-                      ⚠️ Seat reserved. Balance must be completed before departure to generate entry tickets.
+                      ⚠️ Slot reserved. Balance must be completed before departure to generate entry tickets.
                     </p>
                   {{end}}
                 </div>
