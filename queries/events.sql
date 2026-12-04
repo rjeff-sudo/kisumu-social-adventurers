@@ -116,3 +116,15 @@ UPDATE events
        updated_at = now()
  WHERE id = $1
  RETURNING *;
+
+-- name: ListExpiredUnblockedHeldSeatsByEvent :many
+SELECT b.event_id, COALESCE(SUM(b.seats), 0)::int AS seats
+  FROM bookings b
+ WHERE b.status = 'pending_payment'
+   AND b.expires_at < now()
+   AND NOT EXISTS (
+     SELECT 1 FROM payments p
+      WHERE p.booking_id = b.id
+        AND p.status IN ('initiated', 'pending', 'flagged')
+   )
+ GROUP BY b.event_id;

@@ -137,6 +137,16 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			}
 			return fmt.Errorf("lookup event: %w", err)
 		}
+		if event.Capacity-event.SeatsHeld < params.Seats {
+			// Reap any expired unblocked holds so they never make an event appear sold out.
+			if _, expErr := db.ExpireAndReleaseHeldBookings(ctx, q, nil); expErr != nil {
+				return fmt.Errorf("expire held bookings before hold: %w", expErr)
+			}
+			event, err = q.GetEventBySlug(ctx, params.EventSlug)
+			if err != nil {
+				return fmt.Errorf("re-lookup event: %w", err)
+			}
+		}
 		if closed, reason := db.EventClosedStatus(event, time.Now()); closed {
 			if reason == "sold_out" {
 				return ErrEventSoldOut

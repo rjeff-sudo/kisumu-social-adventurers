@@ -256,6 +256,7 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 		h.renderBookingLookupFailure(w, r, err, slug)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, event)
 
 	user := auth.CurrentUser(r)
 	if user == nil {
@@ -358,6 +359,7 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		h.renderBookingLookupFailure(w, r, err, slug)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, event)
 
 	if pendingRef, hasPending := h.hasLivePendingBooking(r.Context(), user.ID, event.ID); hasPending {
 		http.Redirect(w, r, "/pay/"+pendingRef, http.StatusSeeOther)

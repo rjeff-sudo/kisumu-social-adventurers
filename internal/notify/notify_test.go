@@ -755,7 +755,7 @@ func TestBookingConfirmedEmail_Redesign_1Slot_3Slot_EmptyName_XSS(t *testing.T) 
 		"Kisumu",
 		"Dunga Pier Gate (Please arrive 15 minutes early for departure/check-in)",
 		"Jane Doe",
-		"KSA-ONE111-1",
+		"- Ticket No.: KSA-ONE111-1",
 		"KSh 1,999 via M-Pesa",
 		"PAID - VALID",
 		"0714 434 805",
@@ -764,8 +764,12 @@ func TestBookingConfirmedEmail_Redesign_1Slot_3Slot_EmptyName_XSS(t *testing.T) 
 		if !strings.Contains(text1, want) {
 			t.Errorf("1-slot text missing %q", want)
 		}
-		if !strings.Contains(html1, want) {
-			t.Errorf("1-slot html missing %q", want)
+		htmlWant := want
+		if want == "- Ticket No.: KSA-ONE111-1" {
+			htmlWant = "<strong>Ticket No.:</strong> KSA-ONE111-1"
+		}
+		if !strings.Contains(html1, htmlWant) {
+			t.Errorf("1-slot html missing %q", htmlWant)
 		}
 	}
 	for _, forbid := range []string{"non-transferable", "transfer a slot", "WHAT TO BRING"} {
@@ -794,8 +798,12 @@ func TestBookingConfirmedEmail_Redesign_1Slot_3Slot_EmptyName_XSS(t *testing.T) 
 	if err != nil {
 		t.Fatalf("3-slot render: %v", err)
 	}
-	for _, want := range []string{"Hi there,", "KSA-TRI333-1, KSA-TRI333-2, KSA-TRI333-3", "KSh 4,500 via M-Pesa"} {
-		if !strings.Contains(text3, want) || !strings.Contains(html3, want) {
+	for _, want := range []string{"Hi there,", "Ticket No.: KSA-TRI333-1, KSA-TRI333-2, KSA-TRI333-3", "KSh 4,500 via M-Pesa"} {
+		htmlWant := want
+		if strings.HasPrefix(want, "Ticket No.: ") {
+			htmlWant = "<strong>Ticket No.:</strong> KSA-TRI333-1, KSA-TRI333-2, KSA-TRI333-3"
+		}
+		if !strings.Contains(text3, want) || !strings.Contains(html3, htmlWant) {
 			t.Errorf("3-slot email missing %q", want)
 		}
 	}

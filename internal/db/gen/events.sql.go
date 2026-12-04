@@ -441,6 +441,44 @@ func (q *Queries) ListEventsForStaff(ctx context.Context, userID uuid.UUID) ([]E
 	return items, nil
 }
 
+const listExpiredUnblockedHeldSeatsByEvent = `-- name: ListExpiredUnblockedHeldSeatsByEvent :many
+SELECT b.event_id, COALESCE(SUM(b.seats), 0)::int AS seats
+  FROM bookings b
+ WHERE b.status = 'pending_payment'
+   AND b.expires_at < now()
+   AND NOT EXISTS (
+     SELECT 1 FROM payments p
+      WHERE p.booking_id = b.id
+        AND p.status IN ('initiated', 'pending', 'flagged')
+   )
+ GROUP BY b.event_id
+`
+
+type ListExpiredUnblockedHeldSeatsByEventRow struct {
+	EventID uuid.UUID
+	Seats   int32
+}
+
+func (q *Queries) ListExpiredUnblockedHeldSeatsByEvent(ctx context.Context) ([]ListExpiredUnblockedHeldSeatsByEventRow, error) {
+	rows, err := q.db.Query(ctx, listExpiredUnblockedHeldSeatsByEvent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListExpiredUnblockedHeldSeatsByEventRow
+	for rows.Next() {
+		var i ListExpiredUnblockedHeldSeatsByEventRow
+		if err := rows.Scan(&i.EventID, &i.Seats); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPastEvents = `-- name: ListPastEvents :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published' AND starts_at <= now()

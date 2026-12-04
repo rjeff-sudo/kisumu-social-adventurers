@@ -47,6 +47,7 @@ func (h *Handler) Home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load events", http.StatusInternalServerError)
 		return
 	}
+	upcoming = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, upcoming)
 
 	var nextEvent *gen.Event
 	var featured []gen.Event
@@ -89,6 +90,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load events", http.StatusInternalServerError)
 		return
 	}
+	allEvents = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, allEvents)
 
 	var filtered []gen.Event
 	for _, e := range allEvents {
@@ -158,6 +160,7 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.q, event)
 
 	photoAlbumSlug := ""
 	if db.HasEventStarted(event, time.Now()) {
@@ -184,6 +187,7 @@ func (h *Handler) TripsAndLodges(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load trips", http.StatusInternalServerError)
 		return
 	}
+	trips = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, trips)
 
 	lodges, err := h.q.ListActiveLodges(r.Context())
 	if err != nil {

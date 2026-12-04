@@ -1,8 +1,10 @@
 package db
 
 import (
+	"context"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 )
 
@@ -53,4 +55,40 @@ func HasEventEnded(ev gen.Event, now time.Time) bool {
 	}
 	loc := nairobiLocation()
 	return !now.In(loc).Before(ev.EndsAt.Time.In(loc))
+}
+
+// AdjustEventsSeatsHeldForExpired subtracts expired unblocked pending_payment holds
+// from each event's SeatsHeld in memory so expired holds never make an event look
+// sold out before the background expiry job reaps them.
+func AdjustEventsSeatsHeldForExpired(ctx context.Context, q *gen.Queries, events []gen.Event) []gen.Event {
+	if q == nil || len(events) == 0 {
+		return events
+	}
+	rows, err := q.ListExpiredUnblockedHeldSeatsByEvent(ctx)
+	if err != nil || len(rows) == 0 {
+		return events
+	}
+	expiredByEvent := make(map[uuid.UUID]int32, len(rows))
+	for _, r := range rows {
+		if r.Seats > 0 {
+			expiredByEvent[r.EventID] = r.Seats
+		}
+	}
+	for i := range events {
+		if exp := expiredByEvent[events[i].ID]; exp > 0 {
+			if exp >= events[i].SeatsHeld {
+				events[i].SeatsHeld = 0
+			} else {
+				events[i].SeatsHeld -= exp
+			}
+		}
+	}
+	return events
+}
+
+// AdjustEventSeatsHeldForExpired adjusts a single event's SeatsHeld in memory
+// to exclude expired unblocked holds.
+func AdjustEventSeatsHeldForExpired(ctx context.Context, q *gen.Queries, ev gen.Event) gen.Event {
+	adjusted := AdjustEventsSeatsHeldForExpired(ctx, q, []gen.Event{ev})
+	return adjusted[0]
 }

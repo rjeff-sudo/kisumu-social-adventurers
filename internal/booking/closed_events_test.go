@@ -261,3 +261,89 @@ func TestPastEvents_ViewPhotosButtonAndGalleryEventLabel(t *testing.T) {
 		t.Errorf("expected gallery page to label album with event name 'Dunga Photo Outing'")
 	}
 }
+
+func TestClosedEvents_ExpiredHoldDoesNotMakeEventSoldOut(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+
+	phone1 := testutil.NextPhone()
+	user1, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("exp1"), PasswordHash: "hash", FullName: "Expired Holder",
+		Phone: &phone1, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user1: %v", err)
+	}
+	phone2 := testutil.NextPhone()
+	user2, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("exp2"), PasswordHash: "hash", FullName: "New Booker",
+		Phone: &phone2, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user2: %v", err)
+	}
+
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Limited Capacity Hike", Slug: testutil.NextSlug("cap-hike"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour),
+		PriceKes: 1200, Capacity: 2, Status: "published", ShowCountdown: true,
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// User 1 holds all 2 seats, then the hold expires (before the background job runs).
+	if _, err := database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 2}); err != nil {
+		t.Fatalf("hold seats: %v", err)
+	}
+	if _, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: testutil.NextBookingRef(), UserID: user1.ID, EventID: ev.ID, Seats: 2,
+		UnitPriceKes: 1200, TotalKes: 2400,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user1.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	}); err != nil {
+		t.Fatalf("create expired hold booking: %v", err)
+	}
+
+	// Event detail must NOT show Sold out when the only hold is expired and unblocked.
+	recDetail := httptest.NewRecorder()
+	eventsHandler.EventDetail(recDetail, httptest.NewRequest("GET", "/events/"+ev.Slug, nil))
+	assertNoTemplateError(t, "event detail expired hold", recDetail)
+	if strings.Contains(recDetail.Body.String(), "Sold out") {
+		t.Fatalf("event with expired unblocked hold must NOT appear Sold out")
+	}
+
+	// GET /book/{slug} must render the booking form, not sold_out.
+	recGetBook := httptest.NewRecorder()
+	bookingHandler.ShowBookingForm(recGetBook, withMemberCtx(httptest.NewRequest("GET", "/book/"+ev.Slug, nil), user2))
+	if recGetBook.Code != http.StatusOK || strings.Contains(recGetBook.Body.String(), "Event Sold Out") {
+		t.Fatalf("GET /book should not be sold out when hold expired, got status %d", recGetBook.Code)
+	}
+
+	// POST /book/{slug} by user2 must succeed and reap user1's expired hold.
+	form := url.Values{"seats": {"1"}, "plan": {"full"}, "terms_agreed": {"on"}, "terms_version": {"v2.0"}, "adult_confirmed": {"on"}}
+	reqPost := withMemberCtx(httptest.NewRequest("POST", "/book/"+ev.Slug, strings.NewReader(form.Encode())), user2)
+	reqPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	recPost := httptest.NewRecorder()
+	bookingHandler.SubmitBooking(recPost, reqPost)
+	if recPost.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 redirect on booking after expired hold, got %d (%s)", recPost.Code, recPost.Body.String())
+	}
+
+	// Now user2 has an ACTIVE hold of 1 slot; if another 1 slot is held, the event IS sold out.
+	if _, err := database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1}); err != nil {
+		t.Fatalf("hold remaining seat: %v", err)
+	}
+	recSold := httptest.NewRecorder()
+	eventsHandler.EventDetail(recSold, httptest.NewRequest("GET", "/events/"+ev.Slug, nil))
+	assertNoTemplateError(t, "event detail active holds", recSold)
+	if !strings.Contains(recSold.Body.String(), "Sold out") {
+		t.Errorf("expected event to show Sold out when active holds fill capacity")
+	}
+}
