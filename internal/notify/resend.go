@@ -136,6 +136,45 @@ func (c *ResendClient) SendEmail(ctx context.Context, n gen.Notification) error 
 	return nil
 }
 
+func formatKESCommas(amount int64) string {
+	s := fmt.Sprintf("%d", amount)
+	neg := ""
+	if strings.HasPrefix(s, "-") {
+		neg = "-"
+		s = s[1:]
+	}
+	n := len(s)
+	if n <= 3 {
+		return neg + s
+	}
+	var res []byte
+	rem := n % 3
+	if rem > 0 {
+		res = append(res, s[:rem]...)
+		if rem < n {
+			res = append(res, ',')
+		}
+	}
+	for i := rem; i < n; i += 3 {
+		res = append(res, s[i:i+3]...)
+		if i+3 < n {
+			res = append(res, ',')
+		}
+	}
+	return neg + string(res)
+}
+
+// RenderBookingConfirmedEmailForPreview renders a booking_confirmed email payload
+// for local dev inspection without sending any real email.
+func RenderBookingConfirmedEmailForPreview(payload map[string]any) (subject, textBody, htmlBody string, err error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	subject, htmlBody, textBody, _, err = renderNotificationEmail("booking_confirmed", raw)
+	return subject, textBody, htmlBody, err
+}
+
 // renderNotificationEmail formats subject, HTML, plain-text body, and inline attachments for a notification.
 func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody, textBody string, attachments []resendAttachment, err error) {
 	var p map[string]any
@@ -171,33 +210,29 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		ref := getStr("reference")
 		title := getStr("event_title")
 		eventDate := getStr("event_date")
+		venue := getStr("venue")
 		meetingPoint := getStr("meeting_point")
+		holderName := strings.TrimSpace(getStr("holder_name"))
+		supportPhone := strings.TrimSpace(getStr("support_phone"))
 		seats := getInt("seats")
 		total := getInt("total_kes")
 		ticketsURL := getStr("tickets_url")
 
-		subject = fmt.Sprintf("Booking Confirmed: %s (%s)", title, ref)
+		firstName := "there"
+		if fields := strings.Fields(holderName); len(fields) > 0 {
+			firstName = fields[0]
+		}
+		if holderName == "" {
+			holderName = "Member"
+		}
 
-		var textBuf strings.Builder
-		fmt.Fprintf(&textBuf, "Hello,\n\nYour booking for %s is confirmed!\n\nReference: %s\nEvent: %s\n", title, ref, title)
-		if eventDate != "" {
-			fmt.Fprintf(&textBuf, "Date: %s\n", eventDate)
+		var ticketNos []string
+		type qrSlot struct {
+			seatNo   int64
+			cid      string
+			filename string
 		}
-		if meetingPoint != "" {
-			fmt.Fprintf(&textBuf, "Meeting Point: %s\n", meetingPoint)
-		}
-		fmt.Fprintf(&textBuf, "Slots Reserved: %d\nTotal Paid: KES %d\n", seats, total)
-
-		var htmlBuf strings.Builder
-		fmt.Fprintf(&htmlBuf, "<p>Hello,</p><p>Your booking for <strong>%s</strong> is confirmed!</p>", html.EscapeString(title))
-		fmt.Fprintf(&htmlBuf, "<p><strong>Reference:</strong> %s<br><strong>Event:</strong> %s<br>", html.EscapeString(ref), html.EscapeString(title))
-		if eventDate != "" {
-			fmt.Fprintf(&htmlBuf, "<strong>Date:</strong> %s<br>", html.EscapeString(eventDate))
-		}
-		if meetingPoint != "" {
-			fmt.Fprintf(&htmlBuf, "<strong>Meeting Point:</strong> %s<br>", html.EscapeString(meetingPoint))
-		}
-		fmt.Fprintf(&htmlBuf, "<strong>Slots:</strong> %d<br><strong>Total Paid:</strong> KES %d</p>", seats, total)
+		var qrSlots []qrSlot
 
 		if rawTickets, ok := p["tickets"].([]any); ok && len(rawTickets) > 0 {
 			safeRef := strings.Map(func(r rune) rune {
@@ -215,13 +250,26 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 				if !ok {
 					continue
 				}
+				seatNo := int64(1)
+				switch v := m["seat_no"].(type) {
+				case float64:
+					if v > 0 {
+						seatNo = int64(v)
+					}
+				case int:
+					if v > 0 {
+						seatNo = int64(v)
+					}
+				case int16:
+					if v > 0 {
+						seatNo = int64(v)
+					}
+				}
+				ticketNos = append(ticketNos, fmt.Sprintf("%s-%d", ref, seatNo))
+
 				code, _ := m["code"].(string)
 				if code == "" {
 					continue
-				}
-				seatNo := int64(1)
-				if f, ok := m["seat_no"].(float64); ok && f > 0 {
-					seatNo = int64(f)
 				}
 				pngBytes, qrErr := qrcode.Encode(code, qrcode.Medium, 256)
 				if qrErr != nil {
@@ -242,18 +290,107 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 					Content:   base64.StdEncoding.EncodeToString(pngBytes),
 					ContentID: cid,
 				})
-
-				fmt.Fprintf(&textBuf, "\nSlot %d: QR ticket attached (%s)\n", seatNo, filename)
-				fmt.Fprintf(&htmlBuf, "<div style=\"margin:16px 0;padding:12px;border:1px solid #e2e8f0;border-radius:12px;\"><p style=\"margin:0 0 8px 0;\"><strong>Slot %d</strong></p><img src=\"cid:%s\" alt=\"Ticket QR Code Slot %d\" width=\"200\" height=\"200\" style=\"display:block;\" /></div>", seatNo, html.EscapeString(cid), seatNo)
+				qrSlots = append(qrSlots, qrSlot{seatNo: seatNo, cid: cid, filename: filename})
 			}
 		}
+		if len(ticketNos) == 0 && seats > 0 {
+			for i := int64(1); i <= seats; i++ {
+				ticketNos = append(ticketNos, fmt.Sprintf("%s-%d", ref, i))
+			}
+		}
+		ticketNosStr := strings.Join(ticketNos, ", ")
+		amountFormatted := formatKESCommas(total)
 
+		subject = fmt.Sprintf("You're in! Your Event Pass for %s - %s", title, ref)
+
+		var textBuf strings.Builder
+		fmt.Fprintf(&textBuf, "Hi %s,\n\n", firstName)
+		fmt.Fprintf(&textBuf, "Your spot for %s with Kisumu Social Adventures is confirmed! Grab your gear and get ready. Here is everything you need for the day:\n\n", title)
+		textBuf.WriteString("EVENT & MEETUP DETAILS\n")
+		fmt.Fprintf(&textBuf, "- Event: %s\n", title)
+		if eventDate != "" {
+			fmt.Fprintf(&textBuf, "- Date & Time: %s\n", eventDate)
+		}
+		if venue != "" {
+			fmt.Fprintf(&textBuf, "- Venue: %s\n", venue)
+		}
+		if meetingPoint != "" {
+			fmt.Fprintf(&textBuf, "- Meeting Point: %s (Please arrive 15 minutes early for departure/check-in)\n", meetingPoint)
+		}
+		textBuf.WriteString("\nPASS & PAYMENT SUMMARY\n")
+		fmt.Fprintf(&textBuf, "- Ticket Holder: %s\n", holderName)
+		fmt.Fprintf(&textBuf, "- Slots: %d\n", seats)
+		fmt.Fprintf(&textBuf, "- Ticket No.: %s\n", ticketNosStr)
+		fmt.Fprintf(&textBuf, "- Amount Paid: KSh %s via M-Pesa\n", amountFormatted)
+		textBuf.WriteString("- Status: PAID - VALID\n\n")
+		textBuf.WriteString("YOUR GATE PASS\n")
+		textBuf.WriteString("Your QR pass is attached to this email. Please have it ready on your phone at the gate or meeting point. Tip: screenshot your pass now so you can open it offline.\n")
+		for _, qs := range qrSlots {
+			fmt.Fprintf(&textBuf, "\nSlot %d: QR ticket attached (%s)\n", qs.seatNo, qs.filename)
+		}
 		if ticketsURL != "" {
 			fmt.Fprintf(&textBuf, "\nView on the website:\n%s\n", ticketsURL)
-			fmt.Fprintf(&htmlBuf, "<p><a href=\"%s\">View on the website</a></p>", html.EscapeString(ticketsURL))
 		}
-		textBuf.WriteString("\nThank you for choosing Kisumu Social Adventures!")
-		htmlBuf.WriteString("<p>Kisumu Social Adventures</p>")
+		if supportPhone != "" {
+			fmt.Fprintf(&textBuf, "\nQuestions before we head out? Reply to this email or call/WhatsApp us on %s.\n", supportPhone)
+		} else {
+			textBuf.WriteString("\nQuestions before we head out? Reply to this email.\n")
+		}
+		textBuf.WriteString("\nSee you there,\nKisumu Social Adventures Team\n@kisumusocialadventures | Kisumu, Kenya")
+
+		var htmlBuf strings.Builder
+		htmlBuf.WriteString(`<div style="margin:0;padding:24px 12px;background-color:#F7F4EA;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#1B2420;">`)
+		htmlBuf.WriteString(`<div style="max-width:600px;margin:0 auto;background-color:#FFFFFF;border:1px solid #DDD8C6;border-radius:16px;overflow:hidden;">`)
+		htmlBuf.WriteString(`<div style="background-color:#3E5A2E;color:#FFFFFF;padding:20px 24px;">`)
+		htmlBuf.WriteString(`<div style="font-size:11px;font-weight:700;letter-spacing:0.12em;text-transform:uppercase;color:#EEF3E8;">Kisumu Social Adventures</div>`)
+		fmt.Fprintf(&htmlBuf, `<h1 style="margin:6px 0 0 0;font-size:20px;line-height:1.3;color:#FFFFFF;">You're in! Your Event Pass for %s</h1>`, html.EscapeString(title))
+		htmlBuf.WriteString(`</div>`)
+		htmlBuf.WriteString(`<div style="padding:24px;font-size:14px;line-height:1.6;color:#1B2420;">`)
+		fmt.Fprintf(&htmlBuf, `<p style="margin:0 0 14px 0;">Hi %s,</p>`, html.EscapeString(firstName))
+		fmt.Fprintf(&htmlBuf, `<p style="margin:0 0 18px 0;">Your spot for <strong>%s</strong> with Kisumu Social Adventures is confirmed! Grab your gear and get ready. Here is everything you need for the day:</p>`, html.EscapeString(title))
+
+		htmlBuf.WriteString(`<div style="background-color:#FAF5EA;border:1px solid #DDD8C6;border-radius:12px;padding:16px;margin-bottom:16px;">`)
+		htmlBuf.WriteString(`<div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#3E5A2E;margin-bottom:8px;">EVENT &amp; MEETUP DETAILS</div>`)
+		fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Event:</strong> %s</p>`, html.EscapeString(title))
+		if eventDate != "" {
+			fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Date &amp; Time:</strong> %s</p>`, html.EscapeString(eventDate))
+		}
+		if venue != "" {
+			fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Venue:</strong> %s</p>`, html.EscapeString(venue))
+		}
+		if meetingPoint != "" {
+			fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Meeting Point:</strong> %s (Please arrive 15 minutes early for departure/check-in)</p>`, html.EscapeString(meetingPoint))
+		}
+		htmlBuf.WriteString(`</div>`)
+
+		htmlBuf.WriteString(`<div style="background-color:#FAF5EA;border:1px solid #DDD8C6;border-radius:12px;padding:16px;margin-bottom:16px;">`)
+		htmlBuf.WriteString(`<div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#3E5A2E;margin-bottom:8px;">PASS &amp; PAYMENT SUMMARY</div>`)
+		fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Ticket Holder:</strong> %s</p>`, html.EscapeString(holderName))
+		fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Slots:</strong> %d</p>`, seats)
+		fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Ticket No.:</strong> %s</p>`, html.EscapeString(ticketNosStr))
+		fmt.Fprintf(&htmlBuf, `<p style="margin:4px 0;"><strong>Amount Paid:</strong> KSh %s via M-Pesa</p>`, html.EscapeString(amountFormatted))
+		htmlBuf.WriteString(`<p style="margin:4px 0;"><strong>Status:</strong> <span style="color:#B91C1C;font-weight:700;">PAID - VALID</span></p>`)
+		htmlBuf.WriteString(`</div>`)
+
+		htmlBuf.WriteString(`<div style="margin-bottom:16px;">`)
+		htmlBuf.WriteString(`<div style="font-size:11px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;color:#3E5A2E;margin-bottom:6px;">YOUR GATE PASS</div>`)
+		htmlBuf.WriteString(`<p style="margin:0 0 12px 0;">Your QR pass is attached to this email. Please have it ready on your phone at the gate or meeting point. Tip: screenshot your pass now so you can open it offline.</p>`)
+		for _, qs := range qrSlots {
+			fmt.Fprintf(&htmlBuf, `<div style="margin:12px 0;padding:12px;border:1px solid #DDD8C6;border-radius:12px;background-color:#FFFFFF;"><p style="margin:0 0 8px 0;font-weight:700;">Slot %d (%s-%d)</p><img src="cid:%s" alt="Ticket QR Code Slot %d" width="200" height="200" style="display:block;" /></div>`, qs.seatNo, html.EscapeString(ref), qs.seatNo, html.EscapeString(qs.cid), qs.seatNo)
+		}
+		htmlBuf.WriteString(`</div>`)
+
+		if ticketsURL != "" {
+			fmt.Fprintf(&htmlBuf, `<p style="margin:0 0 16px 0;"><a href="%s" style="display:inline-block;padding:10px 18px;background-color:#3E5A2E;color:#FFFFFF;text-decoration:none;border-radius:10px;font-weight:600;font-size:13px;">View on the website</a></p>`, html.EscapeString(ticketsURL))
+		}
+		if supportPhone != "" {
+			fmt.Fprintf(&htmlBuf, `<p style="margin:0 0 16px 0;color:#5B6660;font-size:13px;">Questions before we head out? Reply to this email or call/WhatsApp us on <strong>%s</strong>.</p>`, html.EscapeString(supportPhone))
+		} else {
+			htmlBuf.WriteString(`<p style="margin:0 0 16px 0;color:#5B6660;font-size:13px;">Questions before we head out? Reply to this email.</p>`)
+		}
+		htmlBuf.WriteString(`<p style="margin:0;color:#1B2420;font-size:13px;">See you there,<br><strong>Kisumu Social Adventures Team</strong><br><span style="color:#5B6660;font-size:12px;">@kisumusocialadventures | Kisumu, Kenya</span></p>`)
+		htmlBuf.WriteString(`</div></div></div>`)
+
 		textBody = textBuf.String()
 		htmlBody = htmlBuf.String()
 

@@ -19,6 +19,7 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
 )
 
 func main() {
@@ -40,6 +41,8 @@ func main() {
 			printUsage()
 			os.Exit(1)
 		}
+	case "email-preview":
+		handleEmailPreview(os.Args[2:])
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -61,7 +64,42 @@ Commands:
     --name        Admin full name (default: "System Administrator")
     --phone       Admin phone number (optional, e.g. 0712345678)
     --force       Force creation even if an active admin already exists
+  ksa email-preview --out /tmp/ksa-email.html   (dev-only: writes booking_confirmed HTML preview)
 `)
+}
+
+func handleEmailPreview(args []string) {
+	fs := flag.NewFlagSet("email-preview", flag.ExitOnError)
+	outPath := fs.String("out", "booking-confirmed-preview.html", "Output HTML file path")
+	_ = fs.Parse(args)
+
+	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
+		log.Fatal("email-preview is disabled when APP_ENV=production")
+	}
+
+	_, _, htmlBody, err := notify.RenderBookingConfirmedEmailForPreview(map[string]any{
+		"reference":     "KSA-W9MKLV",
+		"event_title":   "Dunga Sunset Cruise",
+		"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+		"venue":         "Kisumu",
+		"meeting_point": "Dunga Pier Main Gate",
+		"holder_name":   "Austine Tester",
+		"support_phone": "0714 434 805",
+		"seats":         2,
+		"total_kes":     3998,
+		"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
+		"tickets": []map[string]any{
+			{"seat_no": 1, "code": "PREVIEW_SAMPLE_CODE_1"},
+			{"seat_no": 2, "code": "PREVIEW_SAMPLE_CODE_2"},
+		},
+	})
+	if err != nil {
+		log.Fatalf("render preview: %v", err)
+	}
+	if err := os.WriteFile(*outPath, []byte(htmlBody), 0o644); err != nil {
+		log.Fatalf("write %s: %v", *outPath, err)
+	}
+	fmt.Printf("Wrote dev email preview to %s\n", *outPath)
 }
 
 func handleAdminCreate(args []string) {

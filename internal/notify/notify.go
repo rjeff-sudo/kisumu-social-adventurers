@@ -104,7 +104,24 @@ func (s *Service) SendBookingConfirmed(ctx context.Context, userID uuid.UUID, em
 	}
 	eventDateStr := ""
 	if !eventStartsAt.IsZero() {
-		eventDateStr = eventStartsAt.In(loc).Format("Mon 02 Jan 2006, 3:04 PM")
+		sN := eventStartsAt.In(loc)
+		eventDateStr = sN.Format("Mon 02 Jan 2006") + " at " + sN.Format("3:04 PM") + " (Nairobi time)"
+	}
+
+	holderName := ""
+	venue := ""
+	supportPhone := ""
+	if s.q != nil {
+		if u, err := s.q.GetUserByID(ctx, userID); err == nil {
+			holderName = strings.TrimSpace(u.FullName)
+		}
+		if bkg, err := s.q.GetBookingByRef(ctx, reference); err == nil {
+			venue = strings.TrimSpace(bkg.EventLocation)
+			if holderName == "" {
+				holderName = strings.TrimSpace(bkg.UserName)
+			}
+		}
+		supportPhone = db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
 	}
 
 	ticketsURL := ""
@@ -126,7 +143,10 @@ func (s *Service) SendBookingConfirmed(ctx context.Context, userID uuid.UUID, em
 		"reference":     reference,
 		"event_title":   eventTitle,
 		"event_date":    eventDateStr,
+		"venue":         venue,
 		"meeting_point": meetingPoint,
+		"holder_name":   holderName,
+		"support_phone": supportPhone,
 		"seats":         seats,
 		"total_kes":     totalKes,
 		"tickets_url":   ticketsURL,

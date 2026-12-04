@@ -108,8 +108,8 @@ func TestResendClientSuccess(t *testing.T) {
 	if reqBody.From != "no-reply@kisumusocialadventures.co.ke" {
 		t.Errorf("expected sender no-reply@kisumusocialadventures.co.ke, got: %s", reqBody.From)
 	}
-	if !strings.Contains(reqBody.Subject, "Booking Confirmed") {
-		t.Errorf("expected subject to contain 'Booking Confirmed', got: %s", reqBody.Subject)
+	if !strings.Contains(reqBody.Subject, "You're in! Your Event Pass for Lake Victoria Sunset Cruise - KSA-TEST99") {
+		t.Errorf("expected new Event Pass subject, got: %s", reqBody.Subject)
 	}
 	if !strings.Contains(reqBody.Text, "KSA-TEST99") {
 		t.Errorf("expected text body to contain reference, got: %s", reqBody.Text)
@@ -726,4 +726,96 @@ func TestBookingConfirmedEmail_EmbedsPerSeatQRAndScrubsAfterSend(t *testing.T) {
 		t.Errorf("expected log sanitizer to redact ticket codes and URLs, got: %s", sanitized)
 	}
 	_ = uuid.Nil
+}
+
+func TestBookingConfirmedEmail_Redesign_1Slot_3Slot_EmptyName_XSS(t *testing.T) {
+	// 1. 1-slot booking with full name and support phone
+	subj1, text1, html1, err := RenderBookingConfirmedEmailForPreview(map[string]any{
+		"reference":     "KSA-ONE111",
+		"event_title":   "Dunga Sunset Cruise",
+		"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+		"venue":         "Kisumu",
+		"meeting_point": "Dunga Pier Gate",
+		"holder_name":   "Jane Doe",
+		"support_phone": "0714 434 805",
+		"seats":         1,
+		"total_kes":     1999,
+		"tickets":       []map[string]any{{"seat_no": 1, "code": "CODE1"}},
+	})
+	if err != nil {
+		t.Fatalf("1-slot render: %v", err)
+	}
+	if subj1 != "You're in! Your Event Pass for Dunga Sunset Cruise - KSA-ONE111" {
+		t.Errorf("unexpected subject: %q", subj1)
+	}
+	for _, want := range []string{
+		"Hi Jane,",
+		"Dunga Sunset Cruise",
+		"Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+		"Kisumu",
+		"Dunga Pier Gate (Please arrive 15 minutes early for departure/check-in)",
+		"Jane Doe",
+		"KSA-ONE111-1",
+		"KSh 1,999 via M-Pesa",
+		"PAID - VALID",
+		"0714 434 805",
+		"@kisumusocialadventures | Kisumu, Kenya",
+	} {
+		if !strings.Contains(text1, want) {
+			t.Errorf("1-slot text missing %q", want)
+		}
+		if !strings.Contains(html1, want) {
+			t.Errorf("1-slot html missing %q", want)
+		}
+	}
+	for _, forbid := range []string{"non-transferable", "transfer a slot", "WHAT TO BRING"} {
+		if strings.Contains(strings.ToLower(text1), strings.ToLower(forbid)) || strings.Contains(strings.ToLower(html1), strings.ToLower(forbid)) {
+			t.Errorf("email must NOT contain %q", forbid)
+		}
+	}
+
+	// 2. 3-slot booking with empty name -> "Hi there," and all 3 ticket numbers
+	_, text3, html3, err := RenderBookingConfirmedEmailForPreview(map[string]any{
+		"reference":     "KSA-TRI333",
+		"event_title":   "Kit Mikayi Hike",
+		"event_date":    "Sat 12 Dec 2026 at 7:00 AM (Nairobi time)",
+		"venue":         "Seme",
+		"meeting_point": "Main Gate",
+		"holder_name":   "",
+		"support_phone": "0714 434 805",
+		"seats":         3,
+		"total_kes":     4500,
+		"tickets": []map[string]any{
+			{"seat_no": 1, "code": "C1"},
+			{"seat_no": 2, "code": "C2"},
+			{"seat_no": 3, "code": "C3"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("3-slot render: %v", err)
+	}
+	for _, want := range []string{"Hi there,", "KSA-TRI333-1, KSA-TRI333-2, KSA-TRI333-3", "KSh 4,500 via M-Pesa"} {
+		if !strings.Contains(text3, want) || !strings.Contains(html3, want) {
+			t.Errorf("3-slot email missing %q", want)
+		}
+	}
+
+	// 3. XSS escaping when <script> is in holder name and event name
+	_, _, htmlXSS, err := RenderBookingConfirmedEmailForPreview(map[string]any{
+		"reference":     "KSA-XSS123",
+		"event_title":   `<script>alert("ev")</script>`,
+		"holder_name":   `<script>alert("name")</script>`,
+		"meeting_point": "Gate",
+		"seats":         1,
+		"total_kes":     1000,
+	})
+	if err != nil {
+		t.Fatalf("xss render: %v", err)
+	}
+	if strings.Contains(htmlXSS, "<script>") {
+		t.Errorf("HTML body must escape <script> tags, got: %s", htmlXSS)
+	}
+	if !strings.Contains(htmlXSS, "&lt;script&gt;") {
+		t.Errorf("expected HTML-escaped &lt;script&gt; in HTML body")
+	}
 }
