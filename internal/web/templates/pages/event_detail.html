@@ -34,14 +34,21 @@
       <!-- Title & Key Facts -->
       <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder space-y-6">
         <!-- Live Countdown Banner (Nairobi Time) -->
-        {{if and .Data.Event.ShowCountdown .Data.CountdownEnabled (ne .Data.Event.Status "cancelled") (ne .Data.Event.Status "postponed")}}
+        {{if isEventStarted .Data.Event}}
+          <div class="p-4 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-between gap-3">
+            <span class="text-xs font-bold uppercase tracking-wider text-slate-600">Nairobi Time</span>
+            <span class="px-3 py-1 rounded-xl bg-white text-slate-800 font-bold text-xs border border-slate-200">
+              {{if isEventEnded .Data.Event}}Event ended{{else}}Event has started{{end}}
+            </span>
+          </div>
+        {{else if and .Data.Event.ShowCountdown .Data.CountdownEnabled (ne .Data.Event.Status "cancelled") (ne .Data.Event.Status "postponed")}}
           <div class="p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-amber-500/5 to-transparent border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-4 event-countdown-banner" data-starts="{{.Data.Event.StartsAt.Format "2006-01-02T15:04:05Z07:00"}}">
             <div class="space-y-0.5">
               <span class="text-[10px] font-bold uppercase tracking-wider text-amber-900 block flex items-center gap-1.5">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
                 <span>Live Departure Countdown &bull; Nairobi Time</span>
               </span>
-              <span class="text-sm font-outfit font-bold text-ink">Departing In:</span>
+              <span class="text-sm font-outfit font-bold text-ink" id="countdown-label">Departing In:</span>
             </div>
             <div class="flex items-center gap-2 font-mono text-center" id="countdown-display">
               <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
@@ -108,8 +115,16 @@
             </div>
             <div>
               <span class="text-muted block">Availability</span>
-              {{$left := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
-              <span class="font-semibold text-ink text-sm">{{$left}} of {{.Data.Event.Capacity}} slots left</span>
+              {{if isEventStarted .Data.Event}}
+                <span class="font-semibold text-slate-600 text-sm">Closed</span>
+              {{else if eq .Data.Event.Status "cancelled"}}
+                <span class="font-semibold text-rose-700 text-sm">Cancelled</span>
+              {{else if isEventSoldOut .Data.Event}}
+                <span class="font-semibold text-slate-700 text-sm">Sold out</span>
+              {{else}}
+                {{$left := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
+                <span class="font-semibold text-ink text-sm">{{$left}} of {{.Data.Event.Capacity}} slots left</span>
+              {{end}}
             </div>
           </div>
         </div>
@@ -187,12 +202,18 @@
           </div>
         {{end}}
 
-        {{$seatsLeft := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
-        {{if le $seatsLeft 0}}
-          <div class="p-4 rounded-xl bg-slate-100 text-center">
-            <span class="font-bold text-slate-800 text-sm block">This Event is Sold Out</span>
-            <span class="text-xs text-muted">Follow us on WhatsApp to hear if slots open up.</span>
-          </div>
+        {{if isEventStarted .Data.Event}}
+          <button type="button" disabled class="block w-full py-4 rounded-xl bg-slate-200 text-slate-600 font-semibold text-center text-base cursor-not-allowed">
+            Booking closed
+          </button>
+        {{else if eq .Data.Event.Status "cancelled"}}
+          <button type="button" disabled class="block w-full py-4 rounded-xl bg-slate-200 text-slate-600 font-semibold text-center text-base cursor-not-allowed">
+            Cancelled
+          </button>
+        {{else if isEventSoldOut .Data.Event}}
+          <button type="button" disabled class="block w-full py-4 rounded-xl bg-slate-200 text-slate-600 font-semibold text-center text-base cursor-not-allowed">
+            Sold out
+          </button>
         {{else}}
           <a href="/book/{{.Data.Event.Slug}}" class="block w-full py-4 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-center text-base transition shadow-md">
             Book Slots Now &rarr;
@@ -200,22 +221,22 @@
           <p class="text-[11px] text-center text-muted">
             Slots held for {{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}} minutes while you pay. Instant M-Pesa checkout.
           </p>
-        {{end}}
 
-        <div class="pt-4 border-t border-slate-100 text-xs space-y-2 text-muted">
-          <div class="flex items-center gap-2">
-            <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-            <span>Instant QR tickets issued</span>
+          <div class="pt-4 border-t border-slate-100 text-xs space-y-2 text-muted">
+            <div class="flex items-center gap-2">
+              <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+              <span>Instant QR tickets issued</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+              <span>Verified M-Pesa Till Checkout</span>
+            </div>
+            <div class="flex items-center gap-2">
+              <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
+              <span>Outdoor community guide host</span>
+            </div>
           </div>
-          <div class="flex items-center gap-2">
-            <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-            <span>Verified M-Pesa Till Checkout</span>
-          </div>
-          <div class="flex items-center gap-2">
-            <svg class="w-4 h-4 text-emerald-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
-            <span>Outdoor community guide host</span>
-          </div>
-        </div>
+        {{end}}
       </div>
     </div>
   </div>
@@ -233,9 +254,13 @@
     const now = Date.now();
     const diff = targetTime - now;
     if (diff <= 0) {
+      const label = document.getElementById('countdown-label');
+      if (label) {
+        label.innerText = "Event has started";
+      }
       const display = document.getElementById('countdown-display');
       if (display) {
-        display.innerHTML = '<span class="px-3 py-1.5 rounded-xl bg-emerald-100 text-emerald-800 font-bold text-sm">Happening now!</span>';
+        display.innerHTML = '<span class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 font-bold text-sm">Event has started</span>';
       }
       return;
     }

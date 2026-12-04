@@ -137,7 +137,10 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			}
 			return fmt.Errorf("lookup event: %w", err)
 		}
-		if event.Status != "published" || event.StartsAt.Before(time.Now()) {
+		if closed, reason := db.EventClosedStatus(event, time.Now()); closed {
+			if reason == "sold_out" {
+				return ErrEventSoldOut
+			}
 			return ErrEventPast
 		}
 

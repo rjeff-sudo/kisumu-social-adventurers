@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 )
 
@@ -187,6 +188,19 @@ func funcMap() template.FuncMap {
 		"lower":              strings.ToLower,
 		"title":              strings.Title,
 		"formatSupportPhone": db.FormatSupportPhone,
+		"isEventClosed": func(ev gen.Event) bool {
+			return db.IsEventClosed(ev, time.Now())
+		},
+		"isEventStarted": func(ev gen.Event) bool {
+			return db.HasEventStarted(ev, time.Now())
+		},
+		"isEventEnded": func(ev gen.Event) bool {
+			return db.HasEventEnded(ev, time.Now())
+		},
+		"isEventSoldOut": func(ev gen.Event) bool {
+			_, reason := db.EventClosedStatus(ev, time.Now())
+			return reason == "sold_out"
+		},
 	}
 }
 
