@@ -22,3 +22,92 @@
 .btn-secondary {
   @apply inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-white border border-cardborder text-primary-700 font-semibold hover:bg-primary-50 transition shadow-sm disabled:opacity-50;
 }
+
+.ksa-receipt-font {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+.ksa-receipt-card {
+  max-width: 360px;
+  width: 100%;
+  background-color: #faf5ea;
+  color: #1c1917;
+  position: relative;
+  box-shadow: 0 10px 25px -5px rgba(28, 25, 23, 0.12), 0 4px 10px -6px rgba(28, 25, 23, 0.08);
+}
+
+.ksa-zigzag-top,
+.ksa-zigzag-bottom {
+  height: 10px;
+  width: 100%;
+  background-size: 16px 10px;
+  background-repeat: repeat-x;
+}
+
+.ksa-zigzag-top {
+  background-image:
+    linear-gradient(135deg, #f7f4ea 50%, transparent 50%),
+    linear-gradient(225deg, #f7f4ea 50%, transparent 50%);
+  background-position: top left;
+}
+
+.ksa-zigzag-bottom {
+  background-image:
+    linear-gradient(315deg, #f7f4ea 50%, transparent 50%),
+    linear-gradient(45deg, #f7f4ea 50%, transparent 50%);
+  background-position: bottom left;
+}
+
+.ksa-tear-line {
+  position: relative;
+}
+
+.ksa-notch-left,
+.ksa-notch-right {
+  position: absolute;
+  top: 50%;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background-color: #f7f4ea;
+  transform: translateY(-50%);
+}
+
+.ksa-notch-left {
+  left: -9px;
+  box-shadow: inset -2px 0 3px rgba(28, 25, 23, 0.08);
+}
+
+.ksa-notch-right {
+  right: -9px;
+  box-shadow: inset 2px 0 3px rgba(28, 25, 23, 0.08);
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  header, footer, nav, .ksa-no-print {
+    display: none !important;
+  }
+  .ksa-receipt-card {
+    box-shadow: none !important;
+    margin: 0 auto !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+    break-after: page;
+    page-break-after: always;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+  .ksa-receipt-card:last-child {
+    break-after: auto;
+    page-break-after: auto;
+  }
+  .ksa-zigzag-top,
+  .ksa-zigzag-bottom {
+    display: none;
+  }
+}

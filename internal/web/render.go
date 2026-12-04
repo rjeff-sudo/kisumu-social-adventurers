@@ -44,65 +44,77 @@ func NewEngine(templateDir string, isDev bool) (*Engine, error) {
 	return e, nil
 }
 
+func nairobiLoc() *time.Location {
+	loc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		return time.FixedZone("EAT", 3*3600)
+	}
+	return loc
+}
+
+func extractTime(v any) (time.Time, bool) {
+	switch val := v.(type) {
+	case time.Time:
+		return val, !val.IsZero()
+	case *time.Time:
+		if val == nil {
+			return time.Time{}, false
+		}
+		return *val, !val.IsZero()
+	case pgtype.Timestamptz:
+		if !val.Valid {
+			return time.Time{}, false
+		}
+		return val.Time, true
+	case pgtype.Date:
+		if !val.Valid {
+			return time.Time{}, false
+		}
+		return val.Time, true
+	default:
+		return time.Time{}, false
+	}
+}
+
 func funcMap() template.FuncMap {
 	return template.FuncMap{
 		"formatDate": func(v any) string {
-			var t time.Time
-			switch val := v.(type) {
-			case time.Time:
-				t = val
-			case *time.Time:
-				if val == nil {
-					return ""
-				}
-				t = *val
-			case pgtype.Timestamptz:
-				if !val.Valid {
-					return ""
-				}
-				t = val.Time
-			case pgtype.Date:
-				if !val.Valid {
-					return ""
-				}
-				t = val.Time
-			default:
+			t, ok := extractTime(v)
+			if !ok {
 				return ""
 			}
-			loc, err := time.LoadLocation("Africa/Nairobi")
-			if err != nil {
-				loc = time.FixedZone("EAT", 3*3600)
-			}
-			return t.In(loc).Format("Mon 02 Jan 2006, 3:04 PM")
+			return t.In(nairobiLoc()).Format("Mon 02 Jan 2006, 3:04 PM")
 		},
 		"formatDateShort": func(v any) string {
-			var t time.Time
-			switch val := v.(type) {
-			case time.Time:
-				t = val
-			case *time.Time:
-				if val == nil {
-					return ""
-				}
-				t = *val
-			case pgtype.Timestamptz:
-				if !val.Valid {
-					return ""
-				}
-				t = val.Time
-			case pgtype.Date:
-				if !val.Valid {
-					return ""
-				}
-				t = val.Time
-			default:
+			t, ok := extractTime(v)
+			if !ok {
 				return ""
 			}
-			loc, err := time.LoadLocation("Africa/Nairobi")
-			if err != nil {
-				loc = time.FixedZone("EAT", 3*3600)
+			return t.In(nairobiLoc()).Format("02 Jan 2006")
+		},
+		"formatTicketDate": func(v any) string {
+			t, ok := extractTime(v)
+			if !ok {
+				return ""
 			}
-			return t.In(loc).Format("02 Jan 2006")
+			return strings.ToUpper(t.In(nairobiLoc()).Format("Mon 02 Jan 2006"))
+		},
+		"formatEventTimeRange": func(startV, endV any) string {
+			start, ok := extractTime(startV)
+			if !ok {
+				return ""
+			}
+			loc := nairobiLoc()
+			sN := start.In(loc)
+			end, okEnd := extractTime(endV)
+			if !okEnd {
+				return sN.Format("3:04 PM")
+			}
+			eN := end.In(loc)
+			if sN.Year() == eN.Year() && sN.Month() == eN.Month() && sN.Day() == eN.Day() {
+				return sN.Format("3:04 PM") + " - " + eN.Format("3:04 PM")
+			}
+			return sN.Format("3:04 PM") + " - " + eN.Format("3:04 PM (02 Jan)")
 		},
 		"formatMoney": func(v any) string {
 			var amount int64

@@ -11,6 +11,7 @@ INSERT INTO bookings (
 
 -- name: GetBookingByRef :one
 SELECT b.*, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
+       e.ends_at as event_ends_at,
        e.location_name as event_location, e.meeting_point as event_meeting_point,
        u.full_name as user_name, u.email as user_email, u.phone as user_phone
 FROM bookings b

@@ -2,13 +2,17 @@ package tickets_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
@@ -78,4 +82,123 @@ func TestShowTickets_UnauthenticatedRedirectsToLogin_And_Styled404(t *testing.T)
 		t.Errorf("expected styled site layout on 404 page, got: %s", authRec.Body.String())
 	}
 	_ = db.DB{}
+}
+
+func TestShowTickets_ReceiptRedesign(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	engine.SetSupportPhoneLoader(func(c context.Context) string {
+		return db.ReadSupportPhone(c, database.Queries)
+	})
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	// Verify logo-ticket.png exists and is under 40 KB.
+	logoPath := filepath.Join("..", "web", "static", "media", "logo-ticket.png")
+	if _, err := os.Stat(logoPath); os.IsNotExist(err) {
+		logoPath = filepath.Join("internal", "web", "static", "media", "logo-ticket.png")
+	}
+	info, err := os.Stat(logoPath)
+	if err != nil {
+		t.Fatalf("stat logo-ticket.png: %v", err)
+	}
+	if info.Size() >= 40*1024 {
+		t.Errorf("expected logo-ticket.png under 40 KB, got %d bytes", info.Size())
+	}
+
+	phone := testutil.NextPhone()
+	user, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("ticket"), PasswordHash: "hash", FullName: "Austine Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	startsAt := time.Date(2026, 9, 26, 16, 0, 0, 0, time.UTC) // 7:00 PM EAT
+	endsAt := startsAt.Add(14 * time.Hour)                     // 9:00 AM EAT next day
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Kisumu Night Out", Slug: testutil.NextSlug("night-out"), Category: "social",
+		StartsAt: startsAt, EndsAt: pgtype.Timestamptz{Time: endsAt, Valid: true},
+		LocationName: "Kisumu", MeetingPoint: "Dunga Pier Gate",
+		PriceKes: 1999, Capacity: 50, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref := testutil.NextBookingRef()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: user.ID, EventID: ev.ID, Seats: 2,
+		UnitPriceKes: 1999, TotalKes: 3998,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: bkg.ID, Status: "confirmed", PaidKes: 3998,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+
+	code1 := fmt.Sprintf("RAWSECRETTICKET1%016d", time.Now().UnixNano())
+	code2 := fmt.Sprintf("RAWSECRETTICKET2%016d", time.Now().UnixNano())
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{BookingID: bkg.ID, SeatNo: 1, Code: code1}); err != nil {
+		t.Fatalf("create ticket 1: %v", err)
+	}
+	t2, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{BookingID: bkg.ID, SeatNo: 2, Code: code2})
+	if err != nil {
+		t.Fatalf("create ticket 2: %v", err)
+	}
+	// Mark slot 2 checked in
+	if _, err := database.Pool.Exec(ctx, "UPDATE tickets SET checked_in_at = $1, checked_in_by = $2 WHERE id = $3", startsAt.Add(30*time.Minute), user.ID, t2.ID); err != nil {
+		t.Fatalf("check in ticket 2: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/tickets/"+ref, nil)
+	req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: user.ID, Role: "member", Email: user.Email,
+	}))
+	rec := httptest.NewRecorder()
+	h.ShowTickets(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.String()
+	for _, want := range []string{
+		"KISUMU SOCIAL ADVENTURES",
+		"EVENT PASS",
+		"Austine Tester",
+		"1 of 2",
+		"2 of 2",
+		ref + "-1",
+		ref + "-2",
+		"/tickets/" + ref + "/1/qr.png",
+		"/tickets/" + ref + "/2/qr.png",
+		"0714 434 805",
+		"PAID - VALID",
+		"USED (",
+		"ADMIT ONE",
+		"Present this ticket at the gate.",
+		"/static/media/logo-ticket.png",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("tickets page missing %q", want)
+		}
+	}
+
+	for _, forbid := range []string{code1, code2, "Naxian", "Nakuru", "0716", "non-transferable"} {
+		if strings.Contains(strings.ToLower(body), strings.ToLower(forbid)) {
+			t.Errorf("tickets page must NOT contain %q", forbid)
+		}
+	}
+
+	noScripts := regexp.MustCompile(`(?is)<(script|style)[^>]*>.*?</(script|style)>`).ReplaceAllString(body, " ")
+	visible := regexp.MustCompile(`<[^>]+>`).ReplaceAllString(noScripts, " ")
+	if m := regexp.MustCompile(`(?i)\bseats?\b`).FindString(visible); m != "" {
+		t.Errorf("tickets page visible text must not contain %q", m)
+	}
 }

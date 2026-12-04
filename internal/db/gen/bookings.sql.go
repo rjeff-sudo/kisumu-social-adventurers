@@ -333,6 +333,7 @@ func (q *Queries) GetBookingByID(ctx context.Context, id uuid.UUID) (Booking, er
 
 const getBookingByRef = `-- name: GetBookingByRef :one
 SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, b.payment_limit_overridden_at, b.payment_limit_overridden_by, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
+       e.ends_at as event_ends_at,
        e.location_name as event_location, e.meeting_point as event_meeting_point,
        u.full_name as user_name, u.email as user_email, u.phone as user_phone
 FROM bookings b
@@ -372,6 +373,7 @@ type GetBookingByRefRow struct {
 	EventTitle               string
 	EventSlug                string
 	EventStartsAt            time.Time
+	EventEndsAt              pgtype.Timestamptz
 	EventLocation            string
 	EventMeetingPoint        string
 	UserName                 string
@@ -413,6 +415,7 @@ func (q *Queries) GetBookingByRef(ctx context.Context, reference string) (GetBoo
 		&i.EventTitle,
 		&i.EventSlug,
 		&i.EventStartsAt,
+		&i.EventEndsAt,
 		&i.EventLocation,
 		&i.EventMeetingPoint,
 		&i.UserName,
