@@ -267,10 +267,10 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 
 		priceAfterPromo := baseTotal - promoDiscount
 		var creditsApplied int32 = 0
-		bookingID := uuid.New()
+		var pendingCreditUses []gen.CreateCreditUseParams
 
-		// 7. Apply active carry-forward credits if requested
-		if params.ApplyCredits && priceAfterPromo > 0 {
+		// 7. Apply active carry-forward credits if requested and enabled
+		if params.ApplyCredits && priceAfterPromo > 0 && db.IsCarryForwardEnabled(ctx, q) {
 			activeCredits, err := q.GetActiveCreditsForUser(ctx, params.UserID)
 			if err == nil {
 				needed := priceAfterPromo
@@ -291,14 +291,10 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 							return fmt.Errorf("deduct credit: %w", err)
 						}
 
-						_, err = q.CreateCreditUse(ctx, gen.CreateCreditUseParams{
-							CreditID:   c.ID,
-							BookingID:  bookingID,
-							AmountKes:  take,
+						pendingCreditUses = append(pendingCreditUses, gen.CreateCreditUseParams{
+							CreditID:  c.ID,
+							AmountKes: take,
 						})
-						if err != nil {
-							return fmt.Errorf("create credit use: %w", err)
-						}
 
 						creditsApplied += take
 						needed -= take
@@ -366,17 +362,18 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			return fmt.Errorf("create booking: %w", err)
 		}
 
-		// Update booking ID to generated UUID
-		_, err = tx.Exec(ctx, "UPDATE bookings SET id = $1 WHERE reference = $2", bookingID, ref)
-		if err != nil {
-			return fmt.Errorf("set booking id: %w", err)
+		// Record credit uses now that the booking row exists.
+		for _, cu := range pendingCreditUses {
+			cu.BookingID = booking.ID
+			if _, err := q.CreateCreditUse(ctx, cu); err != nil {
+				return fmt.Errorf("create credit use: %w", err)
+			}
 		}
-		booking.ID = bookingID
 
 		// If final total is 0 because credit covered all, confirm immediately and generate tickets
 		if finalTotal == 0 {
 			_, err = q.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
-				ID:      bookingID,
+				ID:      booking.ID,
 				Status:  "confirmed",
 				PaidKes: 0,
 			})

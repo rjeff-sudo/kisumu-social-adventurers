@@ -163,11 +163,13 @@
   </footer>
 
   <!-- Floating WhatsApp Action -->
-  <a href="https://wa.me/254712345678?text=Hi%20Kisumu%20Social%20Adventures%2C%20I%20have%20an%20enquiry" target="_blank" rel="noopener" class="fixed bottom-6 right-6 z-40 bg-emerald-600 hover:bg-emerald-700 text-white p-3.5 rounded-full shadow-lg transition flex items-center justify-center" title="Chat with us on WhatsApp">
+  {{if .SupportPhone}}
+  <a href="https://wa.me/{{.SupportPhone}}?text=Hi%20Kisumu%20Social%20Adventures%2C%20I%20have%20an%20enquiry" target="_blank" rel="noopener" class="fixed bottom-6 right-6 z-40 bg-emerald-600 hover:bg-emerald-700 text-white p-3.5 rounded-full shadow-lg transition flex items-center justify-center" title="Chat with us on WhatsApp">
     <svg class="w-6 h-6 fill-current" viewBox="0 0 24 24">
       <path d="M12.031 6.172c-3.181 0-5.767 2.586-5.768 5.766-.001 1.298.38 2.27 1.019 3.287l-.711 2.598 2.664-.698c.997.546 1.834.851 2.801.851h.005c3.179 0 5.767-2.587 5.768-5.766 0-3.181-2.587-5.768-5.778-5.768zm3.376 8.163c-.14.394-.712.723-1.002.768-.29.045-.662.062-1.921-.462-1.611-.67-2.651-2.316-2.732-2.424-.08-.108-.65-1.028-.65-1.961 0-.932.48-1.393.65-1.583.17-.19.37-.24.49-.24.12 0 .24.001.35.006.11.005.27-.043.42.324.15.37.52 1.267.57 1.36.05.093.08.201.02.321-.06.12-.09.19-.18.3-.09.11-.19.24-.27.32-.09.09-.18.19-.08.36.1.17.45.74 1.05 1.27.78.69 1.44.91 1.64 1.01.2.1.32.09.44-.05.12-.14.51-.59.65-.79.14-.2.28-.17.47-.1.19.07 1.2.56 1.41.67.21.11.35.16.4.25.05.09.05.53-.09.92z"/>
     </svg>
   </a>
+  {{end}}
 
   <!-- Card Countdown Runner -->
   <script>

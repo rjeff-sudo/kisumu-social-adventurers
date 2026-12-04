@@ -68,6 +68,9 @@ func main() {
 		logger.Error("failed to initialize template engine", slog.Any("error", err))
 		os.Exit(1)
 	}
+	engine.SetSupportPhoneLoader(func(ctx context.Context) string {
+		return db.ReadSupportPhone(ctx, database.Queries)
+	})
 
 	// 3. Initialize Services and Handlers
 	authSvc := auth.NewService(database.Queries, cfg.CookieName, cfg.AppEnv == "production")

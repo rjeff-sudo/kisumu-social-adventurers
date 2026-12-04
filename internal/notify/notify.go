@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 )
 
@@ -147,10 +148,12 @@ func (s *Service) SendBookingConfirmed(ctx context.Context, userID uuid.UUID, em
 
 // SendBookingCancelled queues cancellation notifications.
 func (s *Service) SendBookingCancelled(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, refundKes int32) {
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
 	payload := map[string]any{
-		"reference":   reference,
-		"event_title": eventTitle,
-		"refund_kes":  refundKes,
+		"reference":     reference,
+		"event_title":   eventTitle,
+		"refund_kes":    refundKes,
+		"support_phone": supportPhone,
 	}
 
 	if email != "" {
@@ -199,13 +202,23 @@ func (s *Service) SendInstalmentReceived(ctx context.Context, userID uuid.UUID, 
 		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
 	}
 
+	forfeitWarning := "Failure to complete the remaining balance by the deadline forfeits the booking into a 90-day carry-forward credit. No cash refunds are provided for unpaid instalments."
+	if !db.IsCarryForwardEnabled(ctx, s.q) {
+		supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+		contact := "KSA admin"
+		if supportPhone != "" {
+			contact += " on " + supportPhone
+		}
+		forfeitWarning = fmt.Sprintf("All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed by the deadline, your reservation is forfeited; contact %s quoting your booking reference.", contact)
+	}
+
 	payload := map[string]any{
-		"reference":         reference,
-		"event_title":       eventTitle,
-		"paid_kes":          paidKes,
-		"remaining_kes":     remainingKes,
-		"balance_due_at":    deadlineStr,
-		"forfeit_warning":   "Failure to complete the remaining balance by the deadline forfeits the booking into a 90-day carry-forward credit. No cash refunds are provided for unpaid instalments.",
+		"reference":       reference,
+		"event_title":     eventTitle,
+		"paid_kes":        paidKes,
+		"remaining_kes":   remainingKes,
+		"balance_due_at":  deadlineStr,
+		"forfeit_warning": forfeitWarning,
 	}
 
 	if email != "" {
@@ -225,13 +238,23 @@ func (s *Service) SendInstalmentReminder(ctx context.Context, userID uuid.UUID, 
 		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
 	}
 
+	forfeitWarning := "Reminder: If your balance is not completed by the deadline, your reservation is forfeited and your paid deposit becomes a carry-forward credit for your next event. No cash refunds."
+	if !db.IsCarryForwardEnabled(ctx, s.q) {
+		supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+		contact := "KSA admin"
+		if supportPhone != "" {
+			contact += " on " + supportPhone
+		}
+		forfeitWarning = fmt.Sprintf("Reminder: All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed by the deadline, your reservation is forfeited; contact %s quoting your booking reference.", contact)
+	}
+
 	payload := map[string]any{
 		"reference":         reference,
 		"event_title":       eventTitle,
 		"remaining_kes":     remainingKes,
 		"balance_due_at":    deadlineStr,
 		"reminder_interval": reminderInterval,
-		"forfeit_warning":   "Reminder: If your balance is not completed by the deadline, your reservation is forfeited and your paid deposit becomes a carry-forward credit for your next event. No cash refunds.",
+		"forfeit_warning":   forfeitWarning,
 	}
 
 	if email != "" {
@@ -244,14 +267,23 @@ func (s *Service) SendInstalmentReminder(ctx context.Context, userID uuid.UUID, 
 	}
 }
 
-// SendBookingForfeited queues notifications when a reserved booking is forfeited to credit.
+// SendBookingForfeited queues notifications when a reserved booking is forfeited.
 func (s *Service) SendBookingForfeited(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, creditAmount int32, creditExpiryDays int) {
+	msg := fmt.Sprintf("Your reservation for %s has passed its balance deadline. Your paid deposit of KES %d has been credited to your account as a carry-forward credit valid for %d days.", eventTitle, creditAmount, creditExpiryDays)
+	if creditAmount <= 0 {
+		supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+		contact := "KSA admin"
+		if supportPhone != "" {
+			contact += " on " + supportPhone
+		}
+		msg = fmt.Sprintf("Your reservation for %s (Ref: %s) has passed its balance deadline and has been forfeited. All payments are non-refundable; please contact %s quoting your booking reference.", eventTitle, reference, contact)
+	}
 	payload := map[string]any{
-		"reference":          reference,
-		"event_title":        eventTitle,
-		"credit_amount_kes":  creditAmount,
-		"validity_days":      creditExpiryDays,
-		"message":            fmt.Sprintf("Your reservation for %s has passed its balance deadline. Your paid deposit of KES %d has been credited to your account as a carry-forward credit valid for %d days.", eventTitle, creditAmount, creditExpiryDays),
+		"reference":         reference,
+		"event_title":       eventTitle,
+		"credit_amount_kes": creditAmount,
+		"validity_days":     creditExpiryDays,
+		"message":           msg,
 	}
 
 	if email != "" {

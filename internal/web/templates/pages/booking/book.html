@@ -80,7 +80,7 @@
             </div>
 
             <div id="instalment-info-box" class="hidden text-[11px] text-amber-900 bg-amber-100/60 p-3 rounded-xl border border-amber-200 space-y-1">
-              <p><strong>Reservation Policy:</strong> A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your seat. Your ticket QR code will only be issued once the balance is completed. If unpaid by the deadline (72h before event), your seat is forfeited and all paid funds convert to a 90-day carry-forward credit (no cash refunds).</p>
+              <p><strong>Reservation Policy:</strong> A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your seat. Your ticket QR code will only be issued once the balance is completed. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your seat is forfeited and you will need to contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting your booking reference.</p>
             </div>
           </div>
         {{else}}
@@ -88,18 +88,20 @@
         {{end}}
 
         <!-- Available Carry-Forward Credit -->
-        {{with .Data.ActiveCreditKes}}
-          {{if gt . 0}}
-            <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
-              <div class="flex items-center justify-between">
-                <span class="text-xs font-bold text-emerald-900">Carry-Forward Credit Available</span>
-                <span class="font-outfit font-bold text-emerald-700 text-sm">KES {{formatMoney .}}</span>
+        {{if .Data.CarryForwardEnabled}}
+          {{with .Data.ActiveCreditKes}}
+            {{if gt . 0}}
+              <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-xs font-bold text-emerald-900">Carry-Forward Credit Available</span>
+                  <span class="font-outfit font-bold text-emerald-700 text-sm">KES {{formatMoney .}}</span>
+                </div>
+                <label class="flex items-start gap-2.5 cursor-pointer text-xs text-emerald-900">
+                  <input type="checkbox" name="apply_credits" id="apply-credits-cb" onchange="updateTotals()" {{if $.Data.ApplyCreditsChecked}}checked{{end}} class="mt-0.5 rounded text-emerald-700 focus:ring-emerald-700">
+                  <span>Apply available credit towards this booking (oldest expiring credit used first).</span>
+                </label>
               </div>
-              <label class="flex items-start gap-2.5 cursor-pointer text-xs text-emerald-900">
-                <input type="checkbox" name="apply_credits" id="apply-credits-cb" onchange="updateTotals()" {{if $.Data.ApplyCreditsChecked}}checked{{end}} class="mt-0.5 rounded text-emerald-700 focus:ring-emerald-700">
-                <span>Apply available credit towards this booking (oldest expiring credit used first).</span>
-              </label>
-            </div>
+            {{end}}
           {{end}}
         {{end}}
 
@@ -123,7 +125,7 @@
             <span>
               I confirm that I am <strong>at least 20 years old</strong>, have provided accurate information, and agree to the 
               <a href="/terms" target="_blank" class="text-primary-700 underline font-semibold">KSA Membership Terms & Conditions ({{.Data.LatestTermsVersion}})</a>. 
-              I understand that cancellations require at least 48 hours notice for a carry-forward credit, and late cancellations within 48 hours are non-refundable.
+              I understand that all payments are non-refundable, carry-forward credits are not offered for now, and for any booking, payment, or refund issue I should contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting my booking reference.
             </span>
           </label>
         </div>

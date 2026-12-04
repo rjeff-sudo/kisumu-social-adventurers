@@ -419,6 +419,10 @@ func (m *WorkerManager) runReservedForfeitWorker(ctx context.Context) {
 	}
 }
 
+func (m *WorkerManager) ForfeitOverdueReservedBookings(ctx context.Context) {
+	m.forfeitOverdueReservedBookings(ctx)
+}
+
 func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 	graceHours := "0"
 	if setting, err := m.db.Queries.GetSetting(ctx, "grace_hours"); err == nil {
@@ -444,6 +448,8 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 		return
 	}
 
+	carryForwardEnabled := db.IsCarryForwardEnabled(ctx, m.db.Queries)
+
 	for _, b := range dueBookings {
 		err := m.db.WithTx(ctx, func(q *gen.Queries, tx pgx.Tx) error {
 			// 1. Mark forfeited
@@ -468,11 +474,12 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 				}
 			}
 
-			// 4. Create carry-forward credit for amount paid so far
+			// 4. Create carry-forward credit for amount paid so far (only when enabled)
 			now := time.Now()
 			expiryDate := now.AddDate(0, 0, validityDays)
+			var creditCreatedKes int32 = 0
 
-			if b.PaidKes > 0 {
+			if carryForwardEnabled && b.PaidKes > 0 {
 				_, err = q.CreateCredit(ctx, gen.CreateCreditParams{
 					UserID:          b.UserID,
 					SourceBookingID: pgtype.UUID{Bytes: b.ID, Valid: true},
@@ -483,15 +490,22 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 				if err != nil {
 					return fmt.Errorf("create credit on forfeit: %w", err)
 				}
+				creditCreatedKes = b.PaidKes
 			}
 
 			// 5. Write audit log
 			if m.audit != nil {
-				_ = m.audit.Log(ctx, &b.UserID, "system", "booking_forfeited_to_credit", "booking", forfeited.Reference, nil, map[string]any{
-					"paid_kes":         b.PaidKes,
-					"credit_expires":   expiryDate,
-					"validity_days":    validityDays,
-				}, "127.0.0.1")
+				auditAction := "booking_forfeited_no_credit"
+				auditAfter := map[string]any{
+					"paid_kes":              b.PaidKes,
+					"carry_forward_enabled": carryForwardEnabled,
+				}
+				if creditCreatedKes > 0 {
+					auditAction = "booking_forfeited_to_credit"
+					auditAfter["credit_expires"] = expiryDate
+					auditAfter["validity_days"] = validityDays
+				}
+				_ = m.audit.Log(ctx, &b.UserID, "system", auditAction, "booking", forfeited.Reference, nil, auditAfter, "127.0.0.1")
 			}
 
 			// 6. Notify member
@@ -502,7 +516,7 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 				if user.Phone != nil {
 					phone = *user.Phone
 				}
-				m.notify.SendBookingForfeited(ctx, b.UserID, user.Email, phone, forfeited.Reference, event.Title, b.PaidKes, validityDays)
+				m.notify.SendBookingForfeited(ctx, b.UserID, user.Email, phone, forfeited.Reference, event.Title, creditCreatedKes, validityDays)
 			}
 
 			return nil
@@ -511,7 +525,7 @@ func (m *WorkerManager) forfeitOverdueReservedBookings(ctx context.Context) {
 		if err != nil {
 			m.logger.Error("failed to forfeit overdue booking", slog.String("booking_id", b.ID.String()), slog.Any("error", err))
 		} else {
-			m.logger.Info("forfeited overdue reserved booking", slog.String("booking_id", b.ID.String()), slog.Int("credit_kes", int(b.PaidKes)))
+			m.logger.Info("forfeited overdue reserved booking", slog.String("booking_id", b.ID.String()), slog.Int("paid_kes", int(b.PaidKes)), slog.Bool("carry_forward_enabled", carryForwardEnabled))
 		}
 	}
 }

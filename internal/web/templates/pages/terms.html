@@ -103,37 +103,28 @@
         </h3>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">Member changes mind</span>
-            <p class="text-xs text-slate-600">Transfer booking to another person or carry forward to the next event.</p>
+            <span class="font-bold text-ink block text-xs">No refunds</span>
+            <p class="text-xs text-slate-600">All payments are non-refundable.</p>
           </div>
           <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">Member unable to attend</span>
-            <p class="text-xs text-slate-600">Notify management at least 48 hours before the event.</p>
+            <span class="font-bold text-ink block text-xs">No carry-forward credits</span>
+            <p class="text-xs text-slate-600">Carry-forward credits are not offered for now.</p>
           </div>
           <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">Late cancellation</span>
-            <p class="text-xs text-slate-600">No transfer or carry-forward.</p>
+            <span class="font-bold text-ink block text-xs">Event cancelled or postponed by KSA</span>
+            <p class="text-xs text-slate-600">If KSA cancels or postpones an event, please contact KSA admin.</p>
           </div>
           <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">Late for departure</span>
-            <p class="text-xs text-slate-600">No refund.</p>
-          </div>
-          <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">No-show</span>
-            <p class="text-xs text-slate-600">Booking forfeited.</p>
-          </div>
-          <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1">
-            <span class="font-bold text-ink block text-xs">Event postponed by KSA</span>
-            <p class="text-xs text-slate-600">Booking remains valid for the new date.</p>
+            <span class="font-bold text-ink block text-xs">Uncompleted instalment balance</span>
+            <p class="text-xs text-slate-600">If an instalment balance is not completed and the event has passed, please contact KSA admin.</p>
           </div>
           <div class="bg-white p-3.5 rounded-xl border border-amber-100 space-y-1 md:col-span-2">
-            <span class="font-bold text-ink block text-xs">Event cancelled by KSA</span>
-            <p class="text-xs text-emerald-700 font-semibold">Full refund.</p>
+            <span class="font-bold text-ink block text-xs">Contact KSA admin for any issue</span>
+            <p class="text-xs text-slate-700">
+              For any refund enquiry, payment problem, or booking issue, contact KSA admin{{if $.SupportPhone}} on <strong>{{formatSupportPhone $.SupportPhone}}</strong> (WhatsApp / call){{end}}, quoting your booking reference. Admin reviews each case.
+            </p>
           </div>
         </div>
-        <p class="text-xs text-slate-600 pt-2 border-t border-amber-200/60">
-          All transfers and carry-forward arrangements must be confirmed by KSA management. Carry-forward bookings are subject to applicable ticket price differences.
-        </p>
       </section>
 
       <!-- Section 6 -->

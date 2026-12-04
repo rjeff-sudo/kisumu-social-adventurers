@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"html/template"
 	"io/fs"
@@ -13,13 +14,21 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 )
 
 type Engine struct {
-	templates map[string]*template.Template
-	isDev     bool
-	dir       string
+	templates          map[string]*template.Template
+	isDev              bool
+	dir                string
+	supportPhoneLoader func(context.Context) string
+}
+
+// SetSupportPhoneLoader configures a callback used to populate PageData.SupportPhone
+// from the settings table on every render.
+func (e *Engine) SetSupportPhoneLoader(fn func(context.Context) string) {
+	e.supportPhoneLoader = fn
 }
 
 func NewEngine(templateDir string, isDev bool) (*Engine, error) {
@@ -162,9 +171,10 @@ func funcMap() template.FuncMap {
 		"mul": func(a, b int32) int32 {
 			return a * b
 		},
-		"hasPrefix": strings.HasPrefix,
-		"lower":     strings.ToLower,
-		"title":     strings.Title,
+		"hasPrefix":          strings.HasPrefix,
+		"lower":              strings.ToLower,
+		"title":              strings.Title,
+		"formatSupportPhone": db.FormatSupportPhone,
 	}
 }
 
@@ -219,6 +229,7 @@ type PageData struct {
 	Flash         string
 	Data          any
 	Year          int
+	SupportPhone  string
 }
 
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, data PageData) {
@@ -245,6 +256,9 @@ func (e *Engine) RenderStatus(w http.ResponseWriter, r *http.Request, status int
 	}
 	if data.Year == 0 {
 		data.Year = time.Now().Year()
+	}
+	if data.SupportPhone == "" && e.supportPhoneLoader != nil {
+		data.SupportPhone = e.supportPhoneLoader(r.Context())
 	}
 
 	buf := new(bytes.Buffer)

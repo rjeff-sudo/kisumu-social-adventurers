@@ -154,10 +154,13 @@ func (h *Handler) buildBookPageData(ctx context.Context, event gen.Event, user *
 		seatsLeft = 0
 	}
 
+	carryForwardEnabled := db.IsCarryForwardEnabled(ctx, h.db.Queries)
 	var totalCreditKes int32 = 0
-	if activeCredits, err := h.db.Queries.GetActiveCreditsForUser(ctx, user.ID); err == nil {
-		for _, c := range activeCredits {
-			totalCreditKes += c.RemainingKes
+	if carryForwardEnabled {
+		if activeCredits, err := h.db.Queries.GetActiveCreditsForUser(ctx, user.ID); err == nil {
+			for _, c := range activeCredits {
+				totalCreditKes += c.RemainingKes
+			}
 		}
 	}
 
@@ -194,14 +197,15 @@ func (h *Handler) buildBookPageData(ctx context.Context, event gen.Event, user *
 		"SeatsLeft":            seatsLeft,
 		"User":                 user,
 		"ActiveCreditKes":      totalCreditKes,
-		"HasActiveCredit":      totalCreditKes > 0,
+		"HasActiveCredit":      carryForwardEnabled && totalCreditKes > 0,
+		"CarryForwardEnabled":  carryForwardEnabled,
 		"InstalmentDepositPct": depositPercent,
 		"LatestTermsVersion":   termsVer,
 		"SelectedSeats":        selectedSeats,
 		"SubmittedPromoCode":   form.PromoCode,
 		"SelectedPlan":         selectedPlan,
 		"IsInstalmentSelected": selectedPlan == "instalment",
-		"ApplyCreditsChecked":  form.ApplyCredits,
+		"ApplyCreditsChecked":  carryForwardEnabled && form.ApplyCredits,
 		"HoldMinutes":          holdMinutes,
 	}
 }
@@ -367,7 +371,8 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 	}
 	termsVersion := strings.TrimSpace(r.FormValue("terms_version"))
 	plan := strings.TrimSpace(r.FormValue("plan"))
-	applyCredits := r.FormValue("apply_credits") == "on" || r.FormValue("apply_credits") == "true"
+	applyCredits := db.IsCarryForwardEnabled(r.Context(), h.db.Queries) &&
+		(r.FormValue("apply_credits") == "on" || r.FormValue("apply_credits") == "true")
 
 	formVals := bookFormValues{
 		Seats:        seats,
@@ -977,6 +982,21 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !db.IsMemberCancellationEnabled(r.Context(), h.db.Queries) {
+		phone := db.FormatSupportPhone(db.ReadSupportPhone(r.Context(), h.db.Queries))
+		msg := "Online booking cancellation is currently unavailable. All payments are non-refundable. Please contact KSA admin"
+		if phone != "" {
+			msg += " on " + phone
+		}
+		msg += " quoting your booking reference."
+		if h.engine != nil {
+			h.renderAccountBookings(w, r, user, http.StatusForbidden, msg)
+			return
+		}
+		http.Error(w, msg, http.StatusForbidden)
+		return
+	}
+
 	var creditCreatedKes int32 = 0
 	var eventTitle string
 
@@ -1022,23 +1042,28 @@ func (h *Handler) CancelBooking(w http.ResponseWriter, r *http.Request) {
 		var cancelReason string
 
 		if hoursBefore >= 48 {
-			// >= 48 hours notice: eligible for carry-forward credit per Section 5
-			tier = "tier_transfer_carryforward"
-			cancelReason = "Cancelled with 48h+ notice: carry-forward credit created per Section 5"
+			if db.IsCarryForwardEnabled(r.Context(), q) {
+				// >= 48 hours notice: eligible for carry-forward credit per Section 5
+				tier = "tier_transfer_carryforward"
+				cancelReason = "Cancelled with 48h+ notice: carry-forward credit created per Section 5"
 
-			if booking.PaidKes > 0 {
-				expiryDate := now.AddDate(0, 0, validityDays)
-				_, err = q.CreateCredit(r.Context(), gen.CreateCreditParams{
-					UserID:          user.ID,
-					SourceBookingID: pgtype.UUID{Bytes: booking.ID, Valid: true},
-					AmountKes:       booking.PaidKes,
-					RemainingKes:    booking.PaidKes,
-					ExpiresAt:       expiryDate,
-				})
-				if err != nil {
-					return fmt.Errorf("create credit: %w", err)
+				if booking.PaidKes > 0 {
+					expiryDate := now.AddDate(0, 0, validityDays)
+					_, err = q.CreateCredit(r.Context(), gen.CreateCreditParams{
+						UserID:          user.ID,
+						SourceBookingID: pgtype.UUID{Bytes: booking.ID, Valid: true},
+						AmountKes:       booking.PaidKes,
+						RemainingKes:    booking.PaidKes,
+						ExpiresAt:       expiryDate,
+					})
+					if err != nil {
+						return fmt.Errorf("create credit: %w", err)
+					}
+					creditCreatedKes = booking.PaidKes
 				}
-				creditCreatedKes = booking.PaidKes
+			} else {
+				tier = "tier_no_credit"
+				cancelReason = "Cancelled with 48h+ notice: carry-forward credits disabled"
 			}
 		} else {
 			// Late cancellation (< 48 hours): no credit and no cash refund per Section 5
@@ -1133,22 +1158,30 @@ func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?next=/account", http.StatusSeeOther)
 		return
 	}
+	h.renderAccountBookings(w, r, user, http.StatusOK, "")
+}
 
+func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, user *httpx.UserContext, status int, errMsg string) {
 	bookings, err := h.db.Queries.ListBookingsByUser(r.Context(), user.ID)
 	if err != nil {
 		http.Error(w, "Failed to load bookings", http.StatusInternalServerError)
 		return
 	}
 
-	credits, err := h.db.Queries.ListUserCredits(r.Context(), user.ID)
-	if err != nil {
-		credits = nil
-	}
+	carryForwardEnabled := db.IsCarryForwardEnabled(r.Context(), h.db.Queries)
+	memberCancellationEnabled := db.IsMemberCancellationEnabled(r.Context(), h.db.Queries)
 
+	var credits []gen.ListUserCreditsRow
 	var totalCreditBalance int32 = 0
-	for _, c := range credits {
-		if c.Status == "active" {
-			totalCreditBalance += c.RemainingKes
+	if carryForwardEnabled {
+		loadedCredits, err := h.db.Queries.ListUserCredits(r.Context(), user.ID)
+		if err == nil {
+			credits = loadedCredits
+			for _, c := range credits {
+				if c.Status == "active" {
+					totalCreditBalance += c.RemainingKes
+				}
+			}
 		}
 	}
 
@@ -1163,14 +1196,17 @@ func (h *Handler) AccountBookings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.engine.Render(w, r, "account/index", web.PageData{
+	h.engine.RenderStatus(w, r, status, "account/index", web.PageData{
 		Title: "My Account | Kisumu Social Adventures",
+		Error: errMsg,
 		Data: map[string]any{
-			"Bookings":           bookings,
-			"ActiveBookings":     activeBookings,
-			"PastBookings":       pastBookings,
-			"Credits":            credits,
-			"TotalCreditBalance": totalCreditBalance,
+			"Bookings":                  bookings,
+			"ActiveBookings":            activeBookings,
+			"PastBookings":              pastBookings,
+			"Credits":                   credits,
+			"TotalCreditBalance":        totalCreditBalance,
+			"CarryForwardEnabled":       carryForwardEnabled,
+			"MemberCancellationEnabled": memberCancellationEnabled,
 		},
 	})
 }

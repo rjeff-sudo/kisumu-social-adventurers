@@ -42,7 +42,7 @@ func TestFlagStaleInitiatedPaymentsWorker(t *testing.T) {
 	defer database.Close()
 	ctx := context.Background()
 
-	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, slog.Default())
 
 	seq := testutil.NextSeq()
 	email := testutil.NextEmail("staleuser")
@@ -233,7 +233,7 @@ func TestExpirePendingBookings_ReleaseFailureRollsBackCompletely(t *testing.T) {
 		t.Fatalf("create booking: %v", err)
 	}
 
-	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, slog.Default())
 	workerMgr.SetExpiryReleaseHooksForTest(db.ExpiryReleaseHooks{
 		ReleaseSeats: func(ctx context.Context, q *gen.Queries, eventID uuid.UUID, seats int32) error {
 			return errors.New("simulated release failure in hold expiry worker")
@@ -563,7 +563,7 @@ func TestRunCleanup_PurgesOldSTKPushAttemptsOlderThan7Days(t *testing.T) {
 		t.Fatalf("record recent stk attempt: %v", err)
 	}
 
-	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, nil)
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, slog.Default())
 	workerMgr.SetNowFuncForTest(func() time.Time { return now })
 	workerMgr.RunCleanup(ctx)
 
@@ -576,5 +576,101 @@ func TestRunCleanup_PurgesOldSTKPushAttemptsOlderThan7Days(t *testing.T) {
 	}
 	if !recentExists {
 		t.Errorf("expected stk_push_attempts row newer than 7 days to be retained")
+	}
+}
+
+func TestForfeitOverdueReservedBookings_CarryForwardDisabledVsEnabled(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+
+	setCarryForward := func(val string) {
+		if _, err := database.Pool.Exec(ctx, "UPDATE settings SET value = $1::jsonb WHERE key = 'carry_forward_enabled'", val); err != nil {
+			t.Fatalf("update carry_forward_enabled=%s: %v", val, err)
+		}
+	}
+	t.Cleanup(func() { setCarryForward("false") })
+
+	createOverdueReserved := func(paidKes int32) (gen.User, gen.Booking) {
+		phone := testutil.NextPhone()
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail("forfeit"), PasswordHash: "hash", FullName: "Forfeit Member",
+			Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create user: %v", err)
+		}
+		ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+			Title: "Forfeit Test Event", Slug: testutil.NextSlug("forfeit-ev"), Category: "social",
+			StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 4000, Capacity: 20, Status: "published",
+			AllowInstalments: true,
+		})
+		if err != nil {
+			t.Fatalf("create event: %v", err)
+		}
+		_, _ = database.Queries.HoldSeats(ctx, gen.HoldSeatsParams{ID: ev.ID, SeatsHeld: 1})
+		b, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference: testutil.NextBookingRef(), UserID: u.ID, EventID: ev.ID, Seats: 1,
+			UnitPriceKes: 4000, TotalKes: 4000,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+			Plan:      "instalment", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+		if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+			ID: b.ID, Status: "reserved", PaidKes: paidKes,
+		}); err != nil {
+			t.Fatalf("set reserved: %v", err)
+		}
+		// Set balance_due_at in the past so it's due for forfeit
+		if _, err := database.Pool.Exec(ctx, "UPDATE bookings SET balance_due_at = $1 WHERE id = $2", time.Now().Add(-2*time.Hour), b.ID); err != nil {
+			t.Fatalf("set past balance_due_at: %v", err)
+		}
+		return u, b
+	}
+
+	workerMgr := jobs.NewWorkerManager(database, nil, nil, nil, nil, slog.Default())
+
+	// 1. With carry_forward_enabled = false: booking becomes forfeited, money kept, 0 credit rows created
+	setCarryForward("false")
+	_, bkgOff := createOverdueReserved(2000)
+	workerMgr.ForfeitOverdueReservedBookings(ctx)
+
+	gotOff, err := database.Queries.GetBookingByID(ctx, bkgOff.ID)
+	if err != nil {
+		t.Fatalf("get booking off: %v", err)
+	}
+	if gotOff.Status != "forfeited" {
+		t.Errorf("expected status 'forfeited' when carry_forward_enabled=false, got %q", gotOff.Status)
+	}
+	if gotOff.PaidKes != 2000 {
+		t.Errorf("expected paid_kes=2000 preserved, got %d", gotOff.PaidKes)
+	}
+	var creditsOff int
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM credits WHERE source_booking_id = $1", bkgOff.ID).Scan(&creditsOff); err != nil {
+		t.Fatalf("count credits off: %v", err)
+	}
+	if creditsOff != 0 {
+		t.Errorf("expected 0 credits created when carry_forward_enabled=false, got %d", creditsOff)
+	}
+
+	// 2. With carry_forward_enabled = true: booking becomes forfeited AND credit IS created
+	setCarryForward("true")
+	_, bkgOn := createOverdueReserved(2000)
+	workerMgr.ForfeitOverdueReservedBookings(ctx)
+
+	gotOn, err := database.Queries.GetBookingByID(ctx, bkgOn.ID)
+	if err != nil {
+		t.Fatalf("get booking on: %v", err)
+	}
+	if gotOn.Status != "forfeited" {
+		t.Errorf("expected status 'forfeited' when carry_forward_enabled=true, got %q", gotOn.Status)
+	}
+	var creditsOn int
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM credits WHERE source_booking_id = $1 AND amount_kes = 2000", bkgOn.ID).Scan(&creditsOn); err != nil {
+		t.Fatalf("count credits on: %v", err)
+	}
+	if creditsOn != 1 {
+		t.Errorf("expected 1 credit of 2000 created when carry_forward_enabled=true, got %d", creditsOn)
 	}
 }

@@ -261,16 +261,32 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		ref := getStr("reference")
 		title := getStr("event_title")
 		refund := getInt("refund_kes")
+		supportPhone := getStr("support_phone")
+		contact := "KSA admin"
+		if supportPhone != "" {
+			contact += " on " + supportPhone
+		}
 
 		subject = fmt.Sprintf("Booking Cancelled: %s (%s)", title, ref)
-		textBody = fmt.Sprintf(
-			"Hello,\n\nYour booking (%s) for %s has been cancelled.\n\nRefund / Credit: KES %d\n\nIf you have any questions, please contact our support team.",
-			ref, title, refund,
-		)
-		htmlBody = fmt.Sprintf(
-			"<p>Hello,</p><p>Your booking (<strong>%s</strong>) for <strong>%s</strong> has been cancelled.</p><p>Refund / Credit: KES %d</p><p>Kisumu Social Adventures</p>",
-			html.EscapeString(ref), html.EscapeString(title), refund,
-		)
+		if refund > 0 {
+			textBody = fmt.Sprintf(
+				"Hello,\n\nYour booking (%s) for %s has been cancelled.\n\nRefund / Credit: KES %d\n\nIf you have any questions, please contact %s quoting your booking reference.",
+				ref, title, refund, contact,
+			)
+			htmlBody = fmt.Sprintf(
+				"<p>Hello,</p><p>Your booking (<strong>%s</strong>) for <strong>%s</strong> has been cancelled.</p><p>Refund / Credit: KES %d</p><p>If you have any questions, please contact %s quoting your booking reference.</p><p>Kisumu Social Adventures</p>",
+				html.EscapeString(ref), html.EscapeString(title), refund, html.EscapeString(contact),
+			)
+		} else {
+			textBody = fmt.Sprintf(
+				"Hello,\n\nYour booking (%s) for %s has been cancelled.\n\nAll payments are non-refundable. If you need assistance, please contact %s quoting your booking reference.",
+				ref, title, contact,
+			)
+			htmlBody = fmt.Sprintf(
+				"<p>Hello,</p><p>Your booking (<strong>%s</strong>) for <strong>%s</strong> has been cancelled.</p><p>All payments are non-refundable. If you need assistance, please contact %s quoting your booking reference.</p><p>Kisumu Social Adventures</p>",
+				html.EscapeString(ref), html.EscapeString(title), html.EscapeString(contact),
+			)
+		}
 
 	case "event_postponed":
 		ref := getStr("reference")
