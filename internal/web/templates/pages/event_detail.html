@@ -206,6 +206,11 @@
           <button type="button" disabled class="block w-full py-4 rounded-xl bg-slate-200 text-slate-600 font-semibold text-center text-base cursor-not-allowed">
             Booking closed
           </button>
+          {{if .Data.PhotoAlbumSlug}}
+            <a href="/gallery/{{.Data.PhotoAlbumSlug}}" class="block w-full py-3 rounded-xl bg-primary-50 text-primary-700 border border-cardborder hover:opacity-90 font-semibold text-center text-sm transition">
+              View photos &rarr;
+            </a>
+          {{end}}
         {{else if eq .Data.Event.Status "cancelled"}}
           <button type="button" disabled class="block w-full py-4 rounded-xl bg-slate-200 text-slate-600 font-semibold text-center text-base cursor-not-allowed">
             Cancelled

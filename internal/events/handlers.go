@@ -5,7 +5,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
@@ -101,6 +105,17 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		filtered = append(filtered, e)
 	}
 
+	eventAlbums := make(map[string]string)
+	if showPast {
+		if rows, aErr := h.q.ListEventAlbumSlugs(r.Context()); aErr == nil {
+			for _, row := range rows {
+				if row.EventID.Valid {
+					eventAlbums[uuid.UUID(row.EventID.Bytes).String()] = row.Slug
+				}
+			}
+		}
+	}
+
 	h.engine.Render(w, r, "events", web.PageData{
 		Title:     "Events & Social Trips | Kisumu Social Adventures",
 		ActiveNav: "events",
@@ -110,6 +125,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 			"Category":         category,
 			"Query":            query,
 			"CountdownEnabled": h.isCountdownEnabled(r),
+			"EventAlbums":      eventAlbums,
 		},
 	})
 }
@@ -143,6 +159,13 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	photoAlbumSlug := ""
+	if db.HasEventStarted(event, time.Now()) {
+		if album, aErr := h.q.GetPublishedAlbumByEventID(r.Context(), pgtype.UUID{Bytes: event.ID, Valid: true}); aErr == nil && album.PhotoCount > 0 {
+			photoAlbumSlug = album.Slug
+		}
+	}
+
 	h.engine.Render(w, r, "event_detail", web.PageData{
 		Title:     event.Title + " | Kisumu Social Adventures",
 		ActiveNav: "events",
@@ -150,6 +173,7 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 			"Event":            event,
 			"CountdownEnabled": h.isCountdownEnabled(r),
 			"HoldMinutes":      h.readHoldMinutes(r),
+			"PhotoAlbumSlug":   photoAlbumSlug,
 		},
 	})
 }

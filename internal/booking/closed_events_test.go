@@ -15,6 +15,7 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/events"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/gallery"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/testutil"
 )
 
@@ -176,5 +177,87 @@ func TestClosedEvents_ServerSideAndRender(t *testing.T) {
 	bookingHandler.SubmitBooking(recPostOpen, reqPostOpen)
 	if recPostOpen.Code != http.StatusSeeOther {
 		t.Errorf("expected 303 redirect to /pay for upcoming open event, got %d: %s", recPostOpen.Code, recPostOpen.Body.String())
+	}
+}
+
+func TestPastEvents_ViewPhotosButtonAndGalleryEventLabel(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	eventsHandler := events.NewHandler(database.Queries, engine)
+	galleryHandler := gallery.NewHandler(database.Queries, engine)
+
+	pastWithPhotos, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Dunga Photo Outing", Slug: testutil.NextSlug("dunga-photo"), Category: "social",
+		StartsAt: time.Now().Add(-72 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create pastWithPhotos: %v", err)
+	}
+	pastEmptyAlbum, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Empty Album Outing", Slug: testutil.NextSlug("empty-album"), Category: "social",
+		StartsAt: time.Now().Add(-48 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create pastEmptyAlbum: %v", err)
+	}
+
+	albumSlug := testutil.NextSlug("dunga-album")
+	album, err := database.Queries.CreateAlbum(ctx, gen.CreateAlbumParams{
+		Slug: albumSlug, Title: "Dunga Memories",
+		AlbumDate:   pgtype.Date{Time: time.Now().Add(-72 * time.Hour), Valid: true},
+		EventID:     pgtype.UUID{Bytes: pastWithPhotos.ID, Valid: true},
+		IsPublished: true,
+	})
+	if err != nil {
+		t.Fatalf("create album: %v", err)
+	}
+	if _, err := database.Queries.CreatePhoto(ctx, gen.CreatePhotoParams{
+		AlbumID: album.ID, FileKey: "test/" + albumSlug + ".jpg", Width: 800, Height: 600,
+	}); err != nil {
+		t.Fatalf("create photo: %v", err)
+	}
+
+	emptySlug := testutil.NextSlug("empty-alb")
+	if _, err := database.Queries.CreateAlbum(ctx, gen.CreateAlbumParams{
+		Slug: emptySlug, Title: "Empty Album",
+		AlbumDate:   pgtype.Date{Time: time.Now().Add(-48 * time.Hour), Valid: true},
+		EventID:     pgtype.UUID{Bytes: pastEmptyAlbum.ID, Valid: true},
+		IsPublished: true,
+	}); err != nil {
+		t.Fatalf("create empty album: %v", err)
+	}
+
+	// 1. /events?show=past shows View photos for pastWithPhotos and NOT for pastEmptyAlbum
+	recList := httptest.NewRecorder()
+	eventsHandler.ListEvents(recList, httptest.NewRequest("GET", "/events?show=past", nil))
+	assertNoTemplateError(t, "past events list", recList)
+	listBody := recList.Body.String()
+	if !strings.Contains(listBody, `href="/gallery/`+albumSlug+`"`) {
+		t.Errorf("expected View photos link to /gallery/%s on past events list", albumSlug)
+	}
+	if strings.Contains(listBody, `href="/gallery/`+emptySlug+`"`) {
+		t.Errorf("must NOT show View photos link for album with 0 photos")
+	}
+
+	// 2. /events/{slug} shows View photos when photos exist, hides when empty
+	recDetailWith := httptest.NewRecorder()
+	eventsHandler.EventDetail(recDetailWith, httptest.NewRequest("GET", "/events/"+pastWithPhotos.Slug, nil))
+	if !strings.Contains(recDetailWith.Body.String(), `href="/gallery/`+albumSlug+`"`) {
+		t.Errorf("expected View photos link on past event detail")
+	}
+	recDetailEmpty := httptest.NewRecorder()
+	eventsHandler.EventDetail(recDetailEmpty, httptest.NewRequest("GET", "/events/"+pastEmptyAlbum.Slug, nil))
+	if strings.Contains(recDetailEmpty.Body.String(), "View photos") {
+		t.Errorf("must NOT show View photos on event with empty album")
+	}
+
+	// 3. /gallery labels albums by event name
+	recGal := httptest.NewRecorder()
+	galleryHandler.ListAlbums(recGal, httptest.NewRequest("GET", "/gallery", nil))
+	assertNoTemplateError(t, "gallery", recGal)
+	if !strings.Contains(recGal.Body.String(), "Dunga Photo Outing") {
+		t.Errorf("expected gallery page to label album with event name 'Dunga Photo Outing'")
 	}
 }

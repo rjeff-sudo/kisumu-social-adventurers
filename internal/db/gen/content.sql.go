@@ -634,6 +634,46 @@ func (q *Queries) GetPromoByCode(ctx context.Context, code string) (PromoCode, e
 	return i, err
 }
 
+const getPublishedAlbumByEventID = `-- name: GetPublishedAlbumByEventID :one
+SELECT a.id, a.slug, a.title, a.album_date, a.event_id, a.cover_photo_id, a.is_published, a.created_at, a.updated_at,
+       (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
+FROM albums a
+WHERE a.event_id = $1 AND a.is_published = true
+ORDER BY a.created_at DESC
+LIMIT 1
+`
+
+type GetPublishedAlbumByEventIDRow struct {
+	ID           uuid.UUID
+	Slug         string
+	Title        string
+	AlbumDate    pgtype.Date
+	EventID      pgtype.UUID
+	CoverPhotoID pgtype.UUID
+	IsPublished  bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	PhotoCount   int64
+}
+
+func (q *Queries) GetPublishedAlbumByEventID(ctx context.Context, eventID pgtype.UUID) (GetPublishedAlbumByEventIDRow, error) {
+	row := q.db.QueryRow(ctx, getPublishedAlbumByEventID, eventID)
+	var i GetPublishedAlbumByEventIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.AlbumDate,
+		&i.EventID,
+		&i.CoverPhotoID,
+		&i.IsPublished,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PhotoCount,
+	)
+	return i, err
+}
+
 const getSetting = `-- name: GetSetting :one
 SELECT value FROM settings WHERE key = $1
 `
@@ -865,6 +905,40 @@ func (q *Queries) ListDueRefundsAdmin(ctx context.Context) ([]ListDueRefundsAdmi
 			&i.UserName,
 			&i.UserPhone,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listEventAlbumSlugs = `-- name: ListEventAlbumSlugs :many
+SELECT DISTINCT ON (a.event_id) a.event_id, a.slug
+FROM albums a
+WHERE a.event_id IS NOT NULL
+  AND a.is_published = true
+  AND EXISTS (SELECT 1 FROM photos p WHERE p.album_id = a.id AND p.is_hidden = false)
+ORDER BY a.event_id, a.created_at DESC
+`
+
+type ListEventAlbumSlugsRow struct {
+	EventID pgtype.UUID
+	Slug    string
+}
+
+func (q *Queries) ListEventAlbumSlugs(ctx context.Context) ([]ListEventAlbumSlugsRow, error) {
+	rows, err := q.db.Query(ctx, listEventAlbumSlugs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEventAlbumSlugsRow
+	for rows.Next() {
+		var i ListEventAlbumSlugsRow
+		if err := rows.Scan(&i.EventID, &i.Slug); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1129,9 +1203,11 @@ func (q *Queries) ListPromoCodesAdmin(ctx context.Context) ([]PromoCode, error) 
 
 const listPublishedAlbums = `-- name: ListPublishedAlbums :many
 SELECT a.id, a.slug, a.title, a.album_date, a.event_id, a.cover_photo_id, a.is_published, a.created_at, a.updated_at, p.file_key as cover_file_key, p.alt_text as cover_alt,
+       COALESCE(e.title, '')::text as event_title,
        (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
 FROM albums a
 LEFT JOIN photos p ON a.cover_photo_id = p.id
+LEFT JOIN events e ON a.event_id = e.id
 WHERE a.is_published = true
 ORDER BY a.album_date DESC
 `
@@ -1148,6 +1224,7 @@ type ListPublishedAlbumsRow struct {
 	UpdatedAt    time.Time
 	CoverFileKey *string
 	CoverAlt     *string
+	EventTitle   string
 	PhotoCount   int64
 }
 
@@ -1172,6 +1249,7 @@ func (q *Queries) ListPublishedAlbums(ctx context.Context) ([]ListPublishedAlbum
 			&i.UpdatedAt,
 			&i.CoverFileKey,
 			&i.CoverAlt,
+			&i.EventTitle,
 			&i.PhotoCount,
 		); err != nil {
 			return nil, err
