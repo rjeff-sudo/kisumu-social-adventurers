@@ -267,9 +267,10 @@ func TestAdminLodges_CRUD_Auth_ImageValidation_SlugUniqueness_HideFromPublic(t *
 	}
 
 	// 5. Create second lodge with same name -> slug must be made unique (-2)
+	inactiveLoc := "Mbita-" + testutil.NextSlug("loc")
 	reqCreate2 := makeMultipartLodgeReq(t, "POST", "/admin/lodges", map[string]string{
 		"name":      uniqueName,
-		"location":  "Mbita",
+		"location":  inactiveLoc,
 		"is_active": "false",
 	}, "", "", nil, adminUser)
 	recCreate2 := httptest.NewRecorder()
@@ -287,7 +288,7 @@ func TestAdminLodges_CRUD_Auth_ImageValidation_SlugUniqueness_HideFromPublic(t *
 		if l.Name == uniqueName {
 			if l.Location == "Rusinga Island" {
 				lodge1 = l
-			} else if l.Location == "Mbita" {
+			} else if l.Location == inactiveLoc {
 				lodge2 = l
 			}
 		}
@@ -310,11 +311,11 @@ func TestAdminLodges_CRUD_Auth_ImageValidation_SlugUniqueness_HideFromPublic(t *
 	evHandler := events.NewHandler(database.Queries, engine)
 	recPub1 := httptest.NewRecorder()
 	evHandler.TripsAndLodges(recPub1, httptest.NewRequest("GET", "/trips-and-lodges", nil))
-	if !strings.Contains(recPub1.Body.String(), "Rusinga Island") {
-		t.Errorf("expected active lodge1 on public /trips-and-lodges")
+	if !strings.Contains(recPub1.Body.String(), uniqueName) {
+		t.Errorf("expected active lodge1 (%q) on public /trips-and-lodges", uniqueName)
 	}
-	if strings.Contains(recPub1.Body.String(), "Mbita") {
-		t.Errorf("inactive lodge2 must NEVER appear on public /trips-and-lodges")
+	if strings.Contains(recPub1.Body.String(), inactiveLoc) {
+		t.Errorf("inactive lodge2 (%q) must NEVER appear on public /trips-and-lodges", inactiveLoc)
 	}
 
 	// 7. Toggle lodge1 to hidden -> disappears from public page
@@ -327,8 +328,8 @@ func TestAdminLodges_CRUD_Auth_ImageValidation_SlugUniqueness_HideFromPublic(t *
 
 	recPub2 := httptest.NewRecorder()
 	evHandler.TripsAndLodges(recPub2, httptest.NewRequest("GET", "/trips-and-lodges", nil))
-	if strings.Contains(recPub2.Body.String(), "Rusinga Island") {
-		t.Errorf("hidden lodge1 must NOT appear on public /trips-and-lodges")
+	if strings.Contains(recPub2.Body.String(), uniqueName) {
+		t.Errorf("hidden lodge1 (%q) must NOT appear on public /trips-and-lodges", uniqueName)
 	}
 
 	// 8. Edit lodge1 keeps existing image when no new file is uploaded
