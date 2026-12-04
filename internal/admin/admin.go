@@ -87,6 +87,15 @@ func NewHandler(database *db.DB, engine *web.Engine, audit *audit.Service, notif
 	}
 }
 
+func (h *Handler) renderAdmin(w http.ResponseWriter, r *http.Request, pageKey string, data web.PageData) {
+	if h.db != nil && h.db.Queries != nil {
+		if cnt, err := h.db.Queries.CountAdminAttentionQueue(r.Context()); err == nil {
+			data.AttentionCount = cnt
+		}
+	}
+	h.engine.Render(w, r, pageKey, data)
+}
+
 func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 	upcoming, _ := h.db.Queries.ListUpcomingEvents(r.Context())
 	flagged, _ := h.db.Queries.ListFlaggedPaymentsAdmin(r.Context())
@@ -100,7 +109,7 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.engine.Render(w, r, "admin/dashboard", web.PageData{
+	h.renderAdmin(w, r, "admin/dashboard", web.PageData{
 		Title:     "Admin Dashboard | Kisumu Social Adventures",
 		ActiveNav: "admin",
 		Data: map[string]any{
@@ -120,7 +129,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		eventsList = []gen.Event{}
 	}
 
-	h.engine.Render(w, r, "admin/events", web.PageData{
+	h.renderAdmin(w, r, "admin/events", web.PageData{
 		Title:     "Manage Events | Admin",
 		ActiveNav: "admin_events",
 		Data: map[string]any{
@@ -130,7 +139,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) ShowNewEventForm(w http.ResponseWriter, r *http.Request) {
-	h.engine.Render(w, r, "admin/event_form", web.PageData{
+	h.renderAdmin(w, r, "admin/event_form", web.PageData{
 		Title:     "Create New Event | Admin",
 		ActiveNav: "admin_events",
 		Data: map[string]any{
@@ -389,20 +398,78 @@ func sanitizeCSV(s string) string {
 	return s
 }
 
+// BookingAdminView wraps a booking row for admin/bookings.html with computed
+// balance and Refund & Void eligibility.
+type BookingAdminView struct {
+	gen.SearchBookingsAdminRow
+	BalanceKes    int32
+	CanRefundVoid bool
+}
+
 func (h *Handler) ListBookings(w http.ResponseWriter, r *http.Request) {
-	bookings, err := h.db.Queries.ListAllBookingsAdmin(r.Context(), gen.ListAllBookingsAdminParams{
-		Limit:  50,
-		Offset: 0,
-	})
-	if err != nil {
-		bookings = []gen.ListAllBookingsAdminRow{}
+	const pageSize = 50
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	statusFilter := strings.TrimSpace(r.URL.Query().Get("status"))
+	page := 1
+	if p, err := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("page"))); err == nil && p > 0 {
+		page = p
 	}
 
-	h.engine.Render(w, r, "admin/bookings", web.PageData{
+	totalCount, err := h.db.Queries.CountBookingsAdmin(r.Context(), gen.CountBookingsAdminParams{
+		Column1: query,
+		Column2: statusFilter,
+	})
+	if err != nil {
+		totalCount = 0
+	}
+
+	totalPages := int((totalCount + pageSize - 1) / pageSize)
+	if totalPages < 1 {
+		totalPages = 1
+	}
+	if page > totalPages {
+		page = totalPages
+	}
+	offset := int32((page - 1) * pageSize)
+
+	rows, err := h.db.Queries.SearchBookingsAdmin(r.Context(), gen.SearchBookingsAdminParams{
+		Column1: query,
+		Column2: statusFilter,
+		Limit:   pageSize,
+		Offset:  offset,
+	})
+	if err != nil {
+		rows = []gen.SearchBookingsAdminRow{}
+	}
+
+	views := make([]BookingAdminView, len(rows))
+	for i, b := range rows {
+		bal := b.TotalKes - b.PaidKes
+		if bal < 0 {
+			bal = 0
+		}
+		canRefund := (b.Status == "confirmed" || b.Status == "reserved" || b.Status == "needs_refund") && b.PaidKes > 0
+		views[i] = BookingAdminView{
+			SearchBookingsAdminRow: b,
+			BalanceKes:             bal,
+			CanRefundVoid:          canRefund,
+		}
+	}
+
+	h.renderAdmin(w, r, "admin/bookings", web.PageData{
 		Title:     "Manage Bookings | Admin",
 		ActiveNav: "admin_bookings",
 		Data: map[string]any{
-			"Bookings": bookings,
+			"Bookings":     views,
+			"Query":        query,
+			"StatusFilter": statusFilter,
+			"Page":         page,
+			"TotalPages":   totalPages,
+			"TotalCount":   totalCount,
+			"HasPrev":      page > 1,
+			"HasNext":      page < totalPages,
+			"PrevPage":     page - 1,
+			"NextPage":     page + 1,
 		},
 	})
 }
@@ -416,7 +483,7 @@ func (h *Handler) ListPayments(w http.ResponseWriter, r *http.Request) {
 		paymentsList = []gen.ListPaymentsAdminRow{}
 	}
 
-	h.engine.Render(w, r, "admin/payments", web.PageData{
+	h.renderAdmin(w, r, "admin/payments", web.PageData{
 		Title:     "Manage Payments | Admin",
 		ActiveNav: "admin_payments",
 		Data: map[string]any{
@@ -432,7 +499,7 @@ func (h *Handler) ListReservedBookings(w http.ResponseWriter, r *http.Request) {
 		reserved = []gen.ListReservedBookingsAdminRow{}
 	}
 
-	h.engine.Render(w, r, "admin/reserved", web.PageData{
+	h.renderAdmin(w, r, "admin/reserved", web.PageData{
 		Title:     "Reserved Bookings (Instalments) | Admin",
 		ActiveNav: "admin_reserved",
 		Data: map[string]any{
@@ -487,7 +554,7 @@ func (h *Handler) ListAttentionQueue(w http.ResponseWriter, r *http.Request) {
 		lockedBookings = []gen.ListPaymentLockedBookingsAdminRow{}
 	}
 
-	h.engine.Render(w, r, "admin/attention", web.PageData{
+	h.renderAdmin(w, r, "admin/attention", web.PageData{
 		Title:     "Payment & Booking Attention Queue | Admin",
 		ActiveNav: "admin_attention",
 		Data: map[string]any{
@@ -790,7 +857,7 @@ func (h *Handler) ShowCancelEventForm(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.engine.Render(w, r, "admin/event_cancel_confirm", web.PageData{
+	h.renderAdmin(w, r, "admin/event_cancel_confirm", web.PageData{
 		Title:     fmt.Sprintf("Cancel Event: %s | Admin", event.Title),
 		ActiveNav: "admin_events",
 		Data: map[string]any{
@@ -829,7 +896,7 @@ func (h *Handler) ShowPostponeEventForm(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	h.engine.Render(w, r, "admin/event_postpone", web.PageData{
+	h.renderAdmin(w, r, "admin/event_postpone", web.PageData{
 		Title:     fmt.Sprintf("Postpone Event: %s | Admin", event.Title),
 		ActiveNav: "admin_events",
 		Data: map[string]any{

@@ -7,55 +7,116 @@
     </div>
   </div>
 
+  {{template "admin_tabs" .}}
+
+  <!-- Search & Status Filter -->
+  <form method="GET" action="/admin/bookings" class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
+    <input type="text" name="q" value="{{.Data.Query}}" placeholder="Search ref, member name, or email..." class="flex-1 text-xs px-3 py-2 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
+    <select name="status" class="text-xs px-3 py-2 rounded-xl border border-cardborder bg-white focus:outline-none focus:ring-1 focus:ring-primary-700">
+      <option value="">All statuses</option>
+      <option value="confirmed" {{if eq .Data.StatusFilter "confirmed"}}selected{{end}}>Confirmed</option>
+      <option value="reserved" {{if eq .Data.StatusFilter "reserved"}}selected{{end}}>Reserved</option>
+      <option value="pending_payment" {{if eq .Data.StatusFilter "pending_payment"}}selected{{end}}>Pending Payment</option>
+      <option value="forfeited" {{if eq .Data.StatusFilter "forfeited"}}selected{{end}}>Forfeited</option>
+      <option value="expired" {{if eq .Data.StatusFilter "expired"}}selected{{end}}>Expired</option>
+      <option value="cancelled" {{if eq .Data.StatusFilter "cancelled"}}selected{{end}}>Cancelled</option>
+      <option value="needs_refund" {{if eq .Data.StatusFilter "needs_refund"}}selected{{end}}>Refund Due</option>
+      <option value="refunded" {{if eq .Data.StatusFilter "refunded"}}selected{{end}}>Refunded</option>
+    </select>
+    <div class="flex gap-2">
+      <button type="submit" class="px-4 py-2 rounded-xl bg-primary-700 hover:bg-primary-800 text-white text-xs font-semibold transition">
+        Filter
+      </button>
+      {{if or .Data.Query .Data.StatusFilter}}
+        <a href="/admin/bookings" class="px-3 py-2 rounded-xl border border-cardborder text-xs font-semibold text-muted hover:text-ink">
+          Reset
+        </a>
+      {{end}}
+    </div>
+  </form>
+
   <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
     <div class="overflow-x-auto">
       <table class="w-full text-left text-xs">
         <thead class="bg-slate-50 text-muted border-b border-slate-200">
           <tr>
-            <th class="p-4 font-semibold">Ref</th>
-            <th class="p-4 font-semibold">Member</th>
-            <th class="p-4 font-semibold">Event</th>
-            <th class="p-4 font-semibold">Seats</th>
-            <th class="p-4 font-semibold">Total KES</th>
-            <th class="p-4 font-semibold">Status</th>
-            <th class="p-4 font-semibold">Created</th>
-            <th class="p-4 font-semibold">Actions</th>
+            <th class="p-3 font-semibold">Ref</th>
+            <th class="p-3 font-semibold">Member</th>
+            <th class="p-3 font-semibold">Event</th>
+            <th class="p-3 font-semibold">Seats</th>
+            <th class="p-3 font-semibold">Total KES</th>
+            <th class="p-3 font-semibold">Paid KES</th>
+            <th class="p-3 font-semibold">Balance KES</th>
+            <th class="p-3 font-semibold">Status</th>
+            <th class="p-3 font-semibold">Created</th>
+            <th class="p-3 font-semibold">Actions</th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
           {{range .Data.Bookings}}
             <tr class="hover:bg-slate-50 transition">
-              <td class="p-4 font-mono font-bold text-ink">{{.Reference}}</td>
-              <td class="p-4">
+              <td class="p-3 font-mono font-bold text-ink whitespace-nowrap">{{.Reference}}</td>
+              <td class="p-3">
                 <span class="font-bold text-ink block">{{.UserName}}</span>
                 <span class="text-[11px] text-muted">{{.UserEmail}}</span>
               </td>
-              <td class="p-4 text-ink">{{.EventTitle}}</td>
-              <td class="p-4 font-semibold">{{.Seats}}</td>
-              <td class="p-4 font-bold text-primary-700">KES {{formatMoney .TotalKes}}</td>
-              <td class="p-4">{{template "status_badge" .Status}}</td>
-              <td class="p-4 text-muted">{{formatDate .CreatedAt}}</td>
-              <td class="p-4">
-                {{if ne .Status "refunded"}}
-                  <form method="POST" action="/admin/bookings/{{.ID}}/refund-void" class="inline" onsubmit="const r = prompt('Reason for refund and void:'); if (r === null) return false; this.reason.value = r; return confirm('Refund and void booking? Note: this creates a due refund record for manual payout and does NOT automatically transfer money.');">
+              <td class="p-3 text-ink">{{.EventTitle}}</td>
+              <td class="p-3 font-semibold">{{.Seats}}</td>
+              <td class="p-3 font-bold text-primary-700 whitespace-nowrap">KES {{formatMoney .TotalKes}}</td>
+              <td class="p-3 font-semibold text-emerald-700 whitespace-nowrap">KES {{formatMoney .PaidKes}}</td>
+              <td class="p-3 font-semibold {{if gt .BalanceKes 0}}text-amber-700{{else}}text-muted{{end}} whitespace-nowrap">KES {{formatMoney .BalanceKes}}</td>
+              <td class="p-3 whitespace-nowrap">{{template "status_badge" .Status}}</td>
+              <td class="p-3 text-muted text-[11px] whitespace-nowrap">{{formatDate .CreatedAt}}</td>
+              <td class="p-3 whitespace-nowrap">
+                {{if .CanRefundVoid}}
+                  <form method="POST" action="/admin/bookings/{{.ID}}/refund-void" class="inline"
+                    data-ref="{{.Reference}}"
+                    data-member="{{.UserName}}"
+                    data-paid="{{formatMoney .PaidKes}}"
+                    onsubmit="const ref=this.dataset.ref, member=this.dataset.member, paid=this.dataset.paid; if (!confirm('Refund and void booking ' + ref + ' for ' + member + '?\nCash amount to be refunded: KES ' + paid + '.\nNote: this creates a due refund record for manual payout and does NOT automatically transfer money.')) return false; const r = prompt('Reason for refund and void (' + ref + '):'); if (r === null || !r.trim()) return false; this.reason.value = r.trim(); return true;">
                     <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
                     <input type="hidden" name="reason" value="">
                     <button type="submit" class="px-2.5 py-1.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100 text-[11px] font-semibold">
-                      Refund & Void
+                      Refund &amp; Void
                     </button>
                   </form>
                 {{else}}
-                  <span class="text-muted text-[11px]">Refunded</span>
+                  <span class="text-muted text-[11px]">-</span>
                 {{end}}
               </td>
             </tr>
           {{else}}
             <tr>
-              <td colspan="8" class="p-8 text-center text-muted">No bookings recorded yet.</td>
+              <td colspan="10" class="p-8 text-center text-muted">No matching bookings found.</td>
             </tr>
           {{end}}
         </tbody>
       </table>
+    </div>
+  </div>
+
+  <!-- Pagination -->
+  <div class="flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-muted">
+    <span>Showing page <strong class="text-ink">{{.Data.Page}}</strong> of <strong class="text-ink">{{.Data.TotalPages}}</strong> ({{.Data.TotalCount}} total)</span>
+    <div class="flex items-center gap-2">
+      {{if .Data.HasPrev}}
+        <a href="/admin/bookings?q={{.Data.Query}}&status={{.Data.StatusFilter}}&page={{.Data.PrevPage}}" class="px-3 py-1.5 rounded-xl border border-cardborder bg-white text-ink font-semibold hover:bg-slate-50">
+          &larr; Previous
+        </a>
+      {{else}}
+        <span class="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-400">
+          &larr; Previous
+        </span>
+      {{end}}
+      {{if .Data.HasNext}}
+        <a href="/admin/bookings?q={{.Data.Query}}&status={{.Data.StatusFilter}}&page={{.Data.NextPage}}" class="px-3 py-1.5 rounded-xl border border-cardborder bg-white text-ink font-semibold hover:bg-slate-50">
+          Next &rarr;
+        </a>
+      {{else}}
+        <span class="px-3 py-1.5 rounded-xl border border-slate-200 text-slate-400">
+          Next &rarr;
+        </span>
+      {{end}}
     </div>
   </div>
 </div>

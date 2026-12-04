@@ -57,6 +57,41 @@ func (q *Queries) CheckBookingPaidInvariant(ctx context.Context) ([]CheckBooking
 	return items, nil
 }
 
+const countAdminAttentionQueue = `-- name: CountAdminAttentionQueue :one
+SELECT (
+  (SELECT COUNT(*) FROM payments p WHERE p.resolved_at IS NULL AND (p.status = 'flagged' OR p.flagged_reason IS NOT NULL)) +
+  (SELECT COUNT(*) FROM bookings b WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0) +
+  (SELECT COUNT(*) FROM refunds r WHERE r.status = 'due')
+)::bigint AS attention_count
+`
+
+func (q *Queries) CountAdminAttentionQueue(ctx context.Context) (int64, error) {
+	row := q.db.QueryRow(ctx, countAdminAttentionQueue)
+	var attention_count int64
+	err := row.Scan(&attention_count)
+	return attention_count, err
+}
+
+const countBookingsAdmin = `-- name: CountBookingsAdmin :one
+SELECT COUNT(*)::bigint AS total_count
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+WHERE ($1::text = '' OR b.reference ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.full_name ILIKE '%' || $1 || '%')
+  AND ($2::text = '' OR b.status = $2)
+`
+
+type CountBookingsAdminParams struct {
+	Column1 string
+	Column2 string
+}
+
+func (q *Queries) CountBookingsAdmin(ctx context.Context, arg CountBookingsAdminParams) (int64, error) {
+	row := q.db.QueryRow(ctx, countBookingsAdmin, arg.Column1, arg.Column2)
+	var total_count int64
+	err := row.Scan(&total_count)
+	return total_count, err
+}
+
 const countLiveBookingsForEvent = `-- name: CountLiveBookingsForEvent :one
 SELECT COUNT(*)::bigint as live_count,
        COALESCE(SUM(paid_kes), 0)::integer as total_paid_kes,
@@ -1206,6 +1241,115 @@ func (q *Queries) ReinstateForfeitedBooking(ctx context.Context, id uuid.UUID) (
 		&i.PaymentLimitOverriddenBy,
 	)
 	return i, err
+}
+
+const searchBookingsAdmin = `-- name: SearchBookingsAdmin :many
+SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, b.payment_limit_overridden_at, b.payment_limit_overridden_by, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE ($1::text = '' OR b.reference ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.full_name ILIKE '%' || $1 || '%')
+  AND ($2::text = '' OR b.status = $2)
+ORDER BY b.created_at DESC
+LIMIT $3 OFFSET $4
+`
+
+type SearchBookingsAdminParams struct {
+	Column1 string
+	Column2 string
+	Limit   int32
+	Offset  int32
+}
+
+type SearchBookingsAdminRow struct {
+	ID                       uuid.UUID
+	Reference                string
+	UserID                   uuid.UUID
+	EventID                  uuid.UUID
+	Seats                    int16
+	UnitPriceKes             int32
+	DiscountKes              int32
+	TotalKes                 int32
+	PromoCodeID              pgtype.UUID
+	AdultConfirmed           bool
+	Status                   string
+	ExpiresAt                pgtype.Timestamptz
+	ConfirmedAt              pgtype.Timestamptz
+	CancelledAt              pgtype.Timestamptz
+	CancelledBy              pgtype.UUID
+	CancelReason             *string
+	RefundTier               *string
+	RefundDueKes             int32
+	CreatedAt                time.Time
+	UpdatedAt                time.Time
+	Plan                     string
+	PaidKes                  int32
+	BalanceDueAt             pgtype.Timestamptz
+	TermsVersion             *string
+	TermsAcceptedAt          pgtype.Timestamptz
+	PaymentLimitOverriddenAt pgtype.Timestamptz
+	PaymentLimitOverriddenBy pgtype.UUID
+	EventTitle               string
+	UserName                 string
+	UserEmail                string
+	UserPhone                *string
+}
+
+func (q *Queries) SearchBookingsAdmin(ctx context.Context, arg SearchBookingsAdminParams) ([]SearchBookingsAdminRow, error) {
+	rows, err := q.db.Query(ctx, searchBookingsAdmin,
+		arg.Column1,
+		arg.Column2,
+		arg.Limit,
+		arg.Offset,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SearchBookingsAdminRow
+	for rows.Next() {
+		var i SearchBookingsAdminRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.UserID,
+			&i.EventID,
+			&i.Seats,
+			&i.UnitPriceKes,
+			&i.DiscountKes,
+			&i.TotalKes,
+			&i.PromoCodeID,
+			&i.AdultConfirmed,
+			&i.Status,
+			&i.ExpiresAt,
+			&i.ConfirmedAt,
+			&i.CancelledAt,
+			&i.CancelledBy,
+			&i.CancelReason,
+			&i.RefundTier,
+			&i.RefundDueKes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.Plan,
+			&i.PaidKes,
+			&i.BalanceDueAt,
+			&i.TermsVersion,
+			&i.TermsAcceptedAt,
+			&i.PaymentLimitOverriddenAt,
+			&i.PaymentLimitOverriddenBy,
+			&i.EventTitle,
+			&i.UserName,
+			&i.UserEmail,
+			&i.UserPhone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const setBookingPaymentLimitOverride = `-- name: SetBookingPaymentLimitOverride :one

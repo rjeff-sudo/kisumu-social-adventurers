@@ -220,16 +220,17 @@ func (e *Engine) loadTemplates() error {
 }
 
 type PageData struct {
-	Title         string
-	ActiveNav     string
-	CurrentUser   *httpx.UserContext
-	CSRFToken     string
-	Error         string
-	Success       string
-	Flash         string
-	Data          any
-	Year          int
-	SupportPhone  string
+	Title          string
+	ActiveNav      string
+	CurrentUser    *httpx.UserContext
+	CSRFToken      string
+	Error          string
+	Success        string
+	Flash          string
+	Data           any
+	Year           int
+	SupportPhone   string
+	AttentionCount int64
 }
 
 func (e *Engine) Render(w http.ResponseWriter, r *http.Request, pageKey string, data PageData) {

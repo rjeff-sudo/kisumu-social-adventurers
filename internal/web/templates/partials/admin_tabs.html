@@ -1,0 +1,15 @@
+{{define "admin_tabs"}}
+<nav class="flex flex-wrap items-center gap-1 sm:gap-2 border-b border-cardborder pb-2 text-xs font-semibold text-muted overflow-x-auto" aria-label="Admin navigation">
+  <a href="/admin" class="px-3 pb-2 whitespace-nowrap {{if eq .ActiveNav "admin"}}text-primary-700 border-b-2 border-primary-700{{else}}hover:text-ink{{end}}">Overview</a>
+  <a href="/admin/events" class="px-3 pb-2 whitespace-nowrap {{if eq .ActiveNav "admin_events"}}text-primary-700 border-b-2 border-primary-700{{else}}hover:text-ink{{end}}">Events</a>
+  <a href="/admin/bookings" class="px-3 pb-2 whitespace-nowrap {{if eq .ActiveNav "admin_bookings"}}text-primary-700 border-b-2 border-primary-700{{else}}hover:text-ink{{end}}">Bookings</a>
+  <a href="/admin/reserved" class="px-3 pb-2 whitespace-nowrap {{if eq .ActiveNav "admin_reserved"}}text-primary-700 border-b-2 border-primary-700{{else}}hover:text-ink{{end}}">Reserved</a>
+  <a href="/admin/payments" class="px-3 pb-2 whitespace-nowrap {{if eq .ActiveNav "admin_payments"}}text-primary-700 border-b-2 border-primary-700{{else}}hover:text-ink{{end}}">Payments</a>
+  <a href="/admin/attention" class="px-3 pb-2 whitespace-nowrap inline-flex items-center gap-1.5 {{if eq .ActiveNav "admin_attention"}}text-rose-700 border-b-2 border-rose-600{{else}}hover:text-ink{{end}}">
+    <span>Attention</span>
+    {{if gt .AttentionCount 0}}
+      <span class="inline-flex items-center justify-center px-1.5 py-0.5 text-[10px] font-bold leading-none rounded-full bg-rose-600 text-white">{{.AttentionCount}}</span>
+    {{end}}
+  </a>
+</nav>
+{{end}}

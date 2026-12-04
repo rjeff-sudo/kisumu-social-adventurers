@@ -21,14 +21,14 @@
       <span class="text-xs text-muted block">Upcoming Events</span>
       <span class="font-outfit font-extrabold text-3xl text-primary-700">{{.Data.UpcomingCount}}</span>
     </div>
-    <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1">
+    <a href="/admin/attention" class="block bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1 hover:border-rose-300 transition">
       <span class="text-xs text-muted block">Flagged Payments</span>
       <span class="font-outfit font-extrabold text-3xl {{with .Data.FlaggedCount}}{{if gt . 0}}text-rose-600{{else}}text-ink{{end}}{{else}}text-ink{{end}}">{{.Data.FlaggedCount}}</span>
-    </div>
-    <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1">
+    </a>
+    <a href="/admin/attention" class="block bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1 hover:border-amber-300 transition">
       <span class="text-xs text-muted block">Refunds Due</span>
       <span class="font-outfit font-extrabold text-3xl text-amber-700">{{.Data.RefundsCount}}</span>
-    </div>
+    </a>
     <div class="bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-1">
       <span class="text-xs text-muted block">Support Reports</span>
       <span class="font-outfit font-extrabold text-3xl text-lake-700">{{.Data.ReportsCount}}</span>
@@ -36,12 +36,7 @@
   </div>
 
   <!-- Admin Subnavigation -->
-  <div class="flex items-center gap-2 border-b border-cardborder pb-2 text-xs font-semibold text-muted">
-    <a href="/admin" class="text-primary-700 border-b-2 border-primary-700 pb-2">Overview</a>
-    <a href="/admin/events" class="hover:text-ink px-3 pb-2">Events</a>
-    <a href="/admin/bookings" class="hover:text-ink px-3 pb-2">Bookings</a>
-    <a href="/admin/payments" class="hover:text-ink px-3 pb-2">Payments</a>
-  </div>
+  {{template "admin_tabs" .}}
 
   <!-- Upcoming Events Table -->
   <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">

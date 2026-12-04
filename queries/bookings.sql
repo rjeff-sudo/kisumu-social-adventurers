@@ -132,6 +132,30 @@ JOIN users u ON b.user_id = u.id
 ORDER BY b.created_at DESC
 LIMIT $1 OFFSET $2;
 
+-- name: SearchBookingsAdmin :many
+SELECT b.*, e.title as event_title, u.full_name as user_name, u.email as user_email, u.phone as user_phone
+FROM bookings b
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE ($1::text = '' OR b.reference ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.full_name ILIKE '%' || $1 || '%')
+  AND ($2::text = '' OR b.status = $2)
+ORDER BY b.created_at DESC
+LIMIT $3 OFFSET $4;
+
+-- name: CountBookingsAdmin :one
+SELECT COUNT(*)::bigint AS total_count
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+WHERE ($1::text = '' OR b.reference ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%' OR u.full_name ILIKE '%' || $1 || '%')
+  AND ($2::text = '' OR b.status = $2);
+
+-- name: CountAdminAttentionQueue :one
+SELECT (
+  (SELECT COUNT(*) FROM payments p WHERE p.resolved_at IS NULL AND (p.status = 'flagged' OR p.flagged_reason IS NOT NULL)) +
+  (SELECT COUNT(*) FROM bookings b WHERE b.status IN ('needs_refund', 'forfeited') OR b.refund_due_kes > 0) +
+  (SELECT COUNT(*) FROM refunds r WHERE r.status = 'due')
+)::bigint AS attention_count;
+
 -- name: ListReservedBookingsAdmin :many
 SELECT b.*, e.title as event_title, e.starts_at as event_starts_at,
        u.full_name as user_name, u.email as user_email, u.phone as user_phone
