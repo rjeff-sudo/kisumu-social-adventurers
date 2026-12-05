@@ -370,3 +370,138 @@ func TestRenderTicketPNG_LongAndEmptyValues(t *testing.T) {
 		t.Fatalf("empty PNG decode failed or wrong width: err=%v", err)
 	}
 }
+
+
+func TestServeTicketQR_Auth_Owner_Confirmed_NotVoided_CacheControl(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	mkUser := func(role, prefix string) gen.User {
+		p := testutil.NextPhone()
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail(prefix), PasswordHash: "hash", FullName: prefix,
+			Phone: &p, Role: role, TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", role, err)
+		}
+		return u
+	}
+
+	owner := mkUser("member", "qrowner")
+	otherMember := mkUser("member", "qrother")
+	staffUser := mkUser("staff", "qrstaff")
+	adminUser := mkUser("admin", "qradmin")
+
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "QR Auth Event", Slug: testutil.NextSlug("qr-auth"), Category: "social",
+		StartsAt: time.Now().Add(24 * time.Hour),
+		LocationName: "Kisumu", MeetingPoint: "Pier", PriceKes: 1000, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	confRef := testutil.NextBookingRef()
+	confBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: confRef, UserID: owner.ID, EventID: ev.ID, Seats: 2,
+		UnitPriceKes: 1000, TotalKes: 2000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: owner.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create confirmed booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: confBkg.ID, Status: "confirmed", PaidKes: 2000,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: confBkg.ID, SeatNo: 1, Code: fmt.Sprintf("QRVALIDTICKET001%016d", time.Now().UnixNano()),
+	}); err != nil {
+		t.Fatalf("create slot 1: %v", err)
+	}
+	t2, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: confBkg.ID, SeatNo: 2, Code: fmt.Sprintf("QRVOIDEDTICKET02%016d", time.Now().UnixNano()),
+	})
+	if err != nil {
+		t.Fatalf("create slot 2: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, "UPDATE tickets SET voided_at = now() WHERE id = $1", t2.ID); err != nil {
+		t.Fatalf("void slot 2: %v", err)
+	}
+
+	pendRef := testutil.NextBookingRef()
+	pendBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: pendRef, UserID: owner.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1000, TotalKes: 1000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: owner.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create pending booking: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: pendBkg.ID, SeatNo: 1, Code: fmt.Sprintf("QRPENDTICKET0001%016d", time.Now().UnixNano()),
+	}); err != nil {
+		t.Fatalf("create pending ticket: %v", err)
+	}
+
+	withUser := func(r *http.Request, u *gen.User) *http.Request {
+		if u == nil {
+			return r
+		}
+		return r.WithContext(context.WithValue(r.Context(), httpx.UserKey, &httpx.UserContext{
+			ID: u.ID, Role: u.Role, Email: u.Email,
+		}))
+	}
+
+	recAnon := httptest.NewRecorder()
+	h.ServeTicketQR(recAnon, httptest.NewRequest("GET", "/tickets/"+confRef+"/1/qr.png", nil))
+	if recAnon.Code != http.StatusNotFound {
+		t.Errorf("unauthenticated QR expected 404, got %d", recAnon.Code)
+	}
+
+	recOther := httptest.NewRecorder()
+	h.ServeTicketQR(recOther, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/1/qr.png", nil), &otherMember))
+	if recOther.Code != http.StatusNotFound {
+		t.Errorf("other member QR expected 404, got %d", recOther.Code)
+	}
+
+	recPend := httptest.NewRecorder()
+	h.ServeTicketQR(recPend, withUser(httptest.NewRequest("GET", "/tickets/"+pendRef+"/1/qr.png", nil), &owner))
+	if recPend.Code != http.StatusNotFound {
+		t.Errorf("unconfirmed booking QR expected 404, got %d", recPend.Code)
+	}
+
+	recVoid := httptest.NewRecorder()
+	h.ServeTicketQR(recVoid, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/2/qr.png", nil), &owner))
+	if recVoid.Code != http.StatusNotFound {
+		t.Errorf("voided ticket QR expected 404, got %d", recVoid.Code)
+	}
+
+	for _, tc := range []struct {
+		name string
+		u    *gen.User
+	}{
+		{"owner", &owner},
+		{"staff", &staffUser},
+		{"admin", &adminUser},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeTicketQR(rec, withUser(httptest.NewRequest("GET", "/tickets/"+confRef+"/1/qr.png", nil), tc.u))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s QR expected 200, got %d", tc.name, rec.Code)
+			continue
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "private, no-store" {
+			t.Errorf("%s QR Cache-Control = %q, want %q", tc.name, cc, "private, no-store")
+		}
+		if _, err := png.Decode(bytes.NewReader(rec.Body.Bytes())); err != nil {
+			t.Errorf("%s QR did not decode as PNG: %v", tc.name, err)
+		}
+	}
+}

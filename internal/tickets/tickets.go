@@ -75,6 +75,12 @@ func (h *Handler) ShowTickets(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	// Pattern: /tickets/{ref}/{seat}/qr.png
+	user := auth.CurrentUser(r)
+	if user == nil {
+		http.NotFound(w, r)
+		return
+	}
+
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 4 {
 		http.NotFound(w, r)
@@ -83,13 +89,23 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	ref := parts[1]
 	seatStr := parts[2]
 	seatNo, err := strconv.Atoi(seatStr)
-	if err != nil {
+	if err != nil || seatNo < 1 {
 		http.NotFound(w, r)
 		return
 	}
 
 	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
 	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if user.ID != booking.UserID && user.Role != "admin" && user.Role != "staff" {
+		http.NotFound(w, r)
+		return
+	}
+
+	if booking.Status != "confirmed" {
 		http.NotFound(w, r)
 		return
 	}
@@ -102,7 +118,7 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 
 	var code string
 	for _, t := range tickets {
-		if t.SeatNo == int16(seatNo) {
+		if t.SeatNo == int16(seatNo) && !t.VoidedAt.Valid {
 			code = t.Code
 			break
 		}
@@ -121,7 +137,7 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(png)
 }
