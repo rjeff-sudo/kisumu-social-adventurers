@@ -21,6 +21,7 @@ UPDATE tickets t
    AND t.voided_at IS NULL
    AND t.checked_in_at IS NULL
    AND b.id = t.booking_id AND b.status = 'confirmed'
+   AND b.event_id = $4
    AND e.id = b.event_id
    AND (e.id IN (SELECT event_id FROM event_staff WHERE user_id = $2) OR $3::bool)
 RETURNING t.id, t.seat_no, b.reference, b.event_id, b.user_id
@@ -30,6 +31,7 @@ type CheckInTicketParams struct {
 	Code        string
 	CheckedInBy pgtype.UUID
 	Column3     bool
+	EventID     uuid.UUID
 }
 
 type CheckInTicketRow struct {
@@ -41,8 +43,60 @@ type CheckInTicketRow struct {
 }
 
 func (q *Queries) CheckInTicket(ctx context.Context, arg CheckInTicketParams) (CheckInTicketRow, error) {
-	row := q.db.QueryRow(ctx, checkInTicket, arg.Code, arg.CheckedInBy, arg.Column3)
+	row := q.db.QueryRow(ctx, checkInTicket,
+		arg.Code,
+		arg.CheckedInBy,
+		arg.Column3,
+		arg.EventID,
+	)
 	var i CheckInTicketRow
+	err := row.Scan(
+		&i.ID,
+		&i.SeatNo,
+		&i.Reference,
+		&i.EventID,
+		&i.UserID,
+	)
+	return i, err
+}
+
+const checkInTicketByID = `-- name: CheckInTicketByID :one
+UPDATE tickets t
+   SET checked_in_at = now(), checked_in_by = $2
+  FROM bookings b, events e
+ WHERE t.id = $1
+   AND t.voided_at IS NULL
+   AND t.checked_in_at IS NULL
+   AND b.id = t.booking_id AND b.status = 'confirmed'
+   AND b.event_id = $4
+   AND e.id = b.event_id
+   AND (e.id IN (SELECT event_id FROM event_staff WHERE user_id = $2) OR $3::bool)
+RETURNING t.id, t.seat_no, b.reference, b.event_id, b.user_id
+`
+
+type CheckInTicketByIDParams struct {
+	ID          uuid.UUID
+	CheckedInBy pgtype.UUID
+	Column3     bool
+	EventID     uuid.UUID
+}
+
+type CheckInTicketByIDRow struct {
+	ID        uuid.UUID
+	SeatNo    int16
+	Reference string
+	EventID   uuid.UUID
+	UserID    uuid.UUID
+}
+
+func (q *Queries) CheckInTicketByID(ctx context.Context, arg CheckInTicketByIDParams) (CheckInTicketByIDRow, error) {
+	row := q.db.QueryRow(ctx, checkInTicketByID,
+		arg.ID,
+		arg.CheckedInBy,
+		arg.Column3,
+		arg.EventID,
+	)
+	var i CheckInTicketByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.SeatNo,
@@ -149,6 +203,53 @@ func (q *Queries) GetTicketByCode(ctx context.Context, code string) (GetTicketBy
 	return i, err
 }
 
+const getTicketByID = `-- name: GetTicketByID :one
+SELECT t.id, t.booking_id, t.seat_no, t.code, t.checked_in_at, t.checked_in_by, t.voided_at, t.created_at, b.reference as booking_ref, b.event_id, b.status as booking_status,
+       e.title as event_title, u.full_name as holder_name
+FROM tickets t
+JOIN bookings b ON t.booking_id = b.id
+JOIN events e ON b.event_id = e.id
+JOIN users u ON b.user_id = u.id
+WHERE t.id = $1
+`
+
+type GetTicketByIDRow struct {
+	ID            uuid.UUID
+	BookingID     uuid.UUID
+	SeatNo        int16
+	Code          string
+	CheckedInAt   pgtype.Timestamptz
+	CheckedInBy   pgtype.UUID
+	VoidedAt      pgtype.Timestamptz
+	CreatedAt     time.Time
+	BookingRef    string
+	EventID       uuid.UUID
+	BookingStatus string
+	EventTitle    string
+	HolderName    string
+}
+
+func (q *Queries) GetTicketByID(ctx context.Context, id uuid.UUID) (GetTicketByIDRow, error) {
+	row := q.db.QueryRow(ctx, getTicketByID, id)
+	var i GetTicketByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.SeatNo,
+		&i.Code,
+		&i.CheckedInAt,
+		&i.CheckedInBy,
+		&i.VoidedAt,
+		&i.CreatedAt,
+		&i.BookingRef,
+		&i.EventID,
+		&i.BookingStatus,
+		&i.EventTitle,
+		&i.HolderName,
+	)
+	return i, err
+}
+
 const getTicketsForBooking = `-- name: GetTicketsForBooking :many
 SELECT id, booking_id, seat_no, code, checked_in_at, checked_in_by, voided_at, created_at FROM tickets WHERE booking_id = $1 ORDER BY seat_no ASC
 `
@@ -180,6 +281,24 @@ func (q *Queries) GetTicketsForBooking(ctx context.Context, bookingID uuid.UUID)
 		return nil, err
 	}
 	return items, nil
+}
+
+const isStaffAssignedToEvent = `-- name: IsStaffAssignedToEvent :one
+SELECT EXISTS(
+  SELECT 1 FROM event_staff WHERE event_id = $1 AND user_id = $2
+)::bool
+`
+
+type IsStaffAssignedToEventParams struct {
+	EventID uuid.UUID
+	UserID  uuid.UUID
+}
+
+func (q *Queries) IsStaffAssignedToEvent(ctx context.Context, arg IsStaffAssignedToEventParams) (bool, error) {
+	row := q.db.QueryRow(ctx, isStaffAssignedToEvent, arg.EventID, arg.UserID)
+	var column_1 bool
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const searchStaffTickets = `-- name: SearchStaffTickets :many

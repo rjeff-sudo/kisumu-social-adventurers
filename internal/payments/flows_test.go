@@ -1135,6 +1135,7 @@ func TestGateCheckInReservedBooking(t *testing.T) {
 		Code:        "KSA1:nonexistent_or_reserved_code",
 		CheckedInBy: pgtype.UUID{Bytes: staffUser.ID, Valid: true},
 		Column3:     true, // bypass staff check for test
+		EventID:     event.ID,
 	})
 	if err == nil {
 		t.Errorf("Expected check-in to fail for unissued ticket")
@@ -1157,6 +1158,7 @@ func TestGateCheckInReservedBooking(t *testing.T) {
 		Code:        fakeCode,
 		CheckedInBy: pgtype.UUID{Bytes: staffUser.ID, Valid: true},
 		Column3:     true,
+		EventID:     event.ID,
 	})
 	if err == nil {
 		t.Errorf("Expected CheckInTicket to fail on reserved booking because b.status != 'confirmed'")
@@ -1222,6 +1224,7 @@ func TestGateCheckInConfirmedBooking(t *testing.T) {
 		Code:        tkt.Code,
 		CheckedInBy: pgtype.UUID{Bytes: staffUser.ID, Valid: true},
 		Column3:     true,
+		EventID:     event.ID,
 	})
 	if err != nil {
 		t.Fatalf("first check-in failed: %v", err)
@@ -1235,6 +1238,7 @@ func TestGateCheckInConfirmedBooking(t *testing.T) {
 		Code:        tkt.Code,
 		CheckedInBy: pgtype.UUID{Bytes: staffUser.ID, Valid: true},
 		Column3:     true,
+		EventID:     event.ID,
 	})
 	if err == nil {
 		t.Errorf("Expected second check-in scan to fail as duplicate, but it succeeded")

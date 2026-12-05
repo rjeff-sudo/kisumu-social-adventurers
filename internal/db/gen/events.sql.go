@@ -321,6 +321,133 @@ func (q *Queries) HoldSeats(ctx context.Context, arg HoldSeatsParams) (HoldSeats
 	return i, err
 }
 
+const listActiveScannerEventsAdmin = `-- name: ListActiveScannerEventsAdmin :many
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
+WHERE status = 'published'
+  AND starts_at <= now() + interval '12 hours'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC
+`
+
+func (q *Queries) ListActiveScannerEventsAdmin(ctx context.Context) ([]Event, error) {
+	rows, err := q.db.Query(ctx, listActiveScannerEventsAdmin)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Event
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Title,
+			&i.Category,
+			&i.IsTrip,
+			&i.IsAdultOnly,
+			&i.Description,
+			&i.Included,
+			&i.ToBring,
+			&i.LocationName,
+			&i.MeetingPoint,
+			&i.Latitude,
+			&i.Longitude,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.BookingClosesAt,
+			&i.PriceKes,
+			&i.Capacity,
+			&i.SeatsHeld,
+			&i.Status,
+			&i.CancelReason,
+			&i.PublishedAt,
+			&i.CoverKey,
+			&i.CoverAlt,
+			&i.CoverFocalX,
+			&i.CoverFocalY,
+			&i.RefundPolicy,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listActiveScannerEventsStaff = `-- name: ListActiveScannerEventsStaff :many
+SELECT e.id, e.slug, e.title, e.category, e.is_trip, e.is_adult_only, e.description, e.included, e.to_bring, e.location_name, e.meeting_point, e.latitude, e.longitude, e.starts_at, e.ends_at, e.booking_closes_at, e.price_kes, e.capacity, e.seats_held, e.status, e.cancel_reason, e.published_at, e.cover_key, e.cover_alt, e.cover_focal_x, e.cover_focal_y, e.refund_policy, e.created_by, e.created_at, e.updated_at, e.allow_instalments, e.balance_due_at, e.show_countdown
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+WHERE es.user_id = $1
+  AND e.status = 'published'
+  AND e.starts_at <= now() + interval '12 hours'
+  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') >= now()
+ORDER BY e.starts_at ASC
+`
+
+func (q *Queries) ListActiveScannerEventsStaff(ctx context.Context, userID uuid.UUID) ([]Event, error) {
+	rows, err := q.db.Query(ctx, listActiveScannerEventsStaff, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Event
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Title,
+			&i.Category,
+			&i.IsTrip,
+			&i.IsAdultOnly,
+			&i.Description,
+			&i.Included,
+			&i.ToBring,
+			&i.LocationName,
+			&i.MeetingPoint,
+			&i.Latitude,
+			&i.Longitude,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.BookingClosesAt,
+			&i.PriceKes,
+			&i.Capacity,
+			&i.SeatsHeld,
+			&i.Status,
+			&i.CancelReason,
+			&i.PublishedAt,
+			&i.CoverKey,
+			&i.CoverAlt,
+			&i.CoverFocalX,
+			&i.CoverFocalY,
+			&i.RefundPolicy,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listAllEventsAdmin = `-- name: ListAllEventsAdmin :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events ORDER BY starts_at DESC
 `

@@ -133,6 +133,7 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		Code:        t1.Code,
 		CheckedInBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		Column3:     true, // admin override
+		EventID:     event.ID,
 	})
 	if err != nil {
 		t.Fatalf("expected initial check-in to succeed, got: %v", err)
@@ -197,6 +198,7 @@ func TestRefundAndVoidBooking_Success(t *testing.T) {
 		Code:        t2.Code,
 		CheckedInBy: pgtype.UUID{Bytes: adminUser.ID, Valid: true},
 		Column3:     true,
+		EventID:     event.ID,
 	})
 	if err == nil {
 		t.Fatalf("expected CheckInTicket to fail for voided ticket, but it succeeded")

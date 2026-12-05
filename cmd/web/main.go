@@ -165,6 +165,8 @@ func main() {
 	// Door Staff Scanner
 	mux.HandleFunc("GET /staff/scan", ticketsHandler.ShowScannerPage)
 	mux.HandleFunc("POST /staff/checkin", ticketsHandler.CheckIn)
+	mux.HandleFunc("POST /staff/checkin-ticket", ticketsHandler.CheckInByTicketID)
+	mux.HandleFunc("POST /staff/undo-checkin", ticketsHandler.UndoCheckIn)
 	mux.HandleFunc("GET /staff/search", ticketsHandler.SearchTickets)
 
 	// Admin Portal

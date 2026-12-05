@@ -97,6 +97,23 @@ JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1 AND e.status = 'published'
 ORDER BY e.starts_at DESC;
 
+-- name: ListActiveScannerEventsAdmin :many
+SELECT * FROM events
+WHERE status = 'published'
+  AND starts_at <= now() + interval '12 hours'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC;
+
+-- name: ListActiveScannerEventsStaff :many
+SELECT e.*
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+WHERE es.user_id = $1
+  AND e.status = 'published'
+  AND e.starts_at <= now() + interval '12 hours'
+  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') >= now()
+ORDER BY e.starts_at ASC;
+
 -- name: GetEventForUpdate :one
 SELECT * FROM events WHERE id = $1 FOR UPDATE;
 
