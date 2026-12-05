@@ -6,9 +6,12 @@
       <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Door Staff</span>
       <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">Gate Ticket Scanner</h1>
     </div>
-    <span class="text-xs bg-slate-100 text-slate-700 font-semibold px-2.5 py-1 rounded-lg">
-      Staff: {{.CurrentUser.FullName}}
-    </span>
+    <div class="flex items-center gap-2">
+      <a href="/account" class="text-xs font-semibold px-3 py-1.5 rounded-lg border border-cardborder text-ink hover:bg-slate-50 transition">My Account</a>
+      <span class="text-xs bg-slate-100 text-slate-700 font-semibold px-2.5 py-1 rounded-lg">
+        Staff: {{.CurrentUser.FullName}}
+      </span>
+    </div>
   </div>
 
   <!-- Event Selector -->

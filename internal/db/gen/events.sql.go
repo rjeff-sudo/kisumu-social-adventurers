@@ -27,6 +27,37 @@ func (q *Queries) AssignEventStaff(ctx context.Context, arg AssignEventStaffPara
 	return err
 }
 
+const countStaffByEvent = `-- name: CountStaffByEvent :many
+SELECT event_id, COUNT(*)::int AS staff_count
+FROM event_staff
+GROUP BY event_id
+`
+
+type CountStaffByEventRow struct {
+	EventID    uuid.UUID
+	StaffCount int32
+}
+
+func (q *Queries) CountStaffByEvent(ctx context.Context) ([]CountStaffByEventRow, error) {
+	rows, err := q.db.Query(ctx, countStaffByEvent)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []CountStaffByEventRow
+	for rows.Next() {
+		var i CountStaffByEventRow
+		if err := rows.Scan(&i.EventID, &i.StaffCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const createEvent = `-- name: CreateEvent :one
 INSERT INTO events (
   slug, title, category, is_trip, is_adult_only, description,
@@ -141,6 +172,15 @@ func (q *Queries) CreateEvent(ctx context.Context, arg CreateEventParams) (Event
 		&i.ShowCountdown,
 	)
 	return i, err
+}
+
+const deleteAllEventStaffForUser = `-- name: DeleteAllEventStaffForUser :exec
+DELETE FROM event_staff WHERE user_id = $1
+`
+
+func (q *Queries) DeleteAllEventStaffForUser(ctx context.Context, userID uuid.UUID) error {
+	_, err := q.db.Exec(ctx, deleteAllEventStaffForUser, userID)
+	return err
 }
 
 const deleteDraftEvent = `-- name: DeleteDraftEvent :exec
@@ -655,6 +695,110 @@ func (q *Queries) ListPastEvents(ctx context.Context) ([]Event, error) {
 			&i.AllowInstalments,
 			&i.BalanceDueAt,
 			&i.ShowCountdown,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listPublishedNotEndedEvents = `-- name: ListPublishedNotEndedEvents :many
+SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC
+`
+
+func (q *Queries) ListPublishedNotEndedEvents(ctx context.Context) ([]Event, error) {
+	rows, err := q.db.Query(ctx, listPublishedNotEndedEvents)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Event
+	for rows.Next() {
+		var i Event
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Title,
+			&i.Category,
+			&i.IsTrip,
+			&i.IsAdultOnly,
+			&i.Description,
+			&i.Included,
+			&i.ToBring,
+			&i.LocationName,
+			&i.MeetingPoint,
+			&i.Latitude,
+			&i.Longitude,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.BookingClosesAt,
+			&i.PriceKes,
+			&i.Capacity,
+			&i.SeatsHeld,
+			&i.Status,
+			&i.CancelReason,
+			&i.PublishedAt,
+			&i.CoverKey,
+			&i.CoverAlt,
+			&i.CoverFocalX,
+			&i.CoverFocalY,
+			&i.RefundPolicy,
+			&i.CreatedBy,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.AllowInstalments,
+			&i.BalanceDueAt,
+			&i.ShowCountdown,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listStaffEventAssignments = `-- name: ListStaffEventAssignments :many
+SELECT es.user_id, es.event_id, e.title AS event_title, e.starts_at, e.ends_at, e.status AS event_status
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+ORDER BY e.starts_at ASC
+`
+
+type ListStaffEventAssignmentsRow struct {
+	UserID      uuid.UUID
+	EventID     uuid.UUID
+	EventTitle  string
+	StartsAt    time.Time
+	EndsAt      pgtype.Timestamptz
+	EventStatus string
+}
+
+func (q *Queries) ListStaffEventAssignments(ctx context.Context) ([]ListStaffEventAssignmentsRow, error) {
+	rows, err := q.db.Query(ctx, listStaffEventAssignments)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaffEventAssignmentsRow
+	for rows.Next() {
+		var i ListStaffEventAssignmentsRow
+		if err := rows.Scan(
+			&i.UserID,
+			&i.EventID,
+			&i.EventTitle,
+			&i.StartsAt,
+			&i.EndsAt,
+			&i.EventStatus,
 		); err != nil {
 			return nil, err
 		}

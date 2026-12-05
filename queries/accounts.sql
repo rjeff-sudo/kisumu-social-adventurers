@@ -4,6 +4,12 @@ SELECT * FROM users WHERE email = $1;
 -- name: GetUserByID :one
 SELECT * FROM users WHERE id = $1;
 
+-- name: ListStaffUsers :many
+SELECT id, full_name, email, phone, is_active, email_verified_at, created_at
+FROM users
+WHERE role = 'staff'
+ORDER BY full_name ASC, email ASC;
+
 -- name: CreateUser :one
 INSERT INTO users (full_name, email, phone, password_hash, role, terms_accepted_at, newsletter_opt_in)
 VALUES ($1, $2, $3, $4, $5, $6, $7)

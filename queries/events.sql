@@ -90,6 +90,26 @@ FROM event_staff es
 JOIN users u ON es.user_id = u.id
 WHERE es.event_id = $1;
 
+-- name: ListStaffEventAssignments :many
+SELECT es.user_id, es.event_id, e.title AS event_title, e.starts_at, e.ends_at, e.status AS event_status
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+ORDER BY e.starts_at ASC;
+
+-- name: ListPublishedNotEndedEvents :many
+SELECT * FROM events
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC;
+
+-- name: DeleteAllEventStaffForUser :exec
+DELETE FROM event_staff WHERE user_id = $1;
+
+-- name: CountStaffByEvent :many
+SELECT event_id, COUNT(*)::int AS staff_count
+FROM event_staff
+GROUP BY event_id;
+
 -- name: ListEventsForStaff :many
 SELECT e.*
 FROM event_staff es
