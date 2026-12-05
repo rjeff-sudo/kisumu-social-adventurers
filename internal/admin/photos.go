@@ -28,9 +28,10 @@ import (
 )
 
 const (
-	maxPhotoBytes        = 5 << 20 // 5 MB per file
-	maxPhotosPerUpload   = 20
-	maxTotalUploadBytes  = 32 << 20 // 32 MB total request body cap
+	maxPhotoBytes       = 5 << 20  // 5 MB per file
+	maxPhotosPerUpload  = 20
+	maxTotalUploadBytes = 32 << 20 // 32 MB total request body cap
+	maxImagePixels      = 40_000_000
 )
 
 func (h *Handler) resolvedMediaDir() string {
@@ -111,14 +112,16 @@ func (h *Handler) ShowEventPhotos(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	album, err := h.ensureEventAlbum(r.Context(), event)
-	if err != nil {
+	album, err := h.db.Queries.GetAlbumByEventIDAny(r.Context(), pgtype.UUID{Bytes: event.ID, Valid: true})
+	var photos []gen.Photo
+	if err == nil {
+		photos, err = h.db.Queries.ListPhotosForAlbumAdmin(r.Context(), album.ID)
+		if err != nil {
+			photos = []gen.Photo{}
+		}
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		h.respondDomainOrInternalError(w, r, err, "Could not load event photo album")
 		return
-	}
-	photos, err := h.db.Queries.ListPhotosForAlbumAdmin(r.Context(), album.ID)
-	if err != nil {
-		photos = []gen.Photo{}
 	}
 
 	h.renderAdmin(w, r, "admin/event_photos", web.PageData{
@@ -155,17 +158,26 @@ func inspectUploadedImage(data []byte) (ext string, width, height int, err error
 		if decErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 			return "", 0, 0, domainErr("invalid JPEG image file")
 		}
+		if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			return "", 0, 0, domainErr("image resolution exceeds 40 megapixels")
+		}
 		return ".jpg", cfg.Width, cfg.Height, nil
 	case "image/png":
 		cfg, _, decErr := image.DecodeConfig(bytes.NewReader(data))
 		if decErr != nil || cfg.Width <= 0 || cfg.Height <= 0 {
 			return "", 0, 0, domainErr("invalid PNG image file")
 		}
+		if int64(cfg.Width)*int64(cfg.Height) > maxImagePixels {
+			return "", 0, 0, domainErr("image resolution exceeds 40 megapixels")
+		}
 		return ".png", cfg.Width, cfg.Height, nil
 	case "image/webp":
 		w, h, ok := parseWebPDimensions(data)
 		if !ok {
 			return "", 0, 0, domainErr("invalid WebP image file")
+		}
+		if int64(w)*int64(h) > maxImagePixels {
+			return "", 0, 0, domainErr("image resolution exceeds 40 megapixels")
 		}
 		return ".webp", w, h, nil
 	default:
@@ -180,8 +192,8 @@ func parseWebPDimensions(data []byte) (int, int, bool) {
 	chunk := string(data[12:16])
 	switch chunk {
 	case "VP8X":
-		w := 1 + int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16)
-		h := 1 + int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16)
+		w := 1 + (int(data[24]) | (int(data[25]) << 8) | (int(data[26]) << 16))
+		h := 1 + (int(data[27]) | (int(data[28]) << 8) | (int(data[29]) << 16))
 		return w, h, w > 0 && h > 0
 	case "VP8 ":
 		if string(data[23:26]) != "\x9d\x01\x2a" {

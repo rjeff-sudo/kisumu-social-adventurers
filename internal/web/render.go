@@ -189,6 +189,28 @@ func funcMap() template.FuncMap {
 		"title":              strings.Title,
 		"formatSupportPhone": db.FormatSupportPhone,
 		"waPhoneDigits":      db.WhatsAppPhoneDigits,
+		"mediaURL": func(key any) string {
+			var s string
+			switch v := key.(type) {
+			case string:
+				s = v
+			case *string:
+				if v != nil {
+					s = *v
+				}
+			}
+			s = strings.TrimSpace(s)
+			if s == "" {
+				return ""
+			}
+			if strings.HasPrefix(s, "/") {
+				return s
+			}
+			if strings.HasPrefix(s, "gallery/") || strings.HasPrefix(s, "lodges/") {
+				return "/media/" + s
+			}
+			return "/static/media/" + s
+		},
 		"isEventClosed": func(ev gen.Event) bool {
 			return db.IsEventClosed(ev, time.Now())
 		},

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/admin"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
@@ -62,7 +63,7 @@ func TestAdminEventPhotos_UploadDeleteSecurityAndSingleAlbum(t *testing.T) {
 	engine := getTestWebEngine(t)
 	auditSvc := audit.NewService(database.Queries)
 	h := admin.NewHandler(database, engine, auditSvc, nil, nil)
-	mediaDir := t.TempDir()
+	mediaDir := filepath.Join(t.TempDir(), "public")
 	h.SetMediaDir(mediaDir)
 
 	adminUser := createTestAdminUser(ctx, t, database)
@@ -95,20 +96,18 @@ func TestAdminEventPhotos_UploadDeleteSecurityAndSingleAlbum(t *testing.T) {
 		t.Errorf("expected 403 Forbidden for non-admin, got %d", memberRec.Code)
 	}
 
-	// 2. Opening Manage Photos twice creates only ONE album
-	for i := 0; i < 2; i++ {
-		rec := httptest.NewRecorder()
-		h.ShowEventPhotos(rec, withAdminCtx(httptest.NewRequest("GET", fmt.Sprintf("/admin/events/%s/photos", ev.ID), nil), adminUser))
-		if rec.Code != http.StatusOK {
-			t.Fatalf("ShowEventPhotos attempt %d returned %d: %s", i+1, rec.Code, rec.Body.String())
-		}
-		if !strings.Contains(rec.Body.String(), `href="/admin/attention"`) {
-			t.Errorf("expected shared admin tabs on Manage Photos page")
-		}
+	// 2. Opening Manage Photos on GET must NOT create or publish an album
+	recGetPhotos := httptest.NewRecorder()
+	h.ShowEventPhotos(recGetPhotos, withAdminCtx(httptest.NewRequest("GET", fmt.Sprintf("/admin/events/%s/photos", ev.ID), nil), adminUser))
+	if recGetPhotos.Code != http.StatusOK {
+		t.Fatalf("ShowEventPhotos returned %d: %s", recGetPhotos.Code, recGetPhotos.Body.String())
+	}
+	if !strings.Contains(recGetPhotos.Body.String(), `href="/admin/attention"`) {
+		t.Errorf("expected shared admin tabs on Manage Photos page")
 	}
 	var albumCount int
-	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM albums WHERE event_id = $1", ev.ID).Scan(&albumCount); err != nil || albumCount != 1 {
-		t.Fatalf("expected exactly 1 album for event, got %d (err=%v)", albumCount, err)
+	if err := database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM albums WHERE event_id = $1", ev.ID).Scan(&albumCount); err != nil || albumCount != 0 {
+		t.Fatalf("expected 0 albums before first upload, got %d (err=%v)", albumCount, err)
 	}
 
 	// 3. Non-image refused
@@ -167,5 +166,85 @@ func TestAdminEventPhotos_UploadDeleteSecurityAndSingleAlbum(t *testing.T) {
 	_ = database.Pool.QueryRow(ctx, "SELECT COUNT(*) FROM audit_log WHERE action = 'photo_deleted' AND entity_id = $1", photoID).Scan(&delAudit)
 	if upAudit != 1 || delAudit != 1 {
 		t.Errorf("expected 1 upload and 1 delete audit log, got upload=%d delete=%d", upAudit, delAudit)
+	}
+}
+
+
+func makeVP8XWebP(width, height int) []byte {
+	// 30-byte minimal RIFF/WEBP/VP8X header (width-1, height-1 stored as 24-bit LE)
+	b := make([]byte, 30)
+	copy(b[0:4], "RIFF")
+	b[4] = 22
+	copy(b[8:12], "WEBP")
+	copy(b[12:16], "VP8X")
+	b[16] = 10
+	wMinus1 := width - 1
+	hMinus1 := height - 1
+	b[24] = byte(wMinus1)
+	b[25] = byte(wMinus1 >> 8)
+	b[26] = byte(wMinus1 >> 16)
+	b[27] = byte(hMinus1)
+	b[28] = byte(hMinus1 >> 8)
+	b[29] = byte(hMinus1 >> 16)
+	return b
+}
+
+func TestAdminEventPhotos_VP8XPrecedence_40MP_And_MediaURL(t *testing.T) {
+	database := getTestDB(t)
+	if database == nil {
+		return
+	}
+	ctx := context.Background()
+	engine := getTestWebEngine(t)
+	auditSvc := audit.NewService(database.Queries)
+	h := admin.NewHandler(database, engine, auditSvc, nil, nil)
+	uploadRoot := t.TempDir()
+	h.SetMediaDir(filepath.Join(uploadRoot, "public"))
+
+	adminUser := createTestAdminUser(ctx, t, database)
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "WebP VP8X Event", Slug: testutil.NextSlug("webp-vp8x"), Category: "safari",
+		StartsAt: time.Now().Add(-48 * time.Hour), PriceKes: 2000, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// 1. Over 40 MP (7000 x 6000 = 42 MP) VP8X WebP must be rejected.
+	tooBig := makeVP8XWebP(7000, 6000)
+	recBig := httptest.NewRecorder()
+	h.UploadEventPhotos(recBig, makeMultipartPhotoReq(t, fmt.Sprintf("/admin/events/%s/photos", ev.ID), "photos", "huge.webp", tooBig, adminUser))
+	if recBig.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 for >40MP WebP, got %d", recBig.Code)
+	}
+
+	// 2. Valid 512x256 VP8X WebP must parse exact dimensions (512, not 256 from + vs | precedence).
+	validWebP := makeVP8XWebP(512, 256)
+	recOK := httptest.NewRecorder()
+	h.UploadEventPhotos(recOK, makeMultipartPhotoReq(t, fmt.Sprintf("/admin/events/%s/photos", ev.ID), "photos", "ok.webp", validWebP, adminUser))
+	if recOK.Code != http.StatusSeeOther {
+		t.Fatalf("expected 303 for valid 512x256 WebP, got %d (%s)", recOK.Code, recOK.Body.String())
+	}
+
+	album, err := database.Queries.GetAlbumByEventIDAny(ctx, pgtype.UUID{Bytes: ev.ID, Valid: true})
+	if err != nil {
+		t.Fatalf("expected album created on first upload: %v", err)
+	}
+	photos, err := database.Queries.ListPhotosForAlbumAdmin(ctx, album.ID)
+	if err != nil || len(photos) != 1 {
+		t.Fatalf("expected 1 photo, got %d (err=%v)", len(photos), err)
+	}
+	if photos[0].Width != 512 || photos[0].Height != 256 {
+		t.Errorf("VP8X dimensions = %dx%d, want 512x256", photos[0].Width, photos[0].Height)
+	}
+	if _, err := os.Stat(filepath.Join(uploadRoot, "public", filepath.FromSlash(photos[0].FileKey))); err != nil {
+		t.Errorf("expected uploaded file under UPLOAD_DIR/public/: %v", err)
+	}
+
+	// 3. Manage Photos page resolves uploaded file_key to /media/...
+	recShow := httptest.NewRecorder()
+	h.ShowEventPhotos(recShow, withAdminCtx(httptest.NewRequest("GET", fmt.Sprintf("/admin/events/%s/photos", ev.ID), nil), adminUser))
+	if !strings.Contains(recShow.Body.String(), `src="/media/`+photos[0].FileKey+`"`) {
+		t.Errorf("expected /media/%s in ShowEventPhotos HTML", photos[0].FileKey)
 	}
 }

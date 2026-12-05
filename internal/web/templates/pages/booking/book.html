@@ -13,7 +13,7 @@
     <div class="lg:col-span-5 bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-4">
       <div class="aspect-[16/9] rounded-2xl overflow-hidden bg-primary-50">
         {{if .Data.Event.CoverKey}}
-          <img src="/static/media/{{.Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
+          <img src="{{mediaURL .Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
         {{else}}
           <div class="w-full h-full flex items-center justify-center">
             <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-30">

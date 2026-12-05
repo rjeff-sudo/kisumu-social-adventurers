@@ -12,7 +12,7 @@
         <a href="/gallery/{{.Slug}}" class="group block bg-white rounded-3xl border border-cardborder overflow-hidden shadow-sm hover:shadow-md transition">
           <div class="aspect-[4/3] bg-primary-50 relative overflow-hidden">
             {{if .CoverFileKey}}
-              <img src="/static/media/{{.CoverFileKey}}" alt="{{.Title}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+              <img src="{{mediaURL .CoverFileKey}}" alt="{{.Title}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
             {{else}}
               <div class="w-full h-full flex items-center justify-center">
                 <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-40">

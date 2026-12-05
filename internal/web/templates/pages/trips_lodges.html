@@ -45,7 +45,7 @@
           <div class="bg-white rounded-2xl border border-cardborder overflow-hidden flex flex-col h-full shadow-sm hover:shadow-md transition">
             <div class="aspect-[4/3] bg-primary-50 relative overflow-hidden">
               {{if .ImageKey}}
-                <img src="/static/media/{{.ImageKey}}" alt="{{.ImageAlt}}" class="w-full h-full object-cover">
+                <img src="{{mediaURL .ImageKey}}" alt="{{.ImageAlt}}" class="w-full h-full object-cover">
               {{else}}
                 <div class="w-full h-full flex items-center justify-center">
                   <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-40">

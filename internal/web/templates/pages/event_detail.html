@@ -13,7 +13,7 @@
       <!-- Hero Cover Image -->
       <div class="relative aspect-[16/9] rounded-3xl overflow-hidden bg-primary-50 shadow-sm border border-cardborder">
         {{if .Data.Event.CoverKey}}
-          <img src="/static/media/{{.Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
+          <img src="{{mediaURL .Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
         {{else}}
           <div class="w-full h-full flex items-center justify-center">
             <img src="/static/media/logo-adventures.png" alt="" class="h-16 w-auto opacity-30">

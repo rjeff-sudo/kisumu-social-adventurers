@@ -38,7 +38,7 @@
               <td class="px-5 py-4">
                 <div class="flex items-center gap-3">
                   {{if .ImageKey}}
-                    <img src="/static/media/{{.ImageKey}}" alt="{{.ImageAlt}}" class="w-12 h-10 object-cover rounded-lg border border-cardborder shrink-0">
+                    <img src="{{mediaURL .ImageKey}}" alt="{{.ImageAlt}}" class="w-12 h-10 object-cover rounded-lg border border-cardborder shrink-0">
                   {{else}}
                     <div class="w-12 h-10 rounded-lg bg-slate-100 border border-cardborder flex items-center justify-center text-[10px] text-muted shrink-0">No img</div>
                   {{end}}

@@ -310,7 +310,33 @@ func SecurityHeaders(isProd bool) func(http.Handler) http.Handler {
 	}
 }
 
-const csrfCookieName = "ksa_csrf"
+const (
+	csrfCookieName    = "ksa_csrf"
+	maxNormalBodySize = 1 << 20  // 1 MB for normal state-changing requests
+	maxUploadBodySize = 32 << 20 // 32 MB for authenticated admin upload routes
+)
+
+func isAdminUploadRoute(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
+	u := CurrentUser(r)
+	if u == nil || u.Role != "admin" {
+		return false
+	}
+	p := r.URL.Path
+	if strings.HasPrefix(p, "/admin/events/") && strings.HasSuffix(p, "/photos") {
+		return true
+	}
+	if p == "/admin/lodges" {
+		return true
+	}
+	if strings.HasPrefix(p, "/admin/lodges/") && !strings.HasSuffix(p, "/toggle") && !strings.HasSuffix(p, "/edit") {
+		rest := strings.TrimPrefix(p, "/admin/lodges/")
+		return rest != "" && !strings.Contains(rest, "/")
+	}
+	return false
+}
 
 func CSRF(isProd bool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
@@ -340,11 +366,31 @@ func CSRF(isProd bool) func(http.Handler) http.Handler {
 
 			ctx := context.WithValue(r.Context(), CSRFTokenKey, token)
 
-			// State-changing methods require validation
+			// State-changing methods require validation with a body size limit applied BEFORE form parsing.
 			if r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodDelete {
-				formToken := r.FormValue("csrf_token")
+				limit := int64(maxNormalBodySize)
+				if isAdminUploadRoute(r) {
+					limit = int64(maxUploadBodySize)
+				}
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+
+				formToken := r.Header.Get("X-CSRF-Token")
 				if formToken == "" {
-					formToken = r.Header.Get("X-CSRF-Token")
+					ct := strings.ToLower(r.Header.Get("Content-Type"))
+					var parseErr error
+					if strings.HasPrefix(ct, "multipart/form-data") {
+						parseErr = r.ParseMultipartForm(limit)
+					} else {
+						parseErr = r.ParseForm()
+					}
+					if parseErr != nil {
+						var maxErr *http.MaxBytesError
+						if errors.As(parseErr, &maxErr) {
+							http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+							return
+						}
+					}
+					formToken = r.FormValue("csrf_token")
 				}
 				if formToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(formToken)) != 1 {
 					http.Error(w, "Invalid or missing CSRF token", http.StatusForbidden)

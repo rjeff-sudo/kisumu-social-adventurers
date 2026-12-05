@@ -117,7 +117,9 @@ func main() {
 		staticDir = filepath.Join("..", staticDir)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
-	adminHandler.SetMediaDir(filepath.Join(staticDir, "media"))
+	publicUploadDir := filepath.Join(cfg.UploadDir, "public")
+	adminHandler.SetMediaDir(publicUploadDir)
+	mux.Handle("GET /media/", http.StripPrefix("/media/", httpx.SafeMediaHandler(publicUploadDir)))
 
 	// Public Pages
 	mux.HandleFunc("GET /{$}", eventsHandler.Home)
