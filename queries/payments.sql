@@ -192,6 +192,19 @@ INSERT INTO stk_push_attempts (phone, booking_id, user_id, created_at)
 VALUES ($1, $2, $3, $4)
 RETURNING *;
 
+-- name: DeleteSTKPushAttemptByID :exec
+DELETE FROM stk_push_attempts WHERE id = $1;
+
+-- name: MarkPaymentTokenUnavailable :one
+UPDATE payments
+SET status = 'failed',
+    result_code = 'STK_UNAVAILABLE',
+    result_desc = $2,
+    completed_at = now(),
+    updated_at = now()
+WHERE id = $1
+RETURNING *;
+
 -- name: CountRecentSTKPushAttemptsForPhone :one
 SELECT COUNT(*)::bigint AS attempt_count,
        COALESCE(MIN(created_at), '1970-01-01T00:00:00Z'::timestamptz)::timestamptz AS earliest_attempt_at
@@ -206,7 +219,7 @@ SELECT COUNT(*)::bigint AS failure_count,
 FROM payments
 WHERE booking_id = $1
   AND status IN ('failed', 'cancelled')
-  AND (result_code IS NULL OR result_code <> '4999')
+  AND (result_code IS NULL OR result_code NOT IN ('4999', 'STK_UNAVAILABLE'))
   AND COALESCE(completed_at, updated_at) > $2;
 
 -- name: OverrideSTKPushAttemptsForBooking :exec

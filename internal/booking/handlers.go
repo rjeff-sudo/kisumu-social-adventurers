@@ -652,6 +652,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	// Locking the booking row serializes concurrent attempts and catches unresolved flagged payments
 	// before inserting; `payments_one_live_per_booking` also guards initiated/pending duplicates.
 	var payment gen.Payment
+	var attemptID int64
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
 		lockedBooking, err := q.GetBookingForUpdate(r.Context(), booking.ID)
 		if err != nil {
@@ -719,14 +720,16 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		if err := q.AcquirePhoneSTKLock(r.Context(), normPhone); err != nil {
 			return fmt.Errorf("acquire phone stk lock: %w", err)
 		}
-		if _, err := q.RecordSTKPushAttempt(r.Context(), gen.RecordSTKPushAttemptParams{
+		attemptRow, err := q.RecordSTKPushAttempt(r.Context(), gen.RecordSTKPushAttemptParams{
 			Phone:     normPhone,
 			BookingID: lockedBooking.ID,
 			UserID:    user.ID,
 			CreatedAt: txNow,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("record stk push attempt: %w", err)
 		}
+		attemptID = attemptRow.ID
 		if !isDeadlineGrace {
 			phoneStats, err := q.CountRecentSTKPushAttemptsForPhone(r.Context(), gen.CountRecentSTKPushAttemptsForPhoneParams{
 				Phone:     normPhone,
@@ -842,26 +845,29 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 
 		if errors.Is(err, payments.ErrTokenUnavailable) {
 			reason := "Could not reach M-Pesa to start the payment"
-			if _, dbErr := h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
-				ID:         payment.ID,
-				Status:     "failed",
-				ResultDesc: &reason,
-			}); dbErr != nil {
-				slog.ErrorContext(r.Context(), "failed to mark payment failed after token unavailable",
-					"error", dbErr,
-					"payment_id", payment.ID,
-					"request_id", reqID,
-				)
-			}
-			if _, logErr := h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
-				PaymentID:  payment.ID,
-				FromStatus: &payment.Status,
-				ToStatus:   "failed",
-				Source:     "request",
-				Detail:     jsonDetail(reason),
-			}); logErr != nil {
-				slog.ErrorContext(r.Context(), "failed to log token unavailable payment event",
-					"error", logErr,
+			if txErr := h.db.WithTx(r.Context(), func(q *gen.Queries, _ pgx.Tx) error {
+				if _, dbErr := q.MarkPaymentTokenUnavailable(r.Context(), gen.MarkPaymentTokenUnavailableParams{
+					ID:         payment.ID,
+					ResultDesc: &reason,
+				}); dbErr != nil {
+					return dbErr
+				}
+				if attemptID > 0 {
+					if delErr := q.DeleteSTKPushAttemptByID(r.Context(), attemptID); delErr != nil {
+						return delErr
+					}
+				}
+				_, logErr := q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+					PaymentID:  payment.ID,
+					FromStatus: &payment.Status,
+					ToStatus:   "failed",
+					Source:     "request",
+					Detail:     jsonDetail(reason),
+				})
+				return logErr
+			}); txErr != nil {
+				slog.ErrorContext(r.Context(), "failed to record token unavailable state",
+					"error", txErr,
 					"payment_id", payment.ID,
 					"request_id", reqID,
 				)
