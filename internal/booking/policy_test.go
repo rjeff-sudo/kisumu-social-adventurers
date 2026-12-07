@@ -313,27 +313,28 @@ func TestPolicyRender_DisabledAndReEnabled(t *testing.T) {
 		t.Errorf("expected WhatsApp button to use 254714434805 instead of placeholder 254712345678")
 	}
 
-	// 2. Event detail page: no old refund tiers, shows no-refund policy + phone
+	// 2. Event detail page: no cancellation/refund policy box
 	recEvent := httptest.NewRecorder()
 	eventsHandler.EventDetail(recEvent, httptest.NewRequest("GET", "/events/"+ev.Slug, nil))
 	assertNoTemplateError(t, "event_detail", recEvent)
 	eventBody := recEvent.Body.String()
-	if strings.Contains(eventBody, "Notice given 48+ hours before event") || strings.Contains(eventBody, "Full 100% Refund") {
-		t.Errorf("event detail page still shows old refund tiers")
-	}
-	if !strings.Contains(eventBody, "All payments are non-refundable") || !strings.Contains(eventBody, "0714 434 805") {
-		t.Errorf("event detail page missing no-refund policy or phone")
+	if strings.Contains(strings.ToLower(eventBody), "refund") || strings.Contains(strings.ToLower(eventBody), "non-refundable") {
+		t.Errorf("event detail page must not contain refund or non-refundable wording")
 	}
 
-	// 3. Support page: updated policy + phone
+	// 3. Support page: link card to /terms + Contact KSA Admin with phone, no non-refundable text
 	recSupport := httptest.NewRecorder()
 	supportHandler.Support(recSupport, httptest.NewRequest("GET", "/support", nil))
 	assertNoTemplateError(t, "support", recSupport)
-	if !strings.Contains(recSupport.Body.String(), "All payments are non-refundable") || !strings.Contains(recSupport.Body.String(), "0714 434 805") {
-		t.Errorf("support page missing no-refund policy or phone")
+	supportBody := recSupport.Body.String()
+	if !strings.Contains(supportBody, "Booking, cancellation &amp; refunds: see our Terms &amp; Conditions") || !strings.Contains(supportBody, "0714 434 805") {
+		t.Errorf("support page missing Terms link card or support phone")
+	}
+	if strings.Contains(strings.ToLower(supportBody), "non-refundable") {
+		t.Errorf("support page must not contain non-refundable wording")
 	}
 
-	// 4. Member account page when disabled: no cancel button, no wallet, shows contact admin + phone
+	// 4. Member account page when disabled: no cancel button, no wallet, shows neutral contact admin + phone (no refund wording)
 	setPolicySetting(t, ctx, database, "member_cancellation_enabled", "false")
 	setPolicySetting(t, ctx, database, "carry_forward_enabled", "false")
 	recAccOff := httptest.NewRecorder()
@@ -346,8 +347,11 @@ func TestPolicyRender_DisabledAndReEnabled(t *testing.T) {
 	if strings.Contains(accOffBody, "KSA Carry-Forward Wallet") {
 		t.Errorf("account page must not show credit wallet when carry_forward_enabled=false")
 	}
-	if !strings.Contains(accOffBody, "Need help or a refund? Contact admin") || !strings.Contains(accOffBody, "0714 434 805") {
-		t.Errorf("account page missing contact admin message with phone")
+	if !strings.Contains(accOffBody, "Need help with a booking? Contact admin") || !strings.Contains(accOffBody, "0714 434 805") {
+		t.Errorf("account page missing neutral contact admin message with phone")
+	}
+	if strings.Contains(strings.ToLower(accOffBody), "refund") {
+		t.Errorf("account page must not contain refund wording")
 	}
 
 	// 5. Member account page when both enabled: shows cancel button AND wallet
@@ -362,5 +366,121 @@ func TestPolicyRender_DisabledAndReEnabled(t *testing.T) {
 	}
 	if !strings.Contains(accOnBody, "KSA Carry-Forward Wallet") {
 		t.Errorf("account page should show credit wallet when carry_forward_enabled=true")
+	}
+}
+
+
+func TestRefundWording_OnlyInTerms_BookAndPayAndFooter(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	setPolicySetting(t, ctx, database, "support_phone", "254714434805")
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("refword"), PasswordHash: "hash", FullName: "Word Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Lake Walk", Slug: testutil.NextSlug("lake-walk"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 2000, Capacity: 20, Status: "published", AllowInstalments: true,
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// Book page: no "refund" or "non-refundable", checkbox links to /terms, footer links to /terms
+	recBook := httptest.NewRecorder()
+	bookingHandler.ShowBookingForm(recBook, withMemberCtx(httptest.NewRequest("GET", "/book/"+ev.Slug, nil), u))
+	assertNoTemplateError(t, "book", recBook)
+	bookBody := recBook.Body.String()
+	if strings.Contains(strings.ToLower(bookBody), "refund") || strings.Contains(strings.ToLower(bookBody), "non-refundable") {
+		t.Errorf("book page must not contain refund or non-refundable wording")
+	}
+	if !strings.Contains(bookBody, `href="/terms"`) {
+		t.Errorf("book page must link to /terms")
+	}
+
+	// Pay page (instalment): no "refund" or "non-refundable"
+	ref := testutil.NextBookingRef()
+	_, err = database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: u.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 2000, TotalKes: 2000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:      "instalment", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	recPay := httptest.NewRecorder()
+	bookingHandler.ShowPaymentPage(recPay, withMemberCtx(httptest.NewRequest("GET", "/pay/"+ref, nil), u))
+	assertNoTemplateError(t, "pay", recPay)
+	payBody := recPay.Body.String()
+	if strings.Contains(strings.ToLower(payBody), "refund") || strings.Contains(strings.ToLower(payBody), "non-refundable") {
+		t.Errorf("pay page must not contain refund or non-refundable wording")
+	}
+}
+
+
+func TestAgeBannerRemoved_And_BookingAgreementKeeps20(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("age20"), PasswordHash: "hash", FullName: "Age Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Age Rule Event", Slug: testutil.NextSlug("age-rule"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	recHome := httptest.NewRecorder()
+	eventsHandler.Home(recHome, httptest.NewRequest("GET", "/", nil))
+	assertNoTemplateError(t, "home", recHome)
+
+	recEvents := httptest.NewRecorder()
+	eventsHandler.ListEvents(recEvents, httptest.NewRequest("GET", "/events", nil))
+	assertNoTemplateError(t, "events", recEvents)
+
+	recBook := httptest.NewRecorder()
+	bookingHandler.ShowBookingForm(recBook, withMemberCtx(httptest.NewRequest("GET", "/book/"+ev.Slug, nil), u))
+	assertNoTemplateError(t, "book", recBook)
+
+	for _, page := range []struct {
+		name string
+		body string
+	}{
+		{"home", recHome.Body.String()},
+		{"events", recEvents.Body.String()},
+		{"book", recBook.Body.String()},
+	} {
+		if strings.Contains(page.body, "age-notice-banner") || strings.Contains(page.body, "aged 20 and above") {
+			t.Errorf("%s page must not contain top age banner", page.name)
+		}
+	}
+
+	if !strings.Contains(recBook.Body.String(), "confirm I am 20 or older") {
+		t.Errorf("book page agreement must still mention 20")
 	}
 }

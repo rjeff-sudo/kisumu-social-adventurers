@@ -5,7 +5,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
@@ -43,6 +47,7 @@ func (h *Handler) Home(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load events", http.StatusInternalServerError)
 		return
 	}
+	upcoming = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, upcoming)
 
 	var nextEvent *gen.Event
 	var featured []gen.Event
@@ -85,6 +90,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load events", http.StatusInternalServerError)
 		return
 	}
+	allEvents = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, allEvents)
 
 	var filtered []gen.Event
 	for _, e := range allEvents {
@@ -101,6 +107,17 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		filtered = append(filtered, e)
 	}
 
+	eventAlbums := make(map[string]string)
+	if showPast {
+		if rows, aErr := h.q.ListEventAlbumSlugs(r.Context()); aErr == nil {
+			for _, row := range rows {
+				if row.EventID.Valid {
+					eventAlbums[uuid.UUID(row.EventID.Bytes).String()] = row.Slug
+				}
+			}
+		}
+	}
+
 	h.engine.Render(w, r, "events", web.PageData{
 		Title:     "Events & Social Trips | Kisumu Social Adventures",
 		ActiveNav: "events",
@@ -110,6 +127,7 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 			"Category":         category,
 			"Query":            query,
 			"CountdownEnabled": h.isCountdownEnabled(r),
+			"EventAlbums":      eventAlbums,
 		},
 	})
 }
@@ -142,6 +160,14 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.q, event)
+
+	photoAlbumSlug := ""
+	if db.HasEventStarted(event, time.Now()) {
+		if album, aErr := h.q.GetPublishedAlbumByEventID(r.Context(), pgtype.UUID{Bytes: event.ID, Valid: true}); aErr == nil && album.PhotoCount > 0 {
+			photoAlbumSlug = album.Slug
+		}
+	}
 
 	h.engine.Render(w, r, "event_detail", web.PageData{
 		Title:     event.Title + " | Kisumu Social Adventures",
@@ -150,6 +176,7 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 			"Event":            event,
 			"CountdownEnabled": h.isCountdownEnabled(r),
 			"HoldMinutes":      h.readHoldMinutes(r),
+			"PhotoAlbumSlug":   photoAlbumSlug,
 		},
 	})
 }
@@ -160,6 +187,7 @@ func (h *Handler) TripsAndLodges(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Failed to load trips", http.StatusInternalServerError)
 		return
 	}
+	trips = db.AdjustEventsSeatsHeldForExpired(r.Context(), h.q, trips)
 
 	lodges, err := h.q.ListActiveLodges(r.Context())
 	if err != nil {

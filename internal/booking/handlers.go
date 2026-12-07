@@ -256,6 +256,7 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 		h.renderBookingLookupFailure(w, r, err, slug)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, event)
 
 	user := auth.CurrentUser(r)
 	if user == nil {
@@ -268,13 +269,16 @@ func (h *Handler) ShowBookingForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	seatsLeft := event.Capacity - event.SeatsHeld
-	if seatsLeft <= 0 {
-		h.engine.Render(w, r, "booking/sold_out", web.PageData{
-			Title:     "Event Sold Out | Kisumu Social Adventures",
-			ActiveNav: "events",
-			Data:      map[string]any{"Event": event},
-		})
+	if closed, reason := db.EventClosedStatus(event, time.Now()); closed {
+		if reason == "sold_out" {
+			h.engine.Render(w, r, "booking/sold_out", web.PageData{
+				Title:     "Event Sold Out | Kisumu Social Adventures",
+				ActiveNav: "events",
+				Data:      map[string]any{"Event": event},
+			})
+			return
+		}
+		h.engine.RenderError(w, r, http.StatusBadRequest, "Booking Closed", ErrEventPast.Error())
 		return
 	}
 
@@ -355,9 +359,15 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 		h.renderBookingLookupFailure(w, r, err, slug)
 		return
 	}
+	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, event)
 
 	if pendingRef, hasPending := h.hasLivePendingBooking(r.Context(), user.ID, event.ID); hasPending {
 		http.Redirect(w, r, "/pay/"+pendingRef, http.StatusSeeOther)
+		return
+	}
+
+	if closed, reason := db.EventClosedStatus(event, time.Now()); closed && reason != "sold_out" {
+		h.engine.RenderError(w, r, http.StatusBadRequest, "Booking Closed", ErrEventPast.Error())
 		return
 	}
 

@@ -90,12 +90,49 @@ FROM event_staff es
 JOIN users u ON es.user_id = u.id
 WHERE es.event_id = $1;
 
+-- name: ListStaffEventAssignments :many
+SELECT es.user_id, es.event_id, e.title AS event_title, e.starts_at, e.ends_at, e.status AS event_status
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+ORDER BY e.starts_at ASC;
+
+-- name: ListPublishedNotEndedEvents :many
+SELECT * FROM events
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC;
+
+-- name: DeleteAllEventStaffForUser :exec
+DELETE FROM event_staff WHERE user_id = $1;
+
+-- name: CountStaffByEvent :many
+SELECT event_id, COUNT(*)::int AS staff_count
+FROM event_staff
+GROUP BY event_id;
+
 -- name: ListEventsForStaff :many
 SELECT e.*
 FROM event_staff es
 JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1 AND e.status = 'published'
 ORDER BY e.starts_at DESC;
+
+-- name: ListActiveScannerEventsAdmin :many
+SELECT * FROM events
+WHERE status = 'published'
+  AND starts_at <= now() + interval '12 hours'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+ORDER BY starts_at ASC;
+
+-- name: ListActiveScannerEventsStaff :many
+SELECT e.*
+FROM event_staff es
+JOIN events e ON es.event_id = e.id
+WHERE es.user_id = $1
+  AND e.status = 'published'
+  AND e.starts_at <= now() + interval '12 hours'
+  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') >= now()
+ORDER BY e.starts_at ASC;
 
 -- name: GetEventForUpdate :one
 SELECT * FROM events WHERE id = $1 FOR UPDATE;
@@ -116,3 +153,15 @@ UPDATE events
        updated_at = now()
  WHERE id = $1
  RETURNING *;
+
+-- name: ListExpiredUnblockedHeldSeatsByEvent :many
+SELECT b.event_id, COALESCE(SUM(b.seats), 0)::int AS seats
+  FROM bookings b
+ WHERE b.status = 'pending_payment'
+   AND b.expires_at < now()
+   AND NOT EXISTS (
+     SELECT 1 FROM payments p
+      WHERE p.booking_id = b.id
+        AND p.status IN ('initiated', 'pending', 'flagged')
+   )
+ GROUP BY b.event_id;

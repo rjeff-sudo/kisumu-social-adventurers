@@ -19,6 +19,8 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/notify"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/tickets"
 )
 
 func main() {
@@ -40,6 +42,10 @@ func main() {
 			printUsage()
 			os.Exit(1)
 		}
+	case "email-preview":
+		handleEmailPreview(os.Args[2:])
+	case "ticket-preview":
+		handleTicketPreview(os.Args[2:])
 	case "help", "-h", "--help":
 		printUsage()
 	default:
@@ -61,7 +67,82 @@ Commands:
     --name        Admin full name (default: "System Administrator")
     --phone       Admin phone number (optional, e.g. 0712345678)
     --force       Force creation even if an active admin already exists
+  ksa email-preview --out /tmp/ksa-email.html   (dev-only: writes booking_confirmed HTML preview)
+  ksa ticket-preview --out /tmp/ksa-ticket.png (dev-only: writes sample ticket PNG)
 `)
+}
+
+func handleEmailPreview(args []string) {
+	fs := flag.NewFlagSet("email-preview", flag.ExitOnError)
+	outPath := fs.String("out", "booking-confirmed-preview.html", "Output HTML file path")
+	_ = fs.Parse(args)
+
+	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
+		log.Fatal("email-preview is disabled when APP_ENV=production")
+	}
+
+	_, _, htmlBody, err := notify.RenderBookingConfirmedEmailForPreview(map[string]any{
+		"reference":     "KSA-W9MKLV",
+		"event_title":   "Dunga Sunset Cruise",
+		"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+		"venue":         "Kisumu",
+		"meeting_point": "Dunga Pier Main Gate",
+		"holder_name":   "Austine Tester",
+		"support_phone": "0714 434 805",
+		"seats":         2,
+		"total_kes":     3998,
+		"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
+		"tickets": []map[string]any{
+			{"seat_no": 1, "code": "PREVIEW_SAMPLE_CODE_1"},
+			{"seat_no": 2, "code": "PREVIEW_SAMPLE_CODE_2"},
+		},
+	})
+	if err != nil {
+		log.Fatalf("render preview: %v", err)
+	}
+	if err := os.WriteFile(*outPath, []byte(htmlBody), 0o644); err != nil {
+		log.Fatalf("write %s: %v", *outPath, err)
+	}
+	fmt.Printf("Wrote dev email preview to %s\n", *outPath)
+}
+
+func handleTicketPreview(args []string) {
+	fs := flag.NewFlagSet("ticket-preview", flag.ExitOnError)
+	outPath := fs.String("out", "ticket-preview.png", "Output PNG file path")
+	_ = fs.Parse(args)
+
+	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
+		log.Fatal("ticket-preview is disabled when APP_ENV=production")
+	}
+
+	loc, _ := time.LoadLocation("Africa/Nairobi")
+	start := time.Date(2026, 9, 26, 19, 0, 0, 0, loc)
+	end := time.Date(2026, 9, 27, 9, 0, 0, 0, loc)
+	pngBytes, err := tickets.RenderTicketPNG(tickets.TicketPNGData{
+		Reference:     "KSA-1401-QH",
+		SeatNo:        1,
+		TotalSeats:    1,
+		EventTitle:    "Kisumu Night Out",
+		StartsAt:      start,
+		EndsAt:        &end,
+		Venue:         "Private Own Compound Near The Lake",
+		MeetingPoint:  "Dunga Hill Camp Main Gate",
+		HolderName:    "Austine KSA",
+		UnitPriceKes:  1999,
+		TotalKes:      1999,
+		PaidKes:       1999,
+		StatusLabel:   "PAID - VALID",
+		QRCodeContent: "KSA-PREVIEW-QR-001",
+		PurchasedAt:   time.Date(2026, 9, 17, 12, 0, 0, 0, loc),
+		SupportPhone:  "0714 434 805",
+	})
+	if err != nil {
+		log.Fatalf("render ticket preview: %v", err)
+	}
+	if err := os.WriteFile(*outPath, pngBytes, 0o644); err != nil {
+		log.Fatalf("write ticket preview: %v", err)
+	}
+	fmt.Printf("Wrote dev ticket preview to %s\n", *outPath)
 }
 
 func handleAdminCreate(args []string) {

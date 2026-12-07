@@ -12,7 +12,7 @@
         <a href="/gallery/{{.Slug}}" class="group block bg-white rounded-3xl border border-cardborder overflow-hidden shadow-sm hover:shadow-md transition">
           <div class="aspect-[4/3] bg-primary-50 relative overflow-hidden">
             {{if .CoverFileKey}}
-              <img src="/static/media/{{.CoverFileKey}}" alt="{{.Title}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
+              <img src="{{mediaURL .CoverFileKey}}" alt="{{.Title}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300">
             {{else}}
               <div class="w-full h-full flex items-center justify-center">
                 <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-40">
@@ -25,6 +25,9 @@
           </div>
 
           <div class="p-6">
+            {{if .EventTitle}}
+              <span class="text-[11px] font-bold uppercase tracking-wider text-primary-700 block mb-0.5">{{.EventTitle}}</span>
+            {{end}}
             <span class="text-xs font-semibold text-muted block mb-1">{{formatDateShort .AlbumDate}}</span>
             <h3 class="font-outfit font-bold text-xl text-ink group-hover:text-primary-700 transition leading-snug">
               {{.Title}}

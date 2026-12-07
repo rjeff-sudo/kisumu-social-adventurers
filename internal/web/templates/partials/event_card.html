@@ -3,7 +3,7 @@
   <!-- Card Image (4:3) -->
   <div class="relative aspect-[4/3] bg-primary-50 overflow-hidden">
     {{if .CoverKey}}
-      <img src="/static/media/{{.CoverKey}}" alt="{{.CoverAlt}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">
+      <img src="{{mediaURL .CoverKey}}" alt="{{.CoverAlt}}" class="w-full h-full object-cover group-hover:scale-105 transition duration-300" loading="lazy">
     {{else}}
       <div class="w-full h-full flex items-center justify-center bg-primary-50">
         <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-40">
@@ -18,7 +18,11 @@
     <!-- Status Badge -->
     <div class="absolute top-3 left-3">
       {{$seatsLeft := sub .Capacity .SeatsHeld}}
-      {{if le $seatsLeft 0}}
+      {{if eq .Status "cancelled"}}
+        <span class="bg-rose-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Cancelled</span>
+      {{else if isEventStarted .}}
+        <span class="bg-slate-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Closed</span>
+      {{else if le $seatsLeft 0}}
         <span class="bg-ink text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Sold out</span>
       {{else if le $seatsLeft 5}}
         <span class="bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
@@ -52,8 +56,8 @@
         </div>
       </div>
 
-      <!-- Live Countdown Pill (if enabled & active) -->
-      {{if and .ShowCountdown (ne .Status "cancelled") (ne .Status "postponed")}}
+      <!-- Live Countdown Pill (if enabled & open) -->
+      {{if and .ShowCountdown (not (isEventClosed .))}}
         <div class="mt-2 text-[11px] font-bold text-amber-900 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/80 inline-flex items-center gap-1.5 event-card-countdown" data-starts="{{.StartsAt.Format "2006-01-02T15:04:05Z07:00"}}">
           <svg class="w-3.5 h-3.5 animate-spin shrink-0 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
           <span class="card-cd-text">Starts {{formatDate .StartsAt}}</span>

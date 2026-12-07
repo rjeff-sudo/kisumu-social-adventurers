@@ -42,6 +42,12 @@ SELECT * FROM lodges ORDER BY sort_order ASC, name ASC;
 -- name: GetLodgeByID :one
 SELECT * FROM lodges WHERE id = $1;
 
+-- name: GetLodgeBySlug :one
+SELECT * FROM lodges WHERE slug = $1;
+
+-- name: ToggleLodgeActive :one
+UPDATE lodges SET is_active = NOT is_active WHERE id = $1 RETURNING *;
+
 -- name: CreateLodge :one
 INSERT INTO lodges (
   slug, name, location, description, amenities, price_from_kes,
@@ -65,11 +71,29 @@ DELETE FROM lodges WHERE id = $1;
 
 -- name: ListPublishedAlbums :many
 SELECT a.*, p.file_key as cover_file_key, p.alt_text as cover_alt,
+       COALESCE(e.title, '')::text as event_title,
        (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
 FROM albums a
 LEFT JOIN photos p ON a.cover_photo_id = p.id
+LEFT JOIN events e ON a.event_id = e.id
 WHERE a.is_published = true
 ORDER BY a.album_date DESC;
+
+-- name: GetPublishedAlbumByEventID :one
+SELECT a.*,
+       (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
+FROM albums a
+WHERE a.event_id = $1 AND a.is_published = true
+ORDER BY a.created_at DESC
+LIMIT 1;
+
+-- name: ListEventAlbumSlugs :many
+SELECT DISTINCT ON (a.event_id) a.event_id, a.slug
+FROM albums a
+WHERE a.event_id IS NOT NULL
+  AND a.is_published = true
+  AND EXISTS (SELECT 1 FROM photos p WHERE p.album_id = a.id AND p.is_hidden = false)
+ORDER BY a.event_id, a.created_at DESC;
 
 -- name: GetAlbumBySlug :one
 SELECT * FROM albums WHERE slug = $1 AND is_published = true;
@@ -81,6 +105,23 @@ SELECT * FROM albums WHERE id = $1;
 SELECT * FROM photos
 WHERE album_id = $1 AND is_hidden = false
 ORDER BY sort_order ASC, created_at ASC;
+
+-- name: GetAlbumByEventIDAny :one
+SELECT * FROM albums
+WHERE event_id = $1
+ORDER BY created_at ASC
+LIMIT 1;
+
+-- name: ListPhotosForAlbumAdmin :many
+SELECT * FROM photos
+WHERE album_id = $1
+ORDER BY sort_order ASC, created_at ASC;
+
+-- name: GetPhotoByID :one
+SELECT * FROM photos WHERE id = $1;
+
+-- name: DeletePhotoByID :exec
+DELETE FROM photos WHERE id = $1 AND album_id = $2;
 
 -- name: CreateAlbum :one
 INSERT INTO albums (slug, title, album_date, event_id, is_published)

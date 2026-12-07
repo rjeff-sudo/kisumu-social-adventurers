@@ -334,6 +334,51 @@ func (q *Queries) InvalidateUserAuthTokens(ctx context.Context, arg InvalidateUs
 	return err
 }
 
+const listStaffUsers = `-- name: ListStaffUsers :many
+SELECT id, full_name, email, phone, is_active, email_verified_at, created_at
+FROM users
+WHERE role = 'staff'
+ORDER BY full_name ASC, email ASC
+`
+
+type ListStaffUsersRow struct {
+	ID              uuid.UUID
+	FullName        string
+	Email           string
+	Phone           *string
+	IsActive        bool
+	EmailVerifiedAt pgtype.Timestamptz
+	CreatedAt       time.Time
+}
+
+func (q *Queries) ListStaffUsers(ctx context.Context) ([]ListStaffUsersRow, error) {
+	rows, err := q.db.Query(ctx, listStaffUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListStaffUsersRow
+	for rows.Next() {
+		var i ListStaffUsersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FullName,
+			&i.Email,
+			&i.Phone,
+			&i.IsActive,
+			&i.EmailVerifiedAt,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const markAuthTokenUsed = `-- name: MarkAuthTokenUsed :exec
 UPDATE auth_tokens SET used_at = now() WHERE id = $1
 `

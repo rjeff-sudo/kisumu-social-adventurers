@@ -45,7 +45,7 @@
           <div class="bg-white rounded-2xl border border-cardborder overflow-hidden flex flex-col h-full shadow-sm hover:shadow-md transition">
             <div class="aspect-[4/3] bg-primary-50 relative overflow-hidden">
               {{if .ImageKey}}
-                <img src="/static/media/{{.ImageKey}}" alt="{{.ImageAlt}}" class="w-full h-full object-cover">
+                <img src="{{mediaURL .ImageKey}}" alt="{{.ImageAlt}}" class="w-full h-full object-cover">
               {{else}}
                 <div class="w-full h-full flex items-center justify-center">
                   <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-40">
@@ -71,12 +71,19 @@
               </div>
 
               <div class="pt-3 border-t border-slate-100 flex items-center gap-2">
-                <a href="https://wa.me/254712345678?text=Hi%20Kisumu%20Social%20Adventures%2C%20I%20would%20like%20to%20enquire%20about%20{{.Name}}" target="_blank" rel="noopener" class="w-1/2 text-center py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition">
-                  WhatsApp
-                </a>
-                <a href="/support" class="w-1/2 text-center py-2.5 rounded-xl border border-cardborder text-ink hover:bg-slate-50 font-semibold text-xs transition">
-                  Enquire
-                </a>
+                {{$waPhone := waPhoneDigits $.SupportPhone}}
+                {{if $waPhone}}
+                  <a href="https://wa.me/{{$waPhone}}?text=Hi%20Kisumu%20Social%20Adventures%2C%20I%20would%20like%20to%20enquire%20about%20{{urlquery .Name}}" target="_blank" rel="noopener" class="w-1/2 text-center py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-semibold text-xs transition">
+                    WhatsApp
+                  </a>
+                  <a href="/support" class="w-1/2 text-center py-2.5 rounded-xl border border-cardborder text-ink hover:bg-slate-50 font-semibold text-xs transition">
+                    Enquire
+                  </a>
+                {{else}}
+                  <a href="/support" class="w-full text-center py-2.5 rounded-xl border border-cardborder text-ink hover:bg-slate-50 font-semibold text-xs transition">
+                    Enquire
+                  </a>
+                {{end}}
               </div>
             </div>
           </div>

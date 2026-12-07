@@ -74,7 +74,7 @@
     <!-- Instalment Notice -->
     {{if .Data.IsInstalment}}
       <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900 text-left space-y-1">
-        <p><strong>Lipa Mdogo Mdogo Policy:</strong> Your slot is held once the deposit is paid. Official tickets & check-in QR codes are issued <em>only upon full payment</em>. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your slot is forfeited—contact KSA admin{{if $.SupportPhone}} on <strong>{{formatSupportPhone $.SupportPhone}}</strong>{{end}} quoting your booking reference.</p>
+        <p>Your slot is held once the deposit is paid. Official tickets &amp; check-in QR codes are issued upon full payment{{if .Data.Booking.BalanceDueAt.Valid}} (balance due {{formatDate .Data.Booking.BalanceDueAt.Time}}){{end}}.</p>
       </div>
     {{end}}
 

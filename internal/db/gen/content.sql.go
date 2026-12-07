@@ -443,6 +443,20 @@ func (q *Queries) DeletePhoto(ctx context.Context, id uuid.UUID) error {
 	return err
 }
 
+const deletePhotoByID = `-- name: DeletePhotoByID :exec
+DELETE FROM photos WHERE id = $1 AND album_id = $2
+`
+
+type DeletePhotoByIDParams struct {
+	ID      uuid.UUID
+	AlbumID uuid.UUID
+}
+
+func (q *Queries) DeletePhotoByID(ctx context.Context, arg DeletePhotoByIDParams) error {
+	_, err := q.db.Exec(ctx, deletePhotoByID, arg.ID, arg.AlbumID)
+	return err
+}
+
 const fetchDueNotifications = `-- name: FetchDueNotifications :many
 SELECT id, kind, channel, user_id, to_address, payload, status, attempts, next_attempt_at, last_error, dedupe_key, sent_at, created_at FROM notifications
 WHERE status IN ('queued','failed') AND next_attempt_at <= now()
@@ -515,6 +529,30 @@ func (q *Queries) FindMatchingPaymentForIssue(ctx context.Context, mpesaReceipt 
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.CompletedAt,
+	)
+	return i, err
+}
+
+const getAlbumByEventIDAny = `-- name: GetAlbumByEventIDAny :one
+SELECT id, slug, title, album_date, event_id, cover_photo_id, is_published, created_at, updated_at FROM albums
+WHERE event_id = $1
+ORDER BY created_at ASC
+LIMIT 1
+`
+
+func (q *Queries) GetAlbumByEventIDAny(ctx context.Context, eventID pgtype.UUID) (Album, error) {
+	row := q.db.QueryRow(ctx, getAlbumByEventIDAny, eventID)
+	var i Album
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.AlbumDate,
+		&i.EventID,
+		&i.CoverPhotoID,
+		&i.IsPublished,
+		&i.CreatedAt,
+		&i.UpdatedAt,
 	)
 	return i, err
 }
@@ -605,6 +643,58 @@ func (q *Queries) GetLodgeByID(ctx context.Context, id uuid.UUID) (Lodge, error)
 	return i, err
 }
 
+const getLodgeBySlug = `-- name: GetLodgeBySlug :one
+SELECT id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at FROM lodges WHERE slug = $1
+`
+
+func (q *Queries) GetLodgeBySlug(ctx context.Context, slug string) (Lodge, error) {
+	row := q.db.QueryRow(ctx, getLodgeBySlug, slug)
+	var i Lodge
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Location,
+		&i.Description,
+		&i.Amenities,
+		&i.PriceFromKes,
+		&i.ImageKey,
+		&i.ImageAlt,
+		&i.FocalX,
+		&i.FocalY,
+		&i.IsFeatured,
+		&i.IsActive,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getPhotoByID = `-- name: GetPhotoByID :one
+SELECT id, album_id, file_key, width, height, alt_text, focal_x, focal_y, sort_order, is_hidden, uploaded_by, created_at FROM photos WHERE id = $1
+`
+
+func (q *Queries) GetPhotoByID(ctx context.Context, id uuid.UUID) (Photo, error) {
+	row := q.db.QueryRow(ctx, getPhotoByID, id)
+	var i Photo
+	err := row.Scan(
+		&i.ID,
+		&i.AlbumID,
+		&i.FileKey,
+		&i.Width,
+		&i.Height,
+		&i.AltText,
+		&i.FocalX,
+		&i.FocalY,
+		&i.SortOrder,
+		&i.IsHidden,
+		&i.UploadedBy,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
 const getPromoByCode = `-- name: GetPromoByCode :one
 SELECT id, code, kind, value, event_id, valid_from, valid_to, max_uses, used_count, is_active, note, created_by, created_at FROM promo_codes
 WHERE code = $1 AND is_active = true
@@ -630,6 +720,46 @@ func (q *Queries) GetPromoByCode(ctx context.Context, code string) (PromoCode, e
 		&i.Note,
 		&i.CreatedBy,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const getPublishedAlbumByEventID = `-- name: GetPublishedAlbumByEventID :one
+SELECT a.id, a.slug, a.title, a.album_date, a.event_id, a.cover_photo_id, a.is_published, a.created_at, a.updated_at,
+       (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
+FROM albums a
+WHERE a.event_id = $1 AND a.is_published = true
+ORDER BY a.created_at DESC
+LIMIT 1
+`
+
+type GetPublishedAlbumByEventIDRow struct {
+	ID           uuid.UUID
+	Slug         string
+	Title        string
+	AlbumDate    pgtype.Date
+	EventID      pgtype.UUID
+	CoverPhotoID pgtype.UUID
+	IsPublished  bool
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
+	PhotoCount   int64
+}
+
+func (q *Queries) GetPublishedAlbumByEventID(ctx context.Context, eventID pgtype.UUID) (GetPublishedAlbumByEventIDRow, error) {
+	row := q.db.QueryRow(ctx, getPublishedAlbumByEventID, eventID)
+	var i GetPublishedAlbumByEventIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Title,
+		&i.AlbumDate,
+		&i.EventID,
+		&i.CoverPhotoID,
+		&i.IsPublished,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.PhotoCount,
 	)
 	return i, err
 }
@@ -875,6 +1005,40 @@ func (q *Queries) ListDueRefundsAdmin(ctx context.Context) ([]ListDueRefundsAdmi
 	return items, nil
 }
 
+const listEventAlbumSlugs = `-- name: ListEventAlbumSlugs :many
+SELECT DISTINCT ON (a.event_id) a.event_id, a.slug
+FROM albums a
+WHERE a.event_id IS NOT NULL
+  AND a.is_published = true
+  AND EXISTS (SELECT 1 FROM photos p WHERE p.album_id = a.id AND p.is_hidden = false)
+ORDER BY a.event_id, a.created_at DESC
+`
+
+type ListEventAlbumSlugsRow struct {
+	EventID pgtype.UUID
+	Slug    string
+}
+
+func (q *Queries) ListEventAlbumSlugs(ctx context.Context) ([]ListEventAlbumSlugsRow, error) {
+	rows, err := q.db.Query(ctx, listEventAlbumSlugs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListEventAlbumSlugsRow
+	for rows.Next() {
+		var i ListEventAlbumSlugsRow
+		if err := rows.Scan(&i.EventID, &i.Slug); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listFailedNotificationsAdmin = `-- name: ListFailedNotificationsAdmin :many
 SELECT n.id, n.kind, n.channel, n.user_id, n.to_address, n.payload, n.status, n.attempts, n.next_attempt_at, n.last_error, n.dedupe_key, n.sent_at, n.created_at, u.full_name as user_name, u.email as user_email
 FROM notifications n
@@ -1089,6 +1253,45 @@ func (q *Queries) ListPhotosForAlbum(ctx context.Context, albumID uuid.UUID) ([]
 	return items, nil
 }
 
+const listPhotosForAlbumAdmin = `-- name: ListPhotosForAlbumAdmin :many
+SELECT id, album_id, file_key, width, height, alt_text, focal_x, focal_y, sort_order, is_hidden, uploaded_by, created_at FROM photos
+WHERE album_id = $1
+ORDER BY sort_order ASC, created_at ASC
+`
+
+func (q *Queries) ListPhotosForAlbumAdmin(ctx context.Context, albumID uuid.UUID) ([]Photo, error) {
+	rows, err := q.db.Query(ctx, listPhotosForAlbumAdmin, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Photo
+	for rows.Next() {
+		var i Photo
+		if err := rows.Scan(
+			&i.ID,
+			&i.AlbumID,
+			&i.FileKey,
+			&i.Width,
+			&i.Height,
+			&i.AltText,
+			&i.FocalX,
+			&i.FocalY,
+			&i.SortOrder,
+			&i.IsHidden,
+			&i.UploadedBy,
+			&i.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPromoCodesAdmin = `-- name: ListPromoCodesAdmin :many
 SELECT id, code, kind, value, event_id, valid_from, valid_to, max_uses, used_count, is_active, note, created_by, created_at FROM promo_codes ORDER BY created_at DESC
 `
@@ -1129,9 +1332,11 @@ func (q *Queries) ListPromoCodesAdmin(ctx context.Context) ([]PromoCode, error) 
 
 const listPublishedAlbums = `-- name: ListPublishedAlbums :many
 SELECT a.id, a.slug, a.title, a.album_date, a.event_id, a.cover_photo_id, a.is_published, a.created_at, a.updated_at, p.file_key as cover_file_key, p.alt_text as cover_alt,
+       COALESCE(e.title, '')::text as event_title,
        (SELECT COUNT(*) FROM photos WHERE album_id = a.id AND is_hidden = false) as photo_count
 FROM albums a
 LEFT JOIN photos p ON a.cover_photo_id = p.id
+LEFT JOIN events e ON a.event_id = e.id
 WHERE a.is_published = true
 ORDER BY a.album_date DESC
 `
@@ -1148,6 +1353,7 @@ type ListPublishedAlbumsRow struct {
 	UpdatedAt    time.Time
 	CoverFileKey *string
 	CoverAlt     *string
+	EventTitle   string
 	PhotoCount   int64
 }
 
@@ -1172,6 +1378,7 @@ func (q *Queries) ListPublishedAlbums(ctx context.Context) ([]ListPublishedAlbum
 			&i.UpdatedAt,
 			&i.CoverFileKey,
 			&i.CoverAlt,
+			&i.EventTitle,
 			&i.PhotoCount,
 		); err != nil {
 			return nil, err
@@ -1452,6 +1659,34 @@ func (q *Queries) ResolvePaymentIssue(ctx context.Context, arg ResolvePaymentIss
 		&i.ResolutionNote,
 		&i.Ip,
 		&i.UserAgent,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const toggleLodgeActive = `-- name: ToggleLodgeActive :one
+UPDATE lodges SET is_active = NOT is_active WHERE id = $1 RETURNING id, slug, name, location, description, amenities, price_from_kes, image_key, image_alt, focal_x, focal_y, is_featured, is_active, sort_order, created_at, updated_at
+`
+
+func (q *Queries) ToggleLodgeActive(ctx context.Context, id uuid.UUID) (Lodge, error) {
+	row := q.db.QueryRow(ctx, toggleLodgeActive, id)
+	var i Lodge
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Location,
+		&i.Description,
+		&i.Amenities,
+		&i.PriceFromKes,
+		&i.ImageKey,
+		&i.ImageAlt,
+		&i.FocalX,
+		&i.FocalY,
+		&i.IsFeatured,
+		&i.IsActive,
+		&i.SortOrder,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)

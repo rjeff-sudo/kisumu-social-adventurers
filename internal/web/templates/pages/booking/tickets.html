@@ -141,6 +141,12 @@
             <p>Present this ticket at the gate.</p>
             <p>Purchased {{formatDateShort $booking.CreatedAt}} . Thank you</p>
           </div>
+
+          <div class="ksa-no-print print:hidden pt-2 flex items-center justify-center gap-2">
+            <a href="/tickets/{{$booking.Reference}}/{{.SeatNo}}/download.png" class="px-3 py-1.5 rounded-lg bg-primary-700 text-white font-semibold text-xs hover:bg-primary-800 transition shadow-sm">
+              Download ticket
+            </a>
+          </div>
         </div>
 
         <div class="ksa-zigzag-bottom"></div>

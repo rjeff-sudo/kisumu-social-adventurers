@@ -72,7 +72,7 @@
       <h2 class="text-xl font-outfit font-bold text-ink">My Bookings</h2>
       {{if not .Data.MemberCancellationEnabled}}
         <p class="text-xs text-muted">
-          Need help or a refund? Contact admin{{if $.SupportPhone}} on <strong class="text-ink">{{formatSupportPhone $.SupportPhone}}</strong>{{end}} (WhatsApp / call), quoting your booking reference.
+          Need help with a booking? Contact admin{{if $.SupportPhone}} on <strong class="text-ink">{{formatSupportPhone $.SupportPhone}}</strong>{{end}} (WhatsApp / call), quoting your booking reference.
         </p>
       {{end}}
     </div>
@@ -85,7 +85,7 @@
               <div class="flex items-start gap-4">
                 <div class="w-20 h-20 rounded-2xl bg-primary-50 overflow-hidden shrink-0 hidden sm:block">
                   {{if .EventCoverKey}}
-                    <img src="/static/media/{{.EventCoverKey}}" alt="" class="w-full h-full object-cover">
+                    <img src="{{mediaURL .EventCoverKey}}" alt="" class="w-full h-full object-cover">
                   {{else}}
                     <div class="w-full h-full flex items-center justify-center">
                       <img src="/static/media/logo-adventures.png" alt="" class="h-8 w-auto opacity-40">

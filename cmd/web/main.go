@@ -117,6 +117,9 @@ func main() {
 		staticDir = filepath.Join("..", staticDir)
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.Dir(staticDir))))
+	publicUploadDir := filepath.Join(cfg.UploadDir, "public")
+	adminHandler.SetMediaDir(publicUploadDir)
+	mux.Handle("GET /media/", http.StripPrefix("/media/", httpx.SafeMediaHandler(publicUploadDir)))
 
 	// Public Pages
 	mux.HandleFunc("GET /{$}", eventsHandler.Home)
@@ -152,6 +155,7 @@ func main() {
 	mux.HandleFunc("GET /pay/{ref}/status", bookingHandler.PaymentStatus)
 	mux.HandleFunc("GET /tickets/{ref}", ticketsHandler.ShowTickets)
 	mux.HandleFunc("GET /tickets/{ref}/{seat}/qr.png", ticketsHandler.ServeTicketQR)
+	mux.HandleFunc("GET /tickets/{ref}/{seat}/download.png", ticketsHandler.DownloadTicketPNG)
 
 	// Member Account
 	mux.HandleFunc("GET /account", bookingHandler.AccountBookings)
@@ -163,6 +167,8 @@ func main() {
 	// Door Staff Scanner
 	mux.HandleFunc("GET /staff/scan", ticketsHandler.ShowScannerPage)
 	mux.HandleFunc("POST /staff/checkin", ticketsHandler.CheckIn)
+	mux.HandleFunc("POST /staff/checkin-ticket", ticketsHandler.CheckInByTicketID)
+	mux.HandleFunc("POST /staff/undo-checkin", ticketsHandler.UndoCheckIn)
 	mux.HandleFunc("GET /staff/search", ticketsHandler.SearchTickets)
 
 	// Admin Portal
@@ -173,6 +179,20 @@ func main() {
 	mux.HandleFunc("GET /admin/events/{id}/guests.csv", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ExportGuestsCSV)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/cancel", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowCancelEventForm)).ServeHTTP)
 	mux.HandleFunc("GET /admin/events/{id}/postpone", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowPostponeEventForm)).ServeHTTP)
+	mux.HandleFunc("GET /admin/events/{id}/photos", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowEventPhotos)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/photos", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UploadEventPhotos)).ServeHTTP)
+	mux.HandleFunc("POST /admin/events/{id}/photos/{photoID}/delete", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.DeleteEventPhoto)).ServeHTTP)
+	mux.HandleFunc("GET /admin/lodges", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListLodges)).ServeHTTP)
+	mux.HandleFunc("GET /admin/lodges/new", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowNewLodgeForm)).ServeHTTP)
+	mux.HandleFunc("POST /admin/lodges", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.CreateLodge)).ServeHTTP)
+	mux.HandleFunc("GET /admin/lodges/{id}/edit", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ShowEditLodgeForm)).ServeHTTP)
+	mux.HandleFunc("POST /admin/lodges/{id}", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateLodge)).ServeHTTP)
+	mux.HandleFunc("POST /admin/lodges/{id}/toggle", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleLodgeActive)).ServeHTTP)
+	mux.HandleFunc("GET /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListStaff)).ServeHTTP)
+	mux.HandleFunc("POST /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AddDoorStaff)).ServeHTTP)
+	mux.HandleFunc("POST /admin/staff/{id}/assign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AssignStaffEvent)).ServeHTTP)
+	mux.HandleFunc("POST /admin/staff/{id}/unassign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RemoveStaffEvent)).ServeHTTP)
+	mux.HandleFunc("POST /admin/staff/{id}/remove", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RemoveStaffAccess)).ServeHTTP)
 	mux.HandleFunc("GET /admin/bookings", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/reserved", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListReservedBookings)).ServeHTTP)
 	mux.HandleFunc("GET /admin/attention", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListAttentionQueue)).ServeHTTP)

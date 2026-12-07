@@ -68,6 +68,12 @@ type Handler struct {
 	notify      *notify.Service
 	logger      *slog.Logger
 	expireHooks db.ExpiryReleaseHooks
+	mediaDir    string
+}
+
+// SetMediaDir configures the directory where uploaded gallery photos are stored.
+func (h *Handler) SetMediaDir(dir string) {
+	h.mediaDir = dir
 }
 
 func (h *Handler) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
@@ -128,12 +134,19 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		eventsList = []gen.Event{}
 	}
+	staffCounts := make(map[string]int32)
+	if countRows, cErr := h.db.Queries.CountStaffByEvent(r.Context()); cErr == nil {
+		for _, cr := range countRows {
+			staffCounts[cr.EventID.String()] = cr.StaffCount
+		}
+	}
 
 	h.renderAdmin(w, r, "admin/events", web.PageData{
 		Title:     "Manage Events | Admin",
 		ActiveNav: "admin_events",
 		Data: map[string]any{
-			"Events": eventsList,
+			"Events":      eventsList,
+			"StaffCounts": staffCounts,
 		},
 	})
 }

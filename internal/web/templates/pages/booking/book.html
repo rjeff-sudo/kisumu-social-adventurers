@@ -13,7 +13,7 @@
     <div class="lg:col-span-5 bg-white rounded-3xl p-6 border border-cardborder shadow-sm space-y-4">
       <div class="aspect-[16/9] rounded-2xl overflow-hidden bg-primary-50">
         {{if .Data.Event.CoverKey}}
-          <img src="/static/media/{{.Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
+          <img src="{{mediaURL .Data.Event.CoverKey}}" alt="{{.Data.Event.CoverAlt}}" class="w-full h-full object-cover">
         {{else}}
           <div class="w-full h-full flex items-center justify-center">
             <img src="/static/media/logo-adventures.png" alt="" class="h-12 w-auto opacity-30">
@@ -80,7 +80,7 @@
             </div>
 
             <div id="instalment-info-box" class="hidden text-[11px] text-amber-900 bg-amber-100/60 p-3 rounded-xl border border-amber-200 space-y-1">
-              <p><strong>Reservation Policy:</strong> A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your slot. Your ticket QR code will only be issued once the balance is completed. All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed and the event has passed, your slot is forfeited and you will need to contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting your booking reference.</p>
+              <p>A {{if .Data.InstalmentDepositPct}}{{.Data.InstalmentDepositPct}}{{else}}50{{end}}% deposit holds your slot. Your ticket QR code will be issued once the balance is completed before the deadline.</p>
             </div>
           </div>
         {{else}}
@@ -123,9 +123,7 @@
           <label class="flex items-start gap-2.5 cursor-pointer">
             <input type="checkbox" name="terms_agreed" required class="mt-0.5 rounded text-primary-700 focus:ring-primary-700">
             <span>
-              I confirm that I am <strong>at least 20 years old</strong>, have provided accurate information, and agree to the 
-              <a href="/terms" target="_blank" class="text-primary-700 underline font-semibold">KSA Membership Terms & Conditions ({{.Data.LatestTermsVersion}})</a>. 
-              I understand that all payments are non-refundable, carry-forward credits are not offered for now, and for any booking, payment, or refund issue I should contact KSA admin{{if $.SupportPhone}} on {{formatSupportPhone $.SupportPhone}}{{end}} quoting my booking reference.
+              I agree to the <a href="/terms" target="_blank" class="text-primary-700 underline font-semibold">Terms &amp; Conditions</a> and confirm I am 20 or older.
             </span>
           </label>
         </div>

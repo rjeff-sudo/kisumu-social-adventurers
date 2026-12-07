@@ -51,7 +51,14 @@
   {{if .Data.Events}}
     <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6 sm:gap-8">
       {{range .Data.Events}}
-        {{template "event_card" .}}
+        <div class="flex flex-col h-full">
+          {{template "event_card" .}}
+          {{with index $.Data.EventAlbums .ID.String}}
+            <a href="/gallery/{{.}}" class="mt-2 inline-flex items-center justify-center px-4 py-2 rounded-xl bg-primary-50 text-primary-700 border border-cardborder hover:opacity-90 text-xs font-semibold transition">
+              View photos &rarr;
+            </a>
+          {{end}}
+        </div>
       {{end}}
     </div>
   {{else}}

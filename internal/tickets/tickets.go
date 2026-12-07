@@ -1,15 +1,18 @@
 package tickets
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	qrcode "github.com/skip2/go-qrcode"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
 )
 
@@ -72,6 +75,12 @@ func (h *Handler) ShowTickets(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	// Pattern: /tickets/{ref}/{seat}/qr.png
+	user := auth.CurrentUser(r)
+	if user == nil {
+		http.NotFound(w, r)
+		return
+	}
+
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if len(parts) < 4 {
 		http.NotFound(w, r)
@@ -80,13 +89,23 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	ref := parts[1]
 	seatStr := parts[2]
 	seatNo, err := strconv.Atoi(seatStr)
-	if err != nil {
+	if err != nil || seatNo < 1 {
 		http.NotFound(w, r)
 		return
 	}
 
 	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
 	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	if user.ID != booking.UserID && user.Role != "admin" && user.Role != "staff" {
+		http.NotFound(w, r)
+		return
+	}
+
+	if booking.Status != "confirmed" {
 		http.NotFound(w, r)
 		return
 	}
@@ -99,7 +118,7 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 
 	var code string
 	for _, t := range tickets {
-		if t.SeatNo == int16(seatNo) {
+		if t.SeatNo == int16(seatNo) && !t.VoidedAt.Valid {
 			code = t.Code
 			break
 		}
@@ -118,7 +137,133 @@ func (h *Handler) ServeTicketQR(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=3600")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(png)
+}
+
+func sanitizeFilenameRef(ref string) string {
+	var b strings.Builder
+	for _, r := range ref {
+		if (r >= 'A' && r <= 'Z') || (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	if b.Len() == 0 {
+		return "ticket"
+	}
+	return b.String()
+}
+
+// DownloadTicketPNG renders and serves a single slot ticket as a downloadable PNG.
+func (h *Handler) DownloadTicketPNG(w http.ResponseWriter, r *http.Request) {
+	// Pattern: /tickets/{ref}/{n}/download.png
+	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) < 4 || parts[3] != "download.png" {
+		http.NotFound(w, r)
+		return
+	}
+	ref := parts[1]
+	seatNo, err := strconv.Atoi(parts[2])
+	if err != nil || seatNo < 1 {
+		http.NotFound(w, r)
+		return
+	}
+
+	user := auth.CurrentUser(r)
+	if user == nil {
+		next := auth.SanitizeReturnPath(r.URL.RequestURI())
+		if next == "" {
+			next = "/account"
+		}
+		http.Redirect(w, r, "/login?next="+url.QueryEscape(next), http.StatusSeeOther)
+		return
+	}
+
+	booking, err := h.db.Queries.GetBookingByRef(r.Context(), ref)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	// Exact same owner check as ShowTickets.
+	if user.ID != booking.UserID && user.Role != "admin" && user.Role != "staff" {
+		http.NotFound(w, r)
+		return
+	}
+
+	// Confirmed-only check.
+	if booking.Status != "confirmed" {
+		http.Error(w, "Tickets are only available for confirmed bookings.", http.StatusForbidden)
+		return
+	}
+
+	if seatNo > int(booking.Seats) {
+		http.NotFound(w, r)
+		return
+	}
+
+	tickets, err := h.db.Queries.GetTicketsForBooking(r.Context(), booking.ID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	var matched *gen.Ticket
+	for i := range tickets {
+		if tickets[i].SeatNo == int16(seatNo) {
+			matched = &tickets[i]
+			break
+		}
+	}
+	if matched == nil || matched.Code == "" {
+		http.NotFound(w, r)
+		return
+	}
+
+	statusLabel := "PAID - VALID"
+	if matched.CheckedInAt.Valid {
+		statusLabel = fmt.Sprintf("USED (%s)", matched.CheckedInAt.Time.In(nairobiLoc()).Format("02 Jan 2006"))
+	} else if booking.Status == "refunded" {
+		statusLabel = "REFUNDED"
+	} else if matched.VoidedAt.Valid {
+		statusLabel = "VOID"
+	}
+
+	var endsAt *time.Time
+	if booking.EventEndsAt.Valid {
+		t := booking.EventEndsAt.Time
+		endsAt = &t
+	}
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(r.Context(), h.db.Queries))
+
+	pngBytes, err := RenderTicketPNG(TicketPNGData{
+		Reference:     booking.Reference,
+		SeatNo:        seatNo,
+		TotalSeats:    int(booking.Seats),
+		EventTitle:    booking.EventTitle,
+		StartsAt:      booking.EventStartsAt,
+		EndsAt:        endsAt,
+		Venue:         booking.EventLocation,
+		MeetingPoint:  booking.EventMeetingPoint,
+		HolderName:    booking.UserName,
+		UnitPriceKes:  booking.UnitPriceKes,
+		TotalKes:      booking.TotalKes,
+		PaidKes:       booking.PaidKes,
+		StatusLabel:   statusLabel,
+		QRCodeContent: matched.Code,
+		PurchasedAt:   booking.CreatedAt,
+		SupportPhone:  supportPhone,
+	})
+	if err != nil {
+		http.Error(w, "Failed to generate ticket image", http.StatusInternalServerError)
+		return
+	}
+
+	safeRef := sanitizeFilenameRef(booking.Reference)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="KSA-%s-%d.png"`, safeRef, seatNo))
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pngBytes)
 }

@@ -295,6 +295,10 @@ func (h *Handler) SubmitLogin(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/admin", http.StatusSeeOther)
 		return
 	}
+	if user.Role == "staff" && (next == "" || next == "/login") {
+		http.Redirect(w, r, "/staff/scan", http.StatusSeeOther)
+		return
+	}
 
 	if next != "" {
 		http.Redirect(w, r, next, http.StatusSeeOther)
