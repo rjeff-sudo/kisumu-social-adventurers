@@ -484,3 +484,104 @@ func TestAgeBannerRemoved_And_BookingAgreementKeeps20(t *testing.T) {
 		t.Errorf("book page agreement must still mention 20")
 	}
 }
+
+
+func TestExpiredHold_And_VerifyingPayment_Screens(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	setPolicySetting(t, ctx, database, "support_phone", "254714434805")
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("exphold"), PasswordHash: "hash", FullName: "Hold Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Hold Display Event", Slug: testutil.NextSlug("hold-disp"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	// 1. Expired hold with NO blocking payment
+	expRef := testutil.NextBookingRef()
+	_, err = database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: expRef, UserID: u.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create expired hold booking: %v", err)
+	}
+
+	recAccExp := httptest.NewRecorder()
+	bookingHandler.AccountBookings(recAccExp, withMemberCtx(httptest.NewRequest("GET", "/account", nil), u))
+	assertNoTemplateError(t, "account_expired_hold", recAccExp)
+	accExpBody := recAccExp.Body.String()
+	if strings.Contains(accExpBody, "Pay Now") || !strings.Contains(accExpBody, "Hold ended") || !strings.Contains(accExpBody, "/events/"+ev.Slug) {
+		t.Errorf("account expired hold must show 'Hold ended' + Book again link and no 'Pay Now'")
+	}
+
+	recPayExp := httptest.NewRecorder()
+	bookingHandler.ShowPaymentPage(recPayExp, withMemberCtx(httptest.NewRequest("GET", "/pay/"+expRef, nil), u))
+	assertNoTemplateError(t, "pay_expired_hold", recPayExp)
+	payExpBody := recPayExp.Body.String()
+	if !strings.Contains(payExpBody, "Slot Hold Expired") || !strings.Contains(payExpBody, "Book again") {
+		t.Errorf("pay page expired hold missing 'Slot Hold Expired' or 'Book again'")
+	}
+	if strings.Contains(payExpBody, "Slots held for") || strings.Contains(payExpBody, `id="resend-section"`) {
+		t.Errorf("pay page expired hold must hide countdown pill and payment form")
+	}
+
+	// 2. Pending_payment booking with a blocking payment (initiated/pending/flagged)
+	ev2, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Verifying Display Event", Slug: testutil.NextSlug("ver-disp"), Category: "social",
+		StartsAt: time.Now().Add(72 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create ev2: %v", err)
+	}
+	verRef := testutil.NextBookingRef()
+	verBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: verRef, UserID: u.ID, EventID: ev2.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(-10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create verifying booking: %v", err)
+	}
+	if _, err := database.Queries.CreatePayment(ctx, gen.CreatePaymentParams{
+		BookingID: verBkg.ID, AmountKes: 1500, Phone: phone,
+	}); err != nil {
+		t.Fatalf("create blocking payment: %v", err)
+	}
+
+	recAccVer := httptest.NewRecorder()
+	bookingHandler.AccountBookings(recAccVer, withMemberCtx(httptest.NewRequest("GET", "/account", nil), u))
+	assertNoTemplateError(t, "account_verifying", recAccVer)
+	if !strings.Contains(recAccVer.Body.String(), "Payment being verified") || strings.Contains(recAccVer.Body.String(), "Pay Now") {
+		t.Errorf("account verifying booking must show 'Payment being verified' and no 'Pay Now'")
+	}
+
+	recPayVer := httptest.NewRecorder()
+	bookingHandler.ShowPaymentPage(recPayVer, withMemberCtx(httptest.NewRequest("GET", "/pay/"+verRef, nil), u))
+	assertNoTemplateError(t, "pay_verifying", recPayVer)
+	payVerBody := recPayVer.Body.String()
+	if !strings.Contains(payVerBody, "We are verifying your payment") || !strings.Contains(payVerBody, "0714 434 805") {
+		t.Errorf("pay page verifying booking missing verifying message or support phone")
+	}
+	if strings.Contains(payVerBody, `id="resend-section"`) {
+		t.Errorf("pay page verifying booking must hide payment form")
+	}
+}

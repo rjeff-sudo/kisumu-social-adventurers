@@ -528,6 +528,9 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	holdMinutes := ReadHoldMinutes(r.Context(), h.db.Queries)
+	_, blockErr := h.db.Queries.GetBlockingPaymentForBooking(r.Context(), booking.ID)
+	paymentVerifying := blockErr == nil
+	holdExpired := booking.Status == "pending_payment" && booking.ExpiresAt.Valid && !booking.ExpiresAt.Time.After(h.nowTime())
 
 	h.engine.Render(w, r, "booking/pay", web.PageData{
 		Title: "Pay for " + booking.EventTitle + " | Kisumu Social Adventures",
@@ -539,6 +542,8 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 			"DepositPercent":   depositPercent,
 			"IsInstalment":     booking.Plan == "instalment",
 			"HoldMinutes":      holdMinutes,
+			"PaymentVerifying": paymentVerifying,
+			"HoldExpired":      holdExpired,
 		},
 	})
 }
@@ -1234,11 +1239,21 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	now := h.nowTime()
+	verifyingBookings := make(map[string]bool)
+	expiredHoldBookings := make(map[string]bool)
 	var activeBookings []gen.ListBookingsByUserRow
 	var pastBookings []gen.ListBookingsByUserRow
 	for _, b := range bookings {
 		switch b.Status {
 		case "confirmed", "reserved", "pending_payment":
+			if b.Status == "pending_payment" {
+				if _, blockErr := h.db.Queries.GetBlockingPaymentForBooking(r.Context(), b.ID); blockErr == nil {
+					verifyingBookings[b.Reference] = true
+				} else if b.ExpiresAt.Valid && !b.ExpiresAt.Time.After(now) {
+					expiredHoldBookings[b.Reference] = true
+				}
+			}
 			activeBookings = append(activeBookings, b)
 		default:
 			pastBookings = append(pastBookings, b)
@@ -1252,6 +1267,8 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 			"Bookings":                  bookings,
 			"ActiveBookings":            activeBookings,
 			"PastBookings":              pastBookings,
+			"VerifyingBookings":         verifyingBookings,
+			"ExpiredHoldBookings":       expiredHoldBookings,
 			"Credits":                   credits,
 			"TotalCreditBalance":        totalCreditBalance,
 			"CarryForwardEnabled":       carryForwardEnabled,

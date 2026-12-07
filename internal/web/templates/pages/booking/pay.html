@@ -1,7 +1,8 @@
 {{define "content"}}
 <div class="max-w-xl mx-auto px-4 sm:px-6 py-12">
   <div class="bg-white rounded-3xl p-8 border border-cardborder shadow-xl space-y-6 text-center">
-    <!-- Countdown Pill -->
+    <!-- Countdown Pill (hidden when verifying or hold expired) -->
+    {{if and (not .Data.PaymentVerifying) (not .Data.HoldExpired)}}
     <div class="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-amber-50 border border-amber-200 text-amber-900 text-xs font-semibold">
       <svg class="w-4 h-4 text-amber-600 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
       {{if .Data.IsInstalment}}
@@ -10,6 +11,7 @@
         <span>Slots held for <strong id="countdown-timer">{{if .Data.HoldMinutes}}{{.Data.HoldMinutes}}{{else}}5{{end}}:00</strong></span>
       {{end}}
     </div>
+    {{end}}
 
     <!-- Phone STK Animation Graphic -->
     <div class="w-20 h-20 rounded-full bg-emerald-50 border-4 border-emerald-100 flex items-center justify-center mx-auto text-emerald-600">
@@ -21,14 +23,22 @@
     <!-- Status Messages -->
     <div class="space-y-2">
       <h1 class="text-2xl font-outfit font-bold text-ink" id="pay-title">
-        {{if .Data.IsInstalment}}
+        {{if .Data.PaymentVerifying}}
+          Payment Being Verified
+        {{else if .Data.HoldExpired}}
+          Slot Hold Expired
+        {{else if .Data.IsInstalment}}
           {{if eq .Data.Booking.Status "reserved"}}Pay Remaining Balance{{else}}Pay Deposit to Reserve{{end}}
         {{else}}
           Complete Your Payment
         {{end}}
       </h1>
       <p class="text-xs text-muted max-w-sm mx-auto" id="pay-desc">
-        {{if .Data.IsInstalment}}
+        {{if .Data.PaymentVerifying}}
+          We are verifying your payment. Please wait a few minutes or contact the admin{{if $.SupportPhone}} on <strong>{{formatSupportPhone $.SupportPhone}}</strong>{{end}}.
+        {{else if .Data.HoldExpired}}
+          Your slot reservation hold has ended.
+        {{else if .Data.IsInstalment}}
           {{if eq .Data.Booking.PaidKes 0}}
             Pay at least <strong>KES {{formatMoney .Data.MinPayAmount}}</strong> (50% deposit) to reserve your slot for {{.Data.Booking.EventTitle}}.
           {{else}}
@@ -38,6 +48,11 @@
           Tap <strong>Pay with M-Pesa</strong> to send a payment prompt of <strong class="text-primary-700">KES {{formatMoney .Data.Booking.TotalKes}}</strong> for {{.Data.Booking.EventTitle}}.
         {{end}}
       </p>
+      {{if and .Data.HoldExpired (not .Data.PaymentVerifying)}}
+        <div class="pt-2">
+          <a href="/events/{{.Data.Booking.EventSlug}}" class="inline-block px-5 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition">Book again</a>
+        </div>
+      {{end}}
     </div>
 
     <!-- Booking Summary Details -->
@@ -82,6 +97,7 @@
     <div class="space-y-4 pt-2">
       <div id="status-alert" class="hidden p-3 rounded-xl text-xs font-semibold"></div>
 
+      {{if and (not .Data.PaymentVerifying) (not .Data.HoldExpired)}}
       <div class="space-y-3" id="resend-section">
         {{if .Data.IsInstalment}}
           <div class="space-y-1 text-left">
@@ -107,6 +123,7 @@
           <p class="text-[11px] text-muted">You can pay with any Safaricom phone number.</p>
         </div>
       </div>
+      {{end}}
     </div>
 
     <div class="pt-4 border-t border-slate-100 text-xs text-muted flex items-center justify-between">
