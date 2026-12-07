@@ -347,3 +347,52 @@ func TestClosedEvents_ExpiredHoldDoesNotMakeEventSoldOut(t *testing.T) {
 		t.Errorf("expected event to show Sold out when active holds fill capacity")
 	}
 }
+
+
+func TestPublicPagesHideRemainingSlotCounts(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("hidecnt"), PasswordHash: "hash", FullName: "Hide Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Hidden Count Cruise", Slug: testutil.NextSlug("hide-cnt"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 1500, Capacity: 47, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	recList := httptest.NewRecorder()
+	eventsHandler.ListEvents(recList, httptest.NewRequest("GET", "/events", nil))
+	assertNoTemplateError(t, "events", recList)
+	if strings.Contains(recList.Body.String(), "slots left") || strings.Contains(recList.Body.String(), "47 left") {
+		t.Errorf("events list must hide remaining slot counts from public")
+	}
+
+	recDetail := httptest.NewRecorder()
+	eventsHandler.EventDetail(recDetail, httptest.NewRequest("GET", "/events/"+ev.Slug, nil))
+	assertNoTemplateError(t, "event_detail", recDetail)
+	if strings.Contains(recDetail.Body.String(), "of 47 slots left") || !strings.Contains(recDetail.Body.String(), "Available") {
+		t.Errorf("event detail must show Available instead of remaining slot count")
+	}
+
+	recBook := httptest.NewRecorder()
+	bookingHandler.ShowBookingForm(recBook, withMemberCtx(httptest.NewRequest("GET", "/book/"+ev.Slug, nil), u))
+	assertNoTemplateError(t, "book", recBook)
+	if strings.Contains(recBook.Body.String(), "slots available") {
+		t.Errorf("book page must hide remaining slot count from public")
+	}
+}

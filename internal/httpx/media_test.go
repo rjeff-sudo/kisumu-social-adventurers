@@ -121,3 +121,25 @@ func TestCSRF_BodySizeLimitsBeforeFormParsing(t *testing.T) {
 		t.Errorf("authenticated admin upload POST 2MB expected 200, got %d (%s)", recAdminUpload.Code, recAdminUpload.Body.String())
 	}
 }
+
+
+func TestSecurityHeaders_CSPReportOnlyCloudflare(t *testing.T) {
+	handler := httpx.SecurityHeaders(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	csp := rec.Header().Get("Content-Security-Policy-Report-Only")
+	if csp == "" {
+		t.Fatal("expected Content-Security-Policy-Report-Only header")
+	}
+	if rec.Header().Get("Content-Security-Policy") != "" {
+		t.Errorf("CSP must remain report-only, not enforcing")
+	}
+	if !strings.Contains(csp, "script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com") {
+		t.Errorf("CSP script-src missing cloudflareinsights: %q", csp)
+	}
+	if !strings.Contains(csp, "connect-src 'self' https://cloudflareinsights.com") {
+		t.Errorf("CSP connect-src missing cloudflareinsights: %q", csp)
+	}
+}

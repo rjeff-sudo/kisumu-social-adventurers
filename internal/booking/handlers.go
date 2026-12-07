@@ -528,6 +528,9 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	holdMinutes := ReadHoldMinutes(r.Context(), h.db.Queries)
+	_, blockErr := h.db.Queries.GetBlockingPaymentForBooking(r.Context(), booking.ID)
+	paymentVerifying := blockErr == nil
+	holdExpired := booking.Status == "pending_payment" && booking.ExpiresAt.Valid && !booking.ExpiresAt.Time.After(h.nowTime())
 
 	h.engine.Render(w, r, "booking/pay", web.PageData{
 		Title: "Pay for " + booking.EventTitle + " | Kisumu Social Adventures",
@@ -539,6 +542,8 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 			"DepositPercent":   depositPercent,
 			"IsInstalment":     booking.Plan == "instalment",
 			"HoldMinutes":      holdMinutes,
+			"PaymentVerifying": paymentVerifying,
+			"HoldExpired":      holdExpired,
 		},
 	})
 }
@@ -652,6 +657,7 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	// Locking the booking row serializes concurrent attempts and catches unresolved flagged payments
 	// before inserting; `payments_one_live_per_booking` also guards initiated/pending duplicates.
 	var payment gen.Payment
+	var attemptID int64
 	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
 		lockedBooking, err := q.GetBookingForUpdate(r.Context(), booking.ID)
 		if err != nil {
@@ -719,14 +725,16 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		if err := q.AcquirePhoneSTKLock(r.Context(), normPhone); err != nil {
 			return fmt.Errorf("acquire phone stk lock: %w", err)
 		}
-		if _, err := q.RecordSTKPushAttempt(r.Context(), gen.RecordSTKPushAttemptParams{
+		attemptRow, err := q.RecordSTKPushAttempt(r.Context(), gen.RecordSTKPushAttemptParams{
 			Phone:     normPhone,
 			BookingID: lockedBooking.ID,
 			UserID:    user.ID,
 			CreatedAt: txNow,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("record stk push attempt: %w", err)
 		}
+		attemptID = attemptRow.ID
 		if !isDeadlineGrace {
 			phoneStats, err := q.CountRecentSTKPushAttemptsForPhone(r.Context(), gen.CountRecentSTKPushAttemptsForPhoneParams{
 				Phone:     normPhone,
@@ -839,6 +847,51 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			"request_id", reqID,
 			"payment_id", payment.ID,
 		)
+
+		if errors.Is(err, payments.ErrTokenUnavailable) {
+			reason := "Could not reach M-Pesa to start the payment"
+			if txErr := h.db.WithTx(r.Context(), func(q *gen.Queries, _ pgx.Tx) error {
+				_, dbErr := q.MarkPaymentTokenUnavailable(r.Context(), gen.MarkPaymentTokenUnavailableParams{
+					ID:         payment.ID,
+					ResultDesc: &reason,
+				})
+				movedOn := errors.Is(dbErr, pgx.ErrNoRows)
+				if dbErr != nil && !movedOn {
+					return dbErr
+				}
+				if attemptID > 0 {
+					if delErr := q.DeleteSTKPushAttemptByID(r.Context(), attemptID); delErr != nil {
+						return delErr
+					}
+				}
+				if movedOn {
+					slog.InfoContext(r.Context(), "payment already moved on before token unavailable handling",
+						"payment_id", payment.ID,
+						"request_id", reqID,
+					)
+					return nil
+				}
+				_, logErr := q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+					PaymentID:  payment.ID,
+					FromStatus: &payment.Status,
+					ToStatus:   "failed",
+					Source:     "request",
+					Detail:     jsonDetail(reason),
+				})
+				return logErr
+			}); txErr != nil {
+				slog.ErrorContext(r.Context(), "failed to record token unavailable state",
+					"error", txErr,
+					"payment_id", payment.ID,
+					"request_id", reqID,
+				)
+			}
+
+			httpx.ErrorJSON(w, http.StatusBadGateway, "stk_unavailable",
+				fmt.Sprintf("M-Pesa is not responding right now. No payment was started. Please try again in a few minutes. (Request ID: %s)", reqID),
+				reqID)
+			return
+		}
 
 		if IsNetworkOrTimeoutError(err) {
 			// Network error or timeout: do NOT assume prompt was not sent.
@@ -1195,11 +1248,21 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 		}
 	}
 
+	now := h.nowTime()
+	verifyingBookings := make(map[string]bool)
+	expiredHoldBookings := make(map[string]bool)
 	var activeBookings []gen.ListBookingsByUserRow
 	var pastBookings []gen.ListBookingsByUserRow
 	for _, b := range bookings {
 		switch b.Status {
 		case "confirmed", "reserved", "pending_payment":
+			if b.Status == "pending_payment" {
+				if _, blockErr := h.db.Queries.GetBlockingPaymentForBooking(r.Context(), b.ID); blockErr == nil {
+					verifyingBookings[b.Reference] = true
+				} else if b.ExpiresAt.Valid && !b.ExpiresAt.Time.After(now) {
+					expiredHoldBookings[b.Reference] = true
+				}
+			}
 			activeBookings = append(activeBookings, b)
 		default:
 			pastBookings = append(pastBookings, b)
@@ -1213,6 +1276,8 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 			"Bookings":                  bookings,
 			"ActiveBookings":            activeBookings,
 			"PastBookings":              pastBookings,
+			"VerifyingBookings":         verifyingBookings,
+			"ExpiredHoldBookings":       expiredHoldBookings,
 			"Credits":                   credits,
 			"TotalCreditBalance":        totalCreditBalance,
 			"CarryForwardEnabled":       carryForwardEnabled,

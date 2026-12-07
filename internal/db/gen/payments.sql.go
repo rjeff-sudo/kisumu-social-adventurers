@@ -74,7 +74,7 @@ SELECT COUNT(*)::bigint AS failure_count,
 FROM payments
 WHERE booking_id = $1
   AND status IN ('failed', 'cancelled')
-  AND (result_code IS NULL OR result_code <> '4999')
+  AND (result_code IS NULL OR result_code NOT IN ('4999', 'STK_UNAVAILABLE'))
   AND COALESCE(completed_at, updated_at) > $2
 `
 
@@ -220,6 +220,15 @@ WHERE booking_id = $1 AND status = 'due'
 
 func (q *Queries) DeleteDueRefundForBooking(ctx context.Context, bookingID uuid.UUID) error {
 	_, err := q.db.Exec(ctx, deleteDueRefundForBooking, bookingID)
+	return err
+}
+
+const deleteSTKPushAttemptByID = `-- name: DeleteSTKPushAttemptByID :exec
+DELETE FROM stk_push_attempts WHERE id = $1
+`
+
+func (q *Queries) DeleteSTKPushAttemptByID(ctx context.Context, id int64) error {
+	_, err := q.db.Exec(ctx, deleteSTKPushAttemptByID, id)
 	return err
 }
 
@@ -995,6 +1004,53 @@ func (q *Queries) LogPaymentEvent(ctx context.Context, arg LogPaymentEventParams
 		&i.Detail,
 		&i.CreatedBy,
 		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const markPaymentTokenUnavailable = `-- name: MarkPaymentTokenUnavailable :one
+UPDATE payments
+SET status = 'failed',
+    result_code = 'STK_UNAVAILABLE',
+    result_desc = $2,
+    completed_at = now(),
+    updated_at = now()
+WHERE id = $1
+  AND status = 'initiated'
+RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
+`
+
+type MarkPaymentTokenUnavailableParams struct {
+	ID         uuid.UUID
+	ResultDesc *string
+}
+
+func (q *Queries) MarkPaymentTokenUnavailable(ctx context.Context, arg MarkPaymentTokenUnavailableParams) (Payment, error) {
+	row := q.db.QueryRow(ctx, markPaymentTokenUnavailable, arg.ID, arg.ResultDesc)
+	var i Payment
+	err := row.Scan(
+		&i.ID,
+		&i.BookingID,
+		&i.AmountKes,
+		&i.Phone,
+		&i.Status,
+		&i.MerchantRequestID,
+		&i.CheckoutRequestID,
+		&i.MpesaReceipt,
+		&i.ResultCode,
+		&i.ResultDesc,
+		&i.CallbackAmountKes,
+		&i.CallbackPhone,
+		&i.TransactionAt,
+		&i.FlaggedReason,
+		&i.ResolvedBy,
+		&i.ResolvedAt,
+		&i.ResolutionNote,
+		&i.QueryAttempts,
+		&i.LastQueriedAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CompletedAt,
 	)
 	return i, err
 }

@@ -18,13 +18,39 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/config"
 )
 
+const (
+	TokenRequestTimeout = 25 * time.Second
+	tokenRefreshBuffer  = 60 * time.Second
+	maxTokenCacheTTL    = 55 * time.Minute
+)
+
+// ErrTokenUnavailable indicates that fetching a Daraja OAuth access token failed
+// before any STK push request was dispatched.
+var ErrTokenUnavailable = errors.New("mpesa token unavailable")
+
+type TokenUnavailableError struct {
+	Err error
+}
+
+func (e *TokenUnavailableError) Error() string {
+	return fmt.Sprintf("mpesa token unavailable: %v", e.Err)
+}
+
+func (e *TokenUnavailableError) Unwrap() error { return e.Err }
+
+func (e *TokenUnavailableError) Is(target error) bool {
+	return target == ErrTokenUnavailable
+}
+
 type DarajaClient struct {
-	cfg         *config.Config
-	httpClient  *http.Client
-	mu          sync.Mutex
-	token       string
-	tokenExp    time.Time
-	overrideURL string
+	cfg             *config.Config
+	httpClient      *http.Client
+	tokenHTTPClient *http.Client
+	mu              sync.Mutex
+	refreshMu       sync.Mutex
+	token           string
+	tokenExp        time.Time
+	overrideURL     string
 }
 
 func NewDarajaClient(cfg *config.Config) *DarajaClient {
@@ -32,6 +58,9 @@ func NewDarajaClient(cfg *config.Config) *DarajaClient {
 		cfg: cfg,
 		httpClient: &http.Client{
 			Timeout: 10 * time.Second,
+		},
+		tokenHTTPClient: &http.Client{
+			Timeout: TokenRequestTimeout,
 		},
 	}
 }
@@ -46,6 +75,7 @@ func (c *DarajaClient) SetHTTPClient(client *http.Client) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.httpClient = client
+	c.tokenHTTPClient = client
 }
 
 func (c *DarajaClient) baseURL() string {
@@ -58,34 +88,81 @@ func (c *DarajaClient) baseURL() string {
 	return "https://sandbox.safaricom.co.ke"
 }
 
-func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
+func (c *DarajaClient) invalidateToken() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.token = ""
+	c.tokenExp = time.Time{}
+}
 
-	if c.token != "" && time.Now().Before(c.tokenExp) {
-		return c.token, nil
+func computeTokenTTL(expiresInRaw string) time.Duration {
+	sec, err := strconv.Atoi(strings.TrimSpace(expiresInRaw))
+	if err != nil || sec <= 0 {
+		return maxTokenCacheTTL
 	}
+	ttl := time.Duration(sec)*time.Second - tokenRefreshBuffer
+	if ttl <= 0 {
+		return 0
+	}
+	if ttl > maxTokenCacheTTL {
+		return maxTokenCacheTTL
+	}
+	return ttl
+}
 
-	if c.cfg.MpesaKey == "" || c.cfg.MpesaSecret == "" {
-		if c.cfg.AppEnv == "production" {
+func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
+	c.mu.Lock()
+	if c.token != "" && time.Now().Before(c.tokenExp) {
+		tok := c.token
+		c.mu.Unlock()
+		return tok, nil
+	}
+	c.mu.Unlock()
+
+	// Serialize token refresh so only one in-flight OAuth call runs at a time.
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+
+	c.mu.Lock()
+	if c.token != "" && time.Now().Before(c.tokenExp) {
+		tok := c.token
+		c.mu.Unlock()
+		return tok, nil
+	}
+	key := c.cfg.MpesaKey
+	secret := c.cfg.MpesaSecret
+	appEnv := c.cfg.AppEnv
+	baseURL := c.baseURL()
+	client := c.tokenHTTPClient
+	if client == nil {
+		client = c.httpClient
+	}
+	c.mu.Unlock()
+
+	if key == "" || secret == "" {
+		if appEnv == "production" {
 			return "", errors.New("daraja credentials not configured in production")
 		}
-		// Mock token for development when keys not provided
+		c.mu.Lock()
 		c.token = "mock-daraja-token-dev"
 		c.tokenExp = time.Now().Add(50 * time.Minute)
-		return c.token, nil
+		tok := c.token
+		c.mu.Unlock()
+		return tok, nil
 	}
 
-	url := c.baseURL() + "/oauth/v1/generate?grant_type=client_credentials"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	url := baseURL + "/oauth/v1/generate?grant_type=client_credentials"
+	tokenCtx, cancel := context.WithTimeout(ctx, TokenRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(tokenCtx, http.MethodGet, url, nil)
 	if err != nil {
 		return "", err
 	}
 
-	auth := base64.StdEncoding.EncodeToString([]byte(c.cfg.MpesaKey + ":" + c.cfg.MpesaSecret))
+	auth := base64.StdEncoding.EncodeToString([]byte(key + ":" + secret))
 	req.Header.Set("Authorization", "Basic "+auth)
 
-	resp, err := c.httpClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -97,7 +174,7 @@ func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("daraja oauth returned status %d: %s", resp.StatusCode, string(bodyBytes))
+		return "", fmt.Errorf("daraja oauth returned status %d", resp.StatusCode)
 	}
 
 	var res struct {
@@ -107,10 +184,21 @@ func (c *DarajaClient) getAccessToken(ctx context.Context) (string, error) {
 	if err := json.Unmarshal(bodyBytes, &res); err != nil {
 		return "", err
 	}
+	if res.AccessToken == "" {
+		return "", errors.New("daraja oauth returned empty access_token")
+	}
 
+	ttl := computeTokenTTL(res.ExpiresIn)
+	c.mu.Lock()
 	c.token = res.AccessToken
-	c.tokenExp = time.Now().Add(50 * time.Minute)
-	return c.token, nil
+	if ttl > 0 {
+		c.tokenExp = time.Now().Add(ttl)
+	} else {
+		c.tokenExp = time.Time{}
+	}
+	tok := c.token
+	c.mu.Unlock()
+	return tok, nil
 }
 
 type STKPushResult struct {
@@ -137,7 +225,7 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 
 	token, err := c.getAccessToken(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("get access token: %w", err)
+		return nil, &TokenUnavailableError{Err: err}
 	}
 
 	timestamp := time.Now().Format("20060102150405")
@@ -175,27 +263,45 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	}
 
 	url := c.baseURL() + "/mpesa/stkpush/v1/processrequest"
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+	doSTK := func(tok string) (int, []byte, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return 0, nil, err
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return 0, nil, err
+		}
+		defer resp.Body.Close()
+
+		respBytes, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return resp.StatusCode, nil, fmt.Errorf("read stk push body: %w", err)
+		}
+		return resp.StatusCode, respBytes, nil
+	}
+
+	statusCode, respBytes, err := doSTK(token)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-
-	respBytes, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read stk push body: %w", err)
+	if statusCode == http.StatusUnauthorized || strings.Contains(strings.ToLower(string(respBytes)), "invalid access token") {
+		c.invalidateToken()
+		freshToken, tokErr := c.getAccessToken(ctx)
+		if tokErr != nil {
+			return nil, &TokenUnavailableError{Err: tokErr}
+		}
+		statusCode, respBytes, err = doSTK(freshToken)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("daraja stk push returned status %d: %s", resp.StatusCode, string(respBytes))
+	if statusCode != http.StatusOK {
+		return nil, fmt.Errorf("daraja stk push returned status %d: %s", statusCode, string(respBytes))
 	}
 
 	var stkResp struct {
@@ -291,7 +397,7 @@ func (c *DarajaClient) QuerySTKStatus(ctx context.Context, checkoutRequestID str
 
 	token, err := c.getAccessToken(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("get access token: %w", err)
+		return nil, &TokenUnavailableError{Err: err}
 	}
 
 	timestamp := time.Now().Format("20060102150405")
