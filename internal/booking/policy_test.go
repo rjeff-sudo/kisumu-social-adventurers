@@ -427,3 +427,60 @@ func TestRefundWording_OnlyInTerms_BookAndPayAndFooter(t *testing.T) {
 		t.Errorf("pay page must not contain refund or non-refundable wording")
 	}
 }
+
+
+func TestAgeBannerRemoved_And_BookingAgreementKeeps20(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	bookingHandler := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("age20"), PasswordHash: "hash", FullName: "Age Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Age Rule Event", Slug: testutil.NextSlug("age-rule"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	recHome := httptest.NewRecorder()
+	eventsHandler.Home(recHome, httptest.NewRequest("GET", "/", nil))
+	assertNoTemplateError(t, "home", recHome)
+
+	recEvents := httptest.NewRecorder()
+	eventsHandler.ListEvents(recEvents, httptest.NewRequest("GET", "/events", nil))
+	assertNoTemplateError(t, "events", recEvents)
+
+	recBook := httptest.NewRecorder()
+	bookingHandler.ShowBookingForm(recBook, withMemberCtx(httptest.NewRequest("GET", "/book/"+ev.Slug, nil), u))
+	assertNoTemplateError(t, "book", recBook)
+
+	for _, page := range []struct {
+		name string
+		body string
+	}{
+		{"home", recHome.Body.String()},
+		{"events", recEvents.Body.String()},
+		{"book", recBook.Body.String()},
+	} {
+		if strings.Contains(page.body, "age-notice-banner") || strings.Contains(page.body, "aged 20 and above") {
+			t.Errorf("%s page must not contain top age banner", page.name)
+		}
+	}
+
+	if !strings.Contains(recBook.Body.String(), "confirm I am 20 or older") {
+		t.Errorf("book page agreement must still mention 20")
+	}
+}

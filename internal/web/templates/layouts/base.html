@@ -14,17 +14,6 @@
 </head>
 <body class="bg-cream text-ink font-inter min-h-screen flex flex-col selection:bg-accent-500 selection:text-white{{if ne .ActiveNav "staff_scan"}} pb-20 md:pb-0 print:pb-0{{end}}">
 
-  <!-- Dismissible Age Notice Banner -->
-  <div id="age-notice-banner" class="bg-ink text-slate-300 text-xs py-2 px-4 border-b border-slate-800">
-    <div class="max-w-6xl mx-auto flex items-center justify-between gap-4">
-      <div class="flex items-center gap-2">
-        <span class="bg-accent-500 text-ink font-bold text-[10px] px-1.5 py-0.5 rounded uppercase">Notice</span>
-        <span>KSA membership and events are open to adults aged 20 and above. Please carry a valid Kenyan ID or passport to events.</span>
-      </div>
-      <button onclick="document.getElementById('age-notice-banner').remove()" class="text-slate-400 hover:text-white text-base leading-none">&times;</button>
-    </div>
-  </div>
-
   <!-- Header -->
   <header class="bg-white/95 backdrop-blur-md border-b border-cardborder sticky top-0 z-40 shadow-sm">
     <div class="max-w-6xl mx-auto px-4 sm:px-6 h-16 sm:h-20 flex items-center justify-between">
