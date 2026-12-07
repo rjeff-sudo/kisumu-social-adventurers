@@ -26,6 +26,9 @@
     </select>
   </div>
 
+  <!-- Server / Network Error Banner -->
+  <div id="server-error-banner" class="hidden rounded-2xl p-4 bg-red-600 text-white text-xs font-semibold shadow-md text-center"></div>
+
   <!-- Result Banner (Dynamic HUD) -->
   <div id="scan-hud" class="hidden rounded-2xl p-6 text-center space-y-2 shadow-lg transition duration-200">
     <div id="hud-icon" class="w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-xl"></div>
@@ -44,14 +47,19 @@
     </div>
 
     <p id="camera-status" class="hidden text-xs text-amber-300 bg-slate-800/80 rounded-xl px-3 py-2"></p>
+    <p id="decoder-status" class="hidden text-[11px] text-emerald-300"></p>
 
-    <div class="flex items-center justify-center gap-3">
-      <button type="button" onclick="startCamera()" id="btn-camera" class="px-5 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs transition">
+    <div class="flex flex-wrap items-center justify-center gap-3">
+      <button type="button" onclick="startCamera()" id="btn-camera" class="px-5 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 disabled:opacity-40 disabled:cursor-not-allowed text-white font-semibold text-xs transition">
         Start Camera
       </button>
       <button type="button" onclick="stopCamera()" class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold text-xs transition">
         Pause
       </button>
+      <label class="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs transition cursor-pointer">
+        Scan from a photo
+        <input type="file" id="qr-photo-input" accept="image/*" class="hidden">
+      </label>
     </div>
   </div>
 
@@ -77,14 +85,42 @@ let video = document.getElementById('camera-video');
 let stream = null;
 let scanning = false;
 let barcodeDetector = null;
+let decoderMode = 'none'; // 'BarcodeDetector' | 'jsQR' | 'none'
+let nativeEmptyFrames = 0;
+let lastDecodeAttempt = 0;
 let scanCanvas = document.createElement('canvas');
 let scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
 
-if ('BarcodeDetector' in window) {
-  try {
-    barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
-  } catch (e) {
-    barcodeDetector = null;
+async function initDecoder() {
+  if ('BarcodeDetector' in window && typeof BarcodeDetector.getSupportedFormats === 'function') {
+    try {
+      const formats = await BarcodeDetector.getSupportedFormats();
+      if (Array.isArray(formats) && formats.includes('qr_code')) {
+        barcodeDetector = new BarcodeDetector({ formats: ['qr_code'] });
+        decoderMode = 'BarcodeDetector';
+        return;
+      }
+    } catch (_) {
+      barcodeDetector = null;
+    }
+  }
+  if (typeof window.jsQR === 'function') {
+    decoderMode = 'jsQR';
+  } else {
+    decoderMode = 'none';
+  }
+}
+const decoderReady = initDecoder();
+
+function switchToBackupDecoder() {
+  barcodeDetector = null;
+  if (typeof window.jsQR === 'function') {
+    decoderMode = 'jsQR';
+    const el = document.getElementById('decoder-status');
+    el.textContent = 'Using backup decoder';
+    el.classList.remove('hidden');
+  } else {
+    decoderMode = 'none';
   }
 }
 
@@ -99,34 +135,94 @@ function setCameraStatus(msg) {
   }
 }
 
+function showServerError(msg) {
+  const banner = document.getElementById('server-error-banner');
+  if (!msg) {
+    banner.textContent = '';
+    banner.classList.add('hidden');
+  } else {
+    banner.textContent = msg;
+    banner.classList.remove('hidden');
+  }
+}
+
+function syncEventControls() {
+  const eventId = document.getElementById('event-select').value;
+  const btn = document.getElementById('btn-camera');
+  if (!eventId) {
+    btn.disabled = true;
+    setCameraStatus("No active or assigned events found");
+  } else {
+    btn.disabled = false;
+    setCameraStatus("");
+  }
+}
+
 function onEventChange() {
   const container = document.getElementById('manual-results');
   container.replaceChildren();
   document.getElementById('scan-hud').classList.add('hidden');
+  showServerError("");
+  syncEventControls();
 }
 
+document.addEventListener('DOMContentLoaded', () => {
+  syncEventControls();
+  const photoInput = document.getElementById('qr-photo-input');
+  if (photoInput) {
+    photoInput.addEventListener('change', handlePhotoUpload);
+  }
+});
+
 async function startCamera() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setCameraStatus("Camera access is not available in this browser. Use Manual Attendee Lookup below.");
+  await decoderReady;
+  showServerError("");
+  if (!document.getElementById('event-select').value) {
+    setCameraStatus("No active or assigned events found");
     return;
   }
-  if (!barcodeDetector && typeof window.jsQR !== 'function') {
+  if (!window.isSecureContext) {
+    setCameraStatus("Camera requires a secure HTTPS connection. Use Manual Attendee Lookup or Scan from a photo below.");
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setCameraStatus("No camera API available in this browser. Use Manual Attendee Lookup or Scan from a photo below.");
+    return;
+  }
+  if (decoderMode === 'none') {
     setCameraStatus("QR decoding is unavailable in this browser. Use Manual Attendee Lookup below.");
     return;
   }
   setCameraStatus("");
+  nativeEmptyFrames = 0;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment' }
-    });
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      });
+    } catch (firstErr) {
+      if (firstErr && (firstErr.name === 'OverconstrainedError' || firstErr.name === 'NotFoundError')) {
+        stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      } else {
+        throw firstErr;
+      }
+    }
     video.srcObject = stream;
     await video.play();
     scanning = true;
     document.getElementById('btn-camera').textContent = "Camera Active";
     requestAnimationFrame(scanLoop);
   } catch (err) {
-    setCameraStatus("Camera access was denied or unavailable on this device. Use Manual Attendee Lookup below.");
-    console.error(err);
+    const name = err && err.name ? err.name : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      setCameraStatus("Camera permission is blocked: allow camera for this site in the browser settings");
+    } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      setCameraStatus("No camera found on this device");
+    } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+      setCameraStatus("Camera is in use by another app");
+    } else {
+      setCameraStatus("Could not start camera (" + (name || 'Error') + "). Use Manual Attendee Lookup or Scan from a photo below.");
+    }
   }
 }
 
@@ -151,31 +247,49 @@ function submitDetectedCode(rawCode) {
   }
 }
 
+function decodeCanvasWithJsQR(src, srcW, srcH) {
+  if (typeof window.jsQR !== 'function' || !scanCtx || srcW <= 0 || srcH <= 0) return null;
+  const maxSide = 800;
+  const scale = Math.min(1, maxSide / Math.max(srcW, srcH));
+  const w = Math.max(1, Math.round(srcW * scale));
+  const h = Math.max(1, Math.round(srcH * scale));
+  scanCanvas.width = w;
+  scanCanvas.height = h;
+  scanCtx.drawImage(src, 0, 0, w, h);
+  const imageData = scanCtx.getImageData(0, 0, w, h);
+  const qr = window.jsQR(imageData.data, w, h, { inversionAttempts: "attemptBoth" });
+  return qr && qr.data ? qr.data : null;
+}
+
 async function scanLoop() {
   if (!scanning) return;
 
-  if (video.readyState === video.HAVE_ENOUGH_DATA) {
-    if (barcodeDetector) {
+  if (video.readyState === video.HAVE_ENOUGH_DATA && !video.paused) {
+    if (decoderMode === 'BarcodeDetector' && barcodeDetector) {
       try {
         const barcodes = await barcodeDetector.detect(video);
-        if (barcodes.length > 0) {
+        if (barcodes.length > 0 && barcodes[0].rawValue) {
+          nativeEmptyFrames = 0;
           submitDetectedCode(barcodes[0].rawValue);
+        } else {
+          nativeEmptyFrames++;
+          if (nativeEmptyFrames >= 30) {
+            switchToBackupDecoder();
+          }
         }
-      } catch (e) {
-        console.error(e);
+      } catch (_) {
+        switchToBackupDecoder();
       }
-    } else if (typeof window.jsQR === 'function' && scanCtx && video.videoWidth > 0 && video.videoHeight > 0) {
-      try {
-        scanCanvas.width = video.videoWidth;
-        scanCanvas.height = video.videoHeight;
-        scanCtx.drawImage(video, 0, 0, scanCanvas.width, scanCanvas.height);
-        const imageData = scanCtx.getImageData(0, 0, scanCanvas.width, scanCanvas.height);
-        const qr = window.jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: "dontInvert" });
-        if (qr && qr.data) {
-          submitDetectedCode(qr.data);
-        }
-      } catch (e) {
-        console.error(e);
+    } else if (decoderMode === 'jsQR') {
+      const now = Date.now();
+      if (now - lastDecodeAttempt >= 125) {
+        lastDecodeAttempt = now;
+        try {
+          const decoded = decodeCanvasWithJsQR(video, video.videoWidth, video.videoHeight);
+          if (decoded) {
+            submitDetectedCode(decoded);
+          }
+        } catch (_) {}
       }
     }
   }
@@ -183,68 +297,105 @@ async function scanLoop() {
   requestAnimationFrame(scanLoop);
 }
 
-async function handleScan(code) {
-  const eventId = document.getElementById('event-select').value;
-  if (!eventId) {
-    setCameraStatus("Please select an active event first.");
+async function handlePhotoUpload(e) {
+  await decoderReady;
+  showServerError("");
+  const file = e.target.files && e.target.files[0];
+  if (!file) return;
+  if (!document.getElementById('event-select').value) {
+    setCameraStatus("No active or assigned events found");
     return;
   }
+  const img = new Image();
+  const objUrl = URL.createObjectURL(file);
+  img.onload = async () => {
+    try {
+      let decoded = null;
+      if (decoderMode === 'BarcodeDetector' && barcodeDetector) {
+        try {
+          const res = await barcodeDetector.detect(img);
+          if (res.length > 0 && res[0].rawValue) decoded = res[0].rawValue;
+        } catch (_) {
+          switchToBackupDecoder();
+        }
+      }
+      if (!decoded) {
+        decoded = decodeCanvasWithJsQR(img, img.naturalWidth, img.naturalHeight);
+      }
+      if (decoded) {
+        setCameraStatus("");
+        await handleScan(decoded);
+      } else {
+        setCameraStatus("No QR code found in that photo. Try a clearer photo or use Manual Attendee Lookup.");
+      }
+    } finally {
+      URL.revokeObjectURL(objUrl);
+      e.target.value = "";
+    }
+  };
+  img.onerror = () => {
+    URL.revokeObjectURL(objUrl);
+    setCameraStatus("Could not read that image file.");
+    e.target.value = "";
+  };
+  img.src = objUrl;
+}
 
+async function postJSONSafe(url, payload) {
+  showServerError("");
+  let res;
   try {
-    const res = await fetch('/staff/checkin', {
+    res = await fetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         'X-CSRF-Token': csrfToken
       },
-      body: JSON.stringify({ code: code, event_id: eventId })
+      body: JSON.stringify(payload)
     });
-    const data = await res.json();
-    renderHUD(data);
-  } catch (err) {
-    console.error(err);
+  } catch (_) {
+    showServerError("Network error reaching the server. Check your connection and try again.");
+    return null;
   }
+  if (!res.ok) {
+    showServerError("Could not reach the server (HTTP " + res.status + "). Reload the page and try again.");
+    return null;
+  }
+  try {
+    return await res.json();
+  } catch (_) {
+    showServerError("Could not reach the server (HTTP " + res.status + "). Reload the page and try again.");
+    return null;
+  }
+}
+
+async function handleScan(code) {
+  const eventId = document.getElementById('event-select').value;
+  if (!eventId) {
+    setCameraStatus("No active or assigned events found");
+    return;
+  }
+  const data = await postJSONSafe('/staff/checkin', { code: code, event_id: eventId });
+  if (data) renderHUD(data);
 }
 
 async function checkInManual(ticketId) {
   const eventId = document.getElementById('event-select').value;
   if (!eventId || !ticketId) return;
-
-  try {
-    const res = await fetch('/staff/checkin-ticket', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': csrfToken
-      },
-      body: JSON.stringify({ ticket_id: ticketId, event_id: eventId })
-    });
-    const data = await res.json();
+  const data = await postJSONSafe('/staff/checkin-ticket', { ticket_id: ticketId, event_id: eventId });
+  if (data) {
     renderHUD(data);
     await searchManual();
-  } catch (err) {
-    console.error(err);
   }
 }
 
 async function undoCheckIn(ticketId) {
   const eventId = document.getElementById('event-select').value;
   if (!eventId || !ticketId) return;
-
-  try {
-    const res = await fetch('/staff/undo-checkin', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-CSRF-Token': csrfToken
-      },
-      body: JSON.stringify({ ticket_id: ticketId, event_id: eventId })
-    });
-    const data = await res.json();
+  const data = await postJSONSafe('/staff/undo-checkin', { ticket_id: ticketId, event_id: eventId });
+  if (data) {
     renderHUD(data);
     await searchManual();
-  } catch (err) {
-    console.error(err);
   }
 }
 
@@ -305,97 +456,104 @@ async function searchManual() {
   const container = document.getElementById('manual-results');
   if (!eventId || !q) return;
 
+  showServerError("");
   const loading = document.createElement('p');
   loading.className = 'text-muted';
   loading.textContent = 'Searching...';
   container.replaceChildren(loading);
 
+  let res;
   try {
-    const res = await fetch(`/staff/search?event_id=${encodeURIComponent(eventId)}&q=${encodeURIComponent(q)}`);
-    if (!res.ok) {
-      const errP = document.createElement('p');
-      errP.className = 'text-red-600';
-      errP.textContent = 'Error searching tickets.';
-      container.replaceChildren(errP);
-      return;
-    }
-    const results = await res.json();
-    if (!results || results.length === 0) {
-      const emptyP = document.createElement('p');
-      emptyP.className = 'text-muted';
-      emptyP.textContent = 'No matching tickets found.';
-      container.replaceChildren(emptyP);
-      return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    for (const t of results) {
-      const row = document.createElement('div');
-      row.className = 'flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200';
-
-      const info = document.createElement('div');
-      const holderSpan = document.createElement('span');
-      holderSpan.className = 'font-bold text-ink block';
-      holderSpan.textContent = `${t.holder || 'Attendee'} (Slot ${t.seat_no})`;
-
-      const metaSpan = document.createElement('span');
-      metaSpan.className = 'text-[11px] text-muted font-mono';
-      metaSpan.textContent = `Ref: ${t.reference || ''} \u2022 Phone: ...${t.phone_last3 || ''}`;
-
-      info.appendChild(holderSpan);
-      info.appendChild(metaSpan);
-
-      const actions = document.createElement('div');
-      actions.className = 'flex items-center gap-2 shrink-0';
-
-      if (t.checked_in_at) {
-        const badge = document.createElement('span');
-        badge.className = 'text-xs text-amber-700 font-semibold';
-        badge.textContent = 'Checked In';
-        actions.appendChild(badge);
-
-        if (isAdmin) {
-          const undoBtn = document.createElement('button');
-          undoBtn.type = 'button';
-          undoBtn.className = 'px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50';
-          undoBtn.textContent = 'Undo';
-          undoBtn.addEventListener('click', () => {
-            const confirmBtn = document.createElement('button');
-            confirmBtn.type = 'button';
-            confirmBtn.className = 'px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700';
-            confirmBtn.textContent = 'Confirm Undo';
-            confirmBtn.addEventListener('click', () => undoCheckIn(t.id));
-
-            const cancelBtn = document.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.className = 'px-2 py-1 rounded-lg border border-slate-300 text-slate-600 text-xs font-semibold';
-            cancelBtn.textContent = 'Cancel';
-            cancelBtn.addEventListener('click', () => searchManual());
-
-            actions.replaceChildren(confirmBtn, cancelBtn);
-          });
-          actions.appendChild(undoBtn);
-        }
-      } else {
-        const checkBtn = document.createElement('button');
-        checkBtn.type = 'button';
-        checkBtn.className = 'px-3 py-1.5 rounded-lg bg-primary-700 text-white text-xs font-semibold';
-        checkBtn.textContent = 'Mark Checked In';
-        checkBtn.addEventListener('click', () => checkInManual(t.id));
-        actions.appendChild(checkBtn);
-      }
-
-      row.appendChild(info);
-      row.appendChild(actions);
-      fragment.appendChild(row);
-    }
-    container.replaceChildren(fragment);
-  } catch (err) {
-    const errP = document.createElement('p');
-    errP.className = 'text-red-600';
-    errP.textContent = 'Error searching tickets.';
-    container.replaceChildren(errP);
+    res = await fetch(`/staff/search?event_id=${encodeURIComponent(eventId)}&q=${encodeURIComponent(q)}`);
+  } catch (_) {
+    container.replaceChildren();
+    showServerError("Network error reaching the server. Check your connection and try again.");
+    return;
   }
+  if (!res.ok) {
+    container.replaceChildren();
+    showServerError("Could not reach the server (HTTP " + res.status + "). Reload the page and try again.");
+    return;
+  }
+
+  let results;
+  try {
+    results = await res.json();
+  } catch (_) {
+    container.replaceChildren();
+    showServerError("Could not reach the server (HTTP " + res.status + "). Reload the page and try again.");
+    return;
+  }
+  if (!results || results.length === 0) {
+    const emptyP = document.createElement('p');
+    emptyP.className = 'text-muted';
+    emptyP.textContent = 'No matching tickets found.';
+    container.replaceChildren(emptyP);
+    return;
+  }
+
+  const fragment = document.createDocumentFragment();
+  for (const t of results) {
+    const row = document.createElement('div');
+    row.className = 'flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200';
+
+    const info = document.createElement('div');
+    const holderSpan = document.createElement('span');
+    holderSpan.className = 'font-bold text-ink block';
+    holderSpan.textContent = `${t.holder || 'Attendee'} (Slot ${t.seat_no})`;
+
+    const metaSpan = document.createElement('span');
+    metaSpan.className = 'text-[11px] text-muted font-mono';
+    metaSpan.textContent = `Ref: ${t.reference || ''} \u2022 Phone: ...${t.phone_last3 || ''}`;
+
+    info.appendChild(holderSpan);
+    info.appendChild(metaSpan);
+
+    const actions = document.createElement('div');
+    actions.className = 'flex items-center gap-2 shrink-0';
+
+    if (t.checked_in_at) {
+      const badge = document.createElement('span');
+      badge.className = 'text-xs text-amber-700 font-semibold';
+      badge.textContent = 'Checked In';
+      actions.appendChild(badge);
+
+      if (isAdmin) {
+        const undoBtn = document.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.className = 'px-2.5 py-1 rounded-lg border border-rose-300 text-rose-700 text-xs font-semibold hover:bg-rose-50';
+        undoBtn.textContent = 'Undo';
+        undoBtn.addEventListener('click', () => {
+          const confirmBtn = document.createElement('button');
+          confirmBtn.type = 'button';
+          confirmBtn.className = 'px-2.5 py-1 rounded-lg bg-rose-600 text-white text-xs font-semibold hover:bg-rose-700';
+          confirmBtn.textContent = 'Confirm Undo';
+          confirmBtn.addEventListener('click', () => undoCheckIn(t.id));
+
+          const cancelBtn = document.createElement('button');
+          cancelBtn.type = 'button';
+          cancelBtn.className = 'px-2 py-1 rounded-lg border border-slate-300 text-slate-600 text-xs font-semibold';
+          cancelBtn.textContent = 'Cancel';
+          cancelBtn.addEventListener('click', () => searchManual());
+
+          actions.replaceChildren(confirmBtn, cancelBtn);
+        });
+        actions.appendChild(undoBtn);
+      }
+    } else {
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'px-3 py-1.5 rounded-lg bg-primary-700 text-white text-xs font-semibold';
+      checkBtn.textContent = 'Mark Checked In';
+      checkBtn.addEventListener('click', () => checkInManual(t.id));
+      actions.appendChild(checkBtn);
+    }
+
+    row.appendChild(info);
+    row.appendChild(actions);
+    fragment.appendChild(row);
+  }
+  container.replaceChildren(fragment);
 }
 </script>
 {{end}}
