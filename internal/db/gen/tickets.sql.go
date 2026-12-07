@@ -302,21 +302,33 @@ func (q *Queries) IsStaffAssignedToEvent(ctx context.Context, arg IsStaffAssigne
 }
 
 const searchStaffTickets = `-- name: SearchStaffTickets :many
-SELECT t.id, t.seat_no, t.checked_in_at, b.reference, u.full_name as holder,
-       RIGHT(u.phone, 3) as phone_last3
+SELECT t.id, t.seat_no, t.checked_in_at, b.reference, b.seats AS total_seats,
+       u.full_name as holder,
+       COALESCE(RIGHT(u.phone, 3), '')::text as phone_last3
 FROM tickets t
 JOIN bookings b ON t.booking_id = b.id
 JOIN users u ON b.user_id = u.id
 WHERE b.event_id = $1
   AND b.status = 'confirmed'
-  AND (u.full_name ILIKE '%' || $2 || '%' OR u.phone ILIKE '%' || $2 || '%' OR b.reference ILIKE '%' || $2 || '%')
-ORDER BY t.seat_no ASC
+  AND t.voided_at IS NULL
+  AND (
+    u.full_name ILIKE '%' || $2::text || '%' ESCAPE '\'
+    OR b.reference ILIKE '%' || $2::text || '%' ESCAPE '\'
+    OR (b.reference || '-' || t.seat_no::text) ILIKE '%' || $2::text || '%' ESCAPE '\'
+    OR ($3::text <> '' AND (
+      u.phone LIKE '%' || $3::text || '%' ESCAPE '\'
+      OR u.phone LIKE '%' || $4::text || '%' ESCAPE '\'
+    ))
+  )
+ORDER BY LOWER(u.full_name) ASC, t.seat_no ASC
 LIMIT 20
 `
 
 type SearchStaffTicketsParams struct {
-	EventID uuid.UUID
-	Column2 *string
+	EventID        uuid.UUID
+	EscapedQuery   string
+	NormPhone      string
+	RawPhoneDigits string
 }
 
 type SearchStaffTicketsRow struct {
@@ -324,12 +336,18 @@ type SearchStaffTicketsRow struct {
 	SeatNo      int16
 	CheckedInAt pgtype.Timestamptz
 	Reference   string
+	TotalSeats  int16
 	Holder      string
 	PhoneLast3  string
 }
 
 func (q *Queries) SearchStaffTickets(ctx context.Context, arg SearchStaffTicketsParams) ([]SearchStaffTicketsRow, error) {
-	rows, err := q.db.Query(ctx, searchStaffTickets, arg.EventID, arg.Column2)
+	rows, err := q.db.Query(ctx, searchStaffTickets,
+		arg.EventID,
+		arg.EscapedQuery,
+		arg.NormPhone,
+		arg.RawPhoneDigits,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -342,6 +360,7 @@ func (q *Queries) SearchStaffTickets(ctx context.Context, arg SearchStaffTickets
 			&i.SeatNo,
 			&i.CheckedInAt,
 			&i.Reference,
+			&i.TotalSeats,
 			&i.Holder,
 			&i.PhoneLast3,
 		); err != nil {

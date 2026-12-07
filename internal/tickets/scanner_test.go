@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -415,5 +416,176 @@ func TestSearchTickets_JSONSnakeCaseKeysMatchTemplate(t *testing.T) {
 	}
 	if row["checked_in_at"] != nil {
 		t.Errorf("expected checked_in_at == nil before check-in, got %v", row["checked_in_at"])
+	}
+}
+
+func TestSearchTickets_MatchingAndFilters(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	mkUser := func(role, name, phone, prefix string) gen.User {
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail(prefix), PasswordHash: "hash", FullName: name,
+			Phone: &phone, Role: role, TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", role, err)
+		}
+		return u
+	}
+
+	staffUser := mkUser("staff", "Gate Staff", "254700000001", "srmstf")
+	alice := mkUser("member", "Alice Ochieng", "254712345678", "srmalc")
+	bob := mkUser("member", "Bob Otieno", "254798765432", "srmbob")
+
+	ev1, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Search Event 1", Slug: testutil.NextSlug("srch-ev1"), Category: "social",
+		StartsAt: time.Now().Add(2 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1500, Capacity: 100, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create ev1: %v", err)
+	}
+	ev2, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Search Event 2", Slug: testutil.NextSlug("srch-ev2"), Category: "social",
+		StartsAt: time.Now().Add(2 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1500, Capacity: 50, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create ev2: %v", err)
+	}
+	if err := database.Queries.AssignEventStaff(ctx, gen.AssignEventStaffParams{EventID: ev1.ID, UserID: staffUser.ID}); err != nil {
+		t.Fatalf("assign staff: %v", err)
+	}
+
+	seedBooking := func(u gen.User, ev gen.Event, seats int16, status string, voidSeat2 bool) string {
+		ref := testutil.NextBookingRef()
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference: ref, UserID: u.ID, EventID: ev.ID, Seats: seats,
+			UnitPriceKes: 1500, TotalKes: int32(seats) * 1500,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+			Plan:      "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+		if status == "confirmed" {
+			if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+				ID: bkg.ID, Status: "confirmed", PaidKes: int32(seats) * 1500,
+			}); err != nil {
+				t.Fatalf("confirm booking: %v", err)
+			}
+		}
+		for s := int16(1); s <= seats; s++ {
+			tk, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+				BookingID: bkg.ID, SeatNo: s, Code: fmt.Sprintf("KSA1:SRCH%03d%020d", s, time.Now().UnixNano()),
+			})
+			if err != nil {
+				t.Fatalf("create ticket: %v", err)
+			}
+			if voidSeat2 && s == 2 {
+				if _, err := database.Pool.Exec(ctx, "UPDATE tickets SET voided_at = NOW() WHERE id = $1", tk.ID); err != nil {
+					t.Fatalf("void ticket: %v", err)
+				}
+			}
+		}
+		return ref
+	}
+
+	aliceRef := seedBooking(alice, ev1, 2, "confirmed", false)
+	bobRef := seedBooking(bob, ev1, 2, "confirmed", true)
+	unconfirmedRef := seedBooking(alice, ev1, 1, "pending_payment", false)
+	otherEvRef := seedBooking(alice, ev2, 1, "confirmed", false)
+
+	doSearch := func(q string) []map[string]any {
+		req := httptest.NewRequest("GET", "/staff/search?event_id="+ev1.ID.String()+"&q="+url.QueryEscape(q), nil)
+		req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+			ID: staffUser.ID, Role: "staff", Email: staffUser.Email, FullName: staffUser.FullName,
+		}))
+		rec := httptest.NewRecorder()
+		h.SearchTickets(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("search %q status %d: %s", q, rec.Code, rec.Body.String())
+		}
+		var rows []map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+			t.Fatalf("decode %q: %v", q, err)
+		}
+		return rows
+	}
+
+	// Minimum 2 chars
+	if rows := doSearch("a"); len(rows) != 0 {
+		t.Errorf("expected 0 rows for 1-char query, got %d", len(rows))
+	}
+	if rows := doSearch("   a  "); len(rows) != 0 {
+		t.Errorf("expected 0 rows for trimmed 1-char query, got %d", len(rows))
+	}
+
+	// Booking ref with and without KSA- prefix, case-insensitive and trimmed
+	if rows := doSearch("  " + strings.ToLower(aliceRef) + " "); len(rows) != 2 {
+		t.Errorf("expected 2 rows for full ref %s, got %d", aliceRef, len(rows))
+	}
+	noPrefix := strings.TrimPrefix(aliceRef, "KSA-")
+	if rows := doSearch(strings.ToLower(noPrefix)); len(rows) != 2 {
+		t.Errorf("expected 2 rows for ref without prefix %s, got %d", noPrefix, len(rows))
+	}
+
+	// Ticket number <ref>-<n>
+	rows := doSearch(aliceRef + "-2")
+	if len(rows) != 1 || rows[0]["ticket_no"] != aliceRef+"-2" || rows[0]["total_seats"] != float64(2) {
+		t.Errorf("expected ticket_no %s-2 with total_seats 2, got %v", aliceRef, rows)
+	}
+
+	// Partial holder name (case-insensitive)
+	if rows := doSearch("ochien"); len(rows) != 2 {
+		t.Errorf("expected 2 rows for partial name 'ochien', got %d", len(rows))
+	}
+
+	// Phone formats: 07xx, 7xx, 254xx, +254xx, last 4 digits; <4 digits does not match phone
+	for _, pq := range []string{"0712345678", "712345678", "254712345678", "+254712345678", "5678"} {
+		if rows := doSearch(pq); len(rows) != 2 {
+			t.Errorf("expected 2 rows for phone query %q, got %d", pq, len(rows))
+		}
+	}
+	if rows := doSearch("678"); len(rows) != 0 {
+		t.Errorf("expected 0 rows for 3-digit phone query '678', got %d", len(rows))
+	}
+
+	// Unconfirmed booking, voided ticket, and other event excluded
+	if rows := doSearch(unconfirmedRef); len(rows) != 0 {
+		t.Errorf("expected 0 rows for unconfirmed ref %s, got %d", unconfirmedRef, len(rows))
+	}
+	if rows := doSearch(otherEvRef); len(rows) != 0 {
+		t.Errorf("expected 0 rows for other event ref %s, got %d", otherEvRef, len(rows))
+	}
+	if rows := doSearch(bobRef); len(rows) != 1 {
+		t.Errorf("expected 1 non-voided row for bobRef %s, got %d", bobRef, len(rows))
+	}
+
+	// LIKE wildcards % and _ escaped
+	for _, wq := range []string{"%%", "__", "%_%"} {
+		if rows := doSearch(wq); len(rows) != 0 {
+			t.Errorf("expected 0 rows for wildcard query %q, got %d", wq, len(rows))
+		}
+	}
+
+	// Ordering by holder name ASC then slot ASC, and 20-result cap
+	carol := mkUser("member", "Carol Achieng", "254711111111", "srmcrl")
+	seedBooking(carol, ev1, 8, "confirmed", false)
+	seedBooking(carol, ev1, 8, "confirmed", false)
+	seedBooking(carol, ev1, 6, "confirmed", false)
+	capRows := doSearch("Carol Achieng")
+	if len(capRows) != 20 {
+		t.Fatalf("expected 20-result cap for Carol, got %d", len(capRows))
+	}
+	for i := 1; i < len(capRows); i++ {
+		prev := capRows[i-1]["seat_no"].(float64)
+		curr := capRows[i]["seat_no"].(float64)
+		if prev > curr {
+			t.Fatalf("expected non-decreasing seat_no order, got %v before %v", prev, curr)
+		}
 	}
 }
