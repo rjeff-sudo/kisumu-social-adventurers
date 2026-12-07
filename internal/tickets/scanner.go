@@ -329,6 +329,15 @@ func (h *Handler) UndoCheckIn(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type staffSearchResult struct {
+	ID          string  `json:"id"`
+	Holder      string  `json:"holder"`
+	SeatNo      int16   `json:"seat_no"`
+	Reference   string  `json:"reference"`
+	PhoneLast3  string  `json:"phone_last3"`
+	CheckedInAt *string `json:"checked_in_at"`
+}
+
 func (h *Handler) SearchTickets(w http.ResponseWriter, r *http.Request) {
 	user := auth.CurrentUser(r)
 	if user == nil || (user.Role != "staff" && user.Role != "admin") {
@@ -361,9 +370,26 @@ func (h *Handler) SearchTickets(w http.ResponseWriter, r *http.Request) {
 		Column2: &q,
 	})
 	if err != nil {
-		httpx.JSON(w, http.StatusOK, []any{})
+		httpx.JSON(w, http.StatusOK, []staffSearchResult{})
 		return
 	}
 
-	httpx.JSON(w, http.StatusOK, results)
+	out := make([]staffSearchResult, 0, len(results))
+	for _, row := range results {
+		var checkedInStr *string
+		if row.CheckedInAt.Valid {
+			s := formatCheckedInNairobi(row.CheckedInAt)
+			checkedInStr = &s
+		}
+		out = append(out, staffSearchResult{
+			ID:          row.ID.String(),
+			Holder:      row.Holder,
+			SeatNo:      row.SeatNo,
+			Reference:   row.Reference,
+			PhoneLast3:  row.PhoneLast3,
+			CheckedInAt: checkedInStr,
+		})
+	}
+
+	httpx.JSON(w, http.StatusOK, out)
 }

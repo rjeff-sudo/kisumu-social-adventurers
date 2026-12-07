@@ -329,3 +329,91 @@ func TestScanner_Diagnostics_PhotoInput_BackupDecoder_And_StaticJS(t *testing.T)
 		t.Errorf("expected JavaScript Content-Type for jsQR.min.js, got %q", ct)
 	}
 }
+
+
+func TestSearchTickets_JSONSnakeCaseKeysMatchTemplate(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	mkUser := func(role, prefix string) gen.User {
+		p := testutil.NextPhone()
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail(prefix), PasswordHash: "hash", FullName: "Jane Searcher",
+			Phone: &p, Role: role, TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", role, err)
+		}
+		return u
+	}
+
+	adminUser := mkUser("admin", "jsnadm")
+	memberUser := mkUser("member", "jsnmem")
+
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "JSON Key Event", Slug: testutil.NextSlug("json-key"), Category: "social",
+		StartsAt: time.Now().Add(2 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+
+	ref := testutil.NextBookingRef()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: memberUser.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: memberUser.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: bkg.ID, Status: "confirmed", PaidKes: 1500,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: bkg.ID, SeatNo: 1, Code: fmt.Sprintf("KSA1:JSONKEY%020d", time.Now().UnixNano()),
+	}); err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/staff/search?event_id="+ev.ID.String()+"&q="+ref, nil)
+	req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email, FullName: adminUser.FullName,
+	}))
+	rec := httptest.NewRecorder()
+	h.SearchTickets(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d (%s)", len(rows), rec.Body.String())
+	}
+	row := rows[0]
+	for _, key := range []string{"id", "holder", "seat_no", "reference", "phone_last3", "checked_in_at"} {
+		if _, ok := row[key]; !ok {
+			t.Errorf("missing expected snake_case JSON key %q in %v", key, row)
+		}
+	}
+	for _, nonEmpty := range []string{"id", "holder", "reference", "phone_last3"} {
+		if s, _ := row[nonEmpty].(string); s == "" {
+			t.Errorf("expected non-empty string for key %q, got %v", nonEmpty, row[nonEmpty])
+		}
+	}
+	if sn, ok := row["seat_no"].(float64); !ok || sn != 1 {
+		t.Errorf("expected seat_no == 1, got %v", row["seat_no"])
+	}
+	if row["checked_in_at"] != nil {
+		t.Errorf("expected checked_in_at == nil before check-in, got %v", row["checked_in_at"])
+	}
+}
