@@ -220,6 +220,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function startCamera() {
+  if (stream && (stream.active || (stream.getTracks && stream.getTracks().some(t => t.readyState === 'live')))) {
+    setCameraStatus("");
+    return;
+  }
   await decoderReady;
   showServerError("");
   if (!document.getElementById('event-select').value) {
@@ -238,6 +242,11 @@ async function startCamera() {
     setCameraStatus("QR decoding is unavailable in this browser. Use Manual Attendee Lookup below.");
     return;
   }
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  video.srcObject = null;
   setCameraStatus("");
   nativeEmptyFrames = 0;
   try {
@@ -253,7 +262,19 @@ async function startCamera() {
       }
     }
     video.srcObject = stream;
-    await video.play();
+    try {
+      await video.play();
+    } catch (playErr) {
+      if (playErr && playErr.name === 'AbortError') {
+        await new Promise(r => setTimeout(r, 150));
+        if (video.paused) {
+          await video.play();
+        }
+      } else {
+        throw playErr;
+      }
+    }
+    setCameraStatus("");
     const tracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
     cameraLabel = (tracks[0] && tracks[0].label) ? tracks[0].label : 'camera';
     scanning = true;
@@ -268,6 +289,10 @@ async function startCamera() {
     });
     requestAnimationFrame(scanLoop);
   } catch (err) {
+    if (!video.paused && !video.ended && video.readyState >= 2) {
+      setCameraStatus("");
+      return;
+    }
     const name = err && err.name ? err.name : '';
     lastErrorText = (name || 'Error') + (err && err.message ? ': ' + err.message : '');
     updateDiagnostics();
@@ -289,7 +314,8 @@ function stopCamera() {
     stream.getTracks().forEach(t => t.stop());
     stream = null;
   }
-  document.getElementById('btn-camera').textContent = "Resume Camera";
+  video.srcObject = null;
+  document.getElementById('btn-camera').textContent = "Start Camera";
 }
 
 let lastCode = "";

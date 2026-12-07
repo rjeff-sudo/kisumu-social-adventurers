@@ -436,9 +436,10 @@ func TestSearchTickets_MatchingAndFilters(t *testing.T) {
 		return u
 	}
 
-	staffUser := mkUser("staff", "Gate Staff", "254700000001", "srmstf")
-	alice := mkUser("member", "Alice Ochieng", "254712345678", "srmalc")
-	bob := mkUser("member", "Bob Otieno", "254798765432", "srmbob")
+	staffUser := mkUser("staff", "Gate Staff", testutil.NextPhone(), "srmstf")
+	alicePhone := testutil.NextPhone()
+	alice := mkUser("member", "Alice Ochieng", alicePhone, "srmalc")
+	bob := mkUser("member", "Bob Otieno", testutil.NextPhone(), "srmbob")
 
 	ev1, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
 		Title: "Search Event 1", Slug: testutil.NextSlug("srch-ev1"), Category: "social",
@@ -545,13 +546,16 @@ func TestSearchTickets_MatchingAndFilters(t *testing.T) {
 	}
 
 	// Phone formats: 07xx, 7xx, 254xx, +254xx, last 4 digits; <4 digits does not match phone
-	for _, pq := range []string{"0712345678", "712345678", "254712345678", "+254712345678", "5678"} {
+	localNoZero := strings.TrimPrefix(alicePhone, "254")
+	last4 := alicePhone[len(alicePhone)-4:]
+	last3 := alicePhone[len(alicePhone)-3:]
+	for _, pq := range []string{"0" + localNoZero, localNoZero, alicePhone, "+" + alicePhone, last4} {
 		if rows := doSearch(pq); len(rows) != 2 {
 			t.Errorf("expected 2 rows for phone query %q, got %d", pq, len(rows))
 		}
 	}
-	if rows := doSearch("678"); len(rows) != 0 {
-		t.Errorf("expected 0 rows for 3-digit phone query '678', got %d", len(rows))
+	if rows := doSearch(last3); len(rows) != 0 {
+		t.Errorf("expected 0 rows for 3-digit phone query %q, got %d", last3, len(rows))
 	}
 
 	// Unconfirmed booking, voided ticket, and other event excluded
@@ -573,7 +577,7 @@ func TestSearchTickets_MatchingAndFilters(t *testing.T) {
 	}
 
 	// Ordering by holder name ASC then slot ASC, and 20-result cap
-	carol := mkUser("member", "Carol Achieng", "254711111111", "srmcrl")
+	carol := mkUser("member", "Carol Achieng", testutil.NextPhone(), "srmcrl")
 	seedBooking(carol, ev1, 8, "confirmed", false)
 	seedBooking(carol, ev1, 8, "confirmed", false)
 	seedBooking(carol, ev1, 6, "confirmed", false)
@@ -596,7 +600,7 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	engine := getTestEngine(t)
 	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
 
-	p := "254712345999"
+	p := testutil.NextPhone()
 	adminUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email: testutil.NextEmail("rowadm"), PasswordHash: "hash", FullName: "Row Admin",
 		Phone: &p, Role: "admin", TermsAcceptedAt: time.Now(),
@@ -604,7 +608,7 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create admin: %v", err)
 	}
-	memberPhone := "254722888999"
+	memberPhone := testutil.NextPhone()
 	memberEmail := testutil.NextEmail("rowmem")
 	memberUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
 		Email: memberEmail, PasswordHash: "hash", FullName: "David Omondi",
@@ -675,8 +679,8 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	if r["ticket_no"] != ref+"-2" {
 		t.Errorf("expected ticket_no %s-2, got %v", ref, r["ticket_no"])
 	}
-	if r["phone_last3"] != "999" {
-		t.Errorf("expected phone_last3 999, got %v", r["phone_last3"])
+	if wantLast3 := memberPhone[len(memberPhone)-3:]; r["phone_last3"] != wantLast3 {
+		t.Errorf("expected phone_last3 %s, got %v", wantLast3, r["phone_last3"])
 	}
 	if ci, _ := r["checked_in_at"].(string); ci == "" {
 		t.Errorf("expected non-empty checked_in_at, got %v", r["checked_in_at"])
@@ -699,6 +703,21 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	for _, want := range []string{"Slot ${t.seat_no} of ${t.total_seats}", "Checked in at ${t.checked_in_at}", "Not checked in"} {
 		if !strings.Contains(html, want) {
 			t.Errorf("scanner page missing expected snippet %q", want)
+		}
+	}
+	// Camera status bug fixes (Item 4)
+	for _, want := range []string{
+		"stream.active",
+		"playErr.name === 'AbortError'",
+		"!video.paused && !video.ended && video.readyState >= 2",
+		`document.getElementById('btn-camera').textContent = "Start Camera"`,
+		"NotAllowedError",
+		"NotFoundError",
+		"NotReadableError",
+		"scanner-diagnostics",
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("scanner page missing expected camera snippet %q", want)
 		}
 	}
 }
