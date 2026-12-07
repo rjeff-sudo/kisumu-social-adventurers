@@ -840,6 +840,39 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 			"payment_id", payment.ID,
 		)
 
+		if errors.Is(err, payments.ErrTokenUnavailable) {
+			reason := "Could not reach M-Pesa to start the payment"
+			if _, dbErr := h.db.Queries.UpdatePaymentStatus(r.Context(), gen.UpdatePaymentStatusParams{
+				ID:         payment.ID,
+				Status:     "failed",
+				ResultDesc: &reason,
+			}); dbErr != nil {
+				slog.ErrorContext(r.Context(), "failed to mark payment failed after token unavailable",
+					"error", dbErr,
+					"payment_id", payment.ID,
+					"request_id", reqID,
+				)
+			}
+			if _, logErr := h.db.Queries.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
+				PaymentID:  payment.ID,
+				FromStatus: &payment.Status,
+				ToStatus:   "failed",
+				Source:     "request",
+				Detail:     jsonDetail(reason),
+			}); logErr != nil {
+				slog.ErrorContext(r.Context(), "failed to log token unavailable payment event",
+					"error", logErr,
+					"payment_id", payment.ID,
+					"request_id", reqID,
+				)
+			}
+
+			httpx.ErrorJSON(w, http.StatusBadGateway, "stk_unavailable",
+				fmt.Sprintf("M-Pesa is not responding right now. No payment was started. Please try again in a few minutes. (Request ID: %s)", reqID),
+				reqID)
+			return
+		}
+
 		if IsNetworkOrTimeoutError(err) {
 			// Network error or timeout: do NOT assume prompt was not sent.
 			// Leave payment status as 'initiated'. If user completes prompt on phone, callback will process it;
