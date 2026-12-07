@@ -122,8 +122,7 @@
               {{else if isEventSoldOut .Data.Event}}
                 <span class="font-semibold text-slate-700 text-sm">Sold out</span>
               {{else}}
-                {{$left := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
-                <span class="font-semibold text-ink text-sm">{{$left}} of {{.Data.Event.Capacity}} slots left</span>
+                <span class="font-semibold text-emerald-700 text-sm">Available</span>
               {{end}}
             </div>
           </div>
