@@ -275,3 +275,57 @@ func TestScanner_CSRF_EventWindow_CheckIn_Manual_Search_Undo_CSP(t *testing.T) {
 		t.Errorf("expected checked_in_at cleared after undo")
 	}
 }
+
+
+func TestScanner_Diagnostics_PhotoInput_BackupDecoder_And_StaticJS(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	p := testutil.NextPhone()
+	adminUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("scandiag"), PasswordHash: "hash", FullName: "Diag Admin",
+		Phone: &p, Role: "admin", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/staff/scan", nil)
+	req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email, FullName: adminUser.FullName,
+	}))
+	rec := httptest.NewRecorder()
+	h.ShowScannerPage(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", rec.Code)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`<details id="scanner-diagnostics"`,
+		`Scanner info`,
+		`id="qr-photo-input" accept="image/*"`,
+		`Using backup decoder`,
+		`X-CSRF-Token`,
+		`/static/js/jsQR.min.js`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("scan page missing %q", want)
+		}
+	}
+	if strings.Contains(body, `<details id="scanner-diagnostics" open`) {
+		t.Errorf("diagnostics <details> must be closed by default")
+	}
+
+	// Verify /static/js/jsQR.min.js is served with 200 and a JavaScript Content-Type.
+	staticHandler := http.StripPrefix("/static/", http.FileServer(http.Dir("../web/static")))
+	recJS := httptest.NewRecorder()
+	staticHandler.ServeHTTP(recJS, httptest.NewRequest("GET", "/static/js/jsQR.min.js", nil))
+	if recJS.Code != http.StatusOK {
+		t.Fatalf("expected 200 serving jsQR.min.js, got %d", recJS.Code)
+	}
+	if ct := strings.ToLower(recJS.Header().Get("Content-Type")); !strings.Contains(ct, "javascript") {
+		t.Errorf("expected JavaScript Content-Type for jsQR.min.js, got %q", ct)
+	}
+}
