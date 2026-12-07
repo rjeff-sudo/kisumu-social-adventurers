@@ -74,6 +74,24 @@
     </div>
     <div id="manual-results" class="space-y-2 text-xs"></div>
   </div>
+
+  <!-- On-screen Diagnostics (collapsed by default) -->
+  <details id="scanner-diagnostics" class="bg-white rounded-2xl p-4 border border-cardborder text-xs text-muted">
+    <summary class="cursor-pointer font-semibold text-ink select-none">Scanner info</summary>
+    <dl class="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 font-mono text-[11px]">
+      <dt class="text-slate-500">Decoder</dt><dd id="diag-decoder" class="text-ink">-</dd>
+      <dt class="text-slate-500">jsQR loaded</dt><dd id="diag-jsqr" class="text-ink">-</dd>
+      <dt class="text-slate-500">Camera</dt><dd id="diag-camera" class="text-ink truncate">-</dd>
+      <dt class="text-slate-500">Resolution</dt><dd id="diag-res" class="text-ink">0x0</dd>
+      <dt class="text-slate-500">Frames scanned</dt><dd id="diag-frames" class="text-ink">0</dd>
+      <dt class="text-slate-500">Frames decoded</dt><dd id="diag-decoded" class="text-ink">0</dd>
+      <dt class="text-slate-500">Since last decode</dt><dd id="diag-since" class="text-ink">never</dd>
+      <dt class="text-slate-500">Last payload</dt><dd id="diag-payload" class="text-ink">-</dd>
+      <dt class="text-slate-500">Last HTTP status</dt><dd id="diag-http" class="text-ink">-</dd>
+      <dt class="text-slate-500">Selected event</dt><dd id="diag-event" class="text-ink truncate">-</dd>
+      <dt class="text-slate-500">Last error</dt><dd id="diag-error" class="text-ink truncate">-</dd>
+    </dl>
+  </details>
 </div>
 
 <!-- Self-hosted QR decoder fallback (jsQR v1.4.0) for Safari/Firefox/non-BarcodeDetector browsers -->
@@ -88,8 +106,33 @@ let barcodeDetector = null;
 let decoderMode = 'none'; // 'BarcodeDetector' | 'jsQR' | 'none'
 let nativeEmptyFrames = 0;
 let lastDecodeAttempt = 0;
+let framesScanned = 0;
+let framesDecoded = 0;
+let lastDecodeAt = 0;
+let lastPayloadSummary = '-';
+let lastHTTPStatus = '-';
+let lastErrorText = '-';
+let cameraLabel = '-';
 let scanCanvas = document.createElement('canvas');
 let scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+
+function updateDiagnostics() {
+  const setText = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(val);
+  };
+  setText('diag-decoder', decoderMode);
+  setText('diag-jsqr', typeof window.jsQR);
+  setText('diag-camera', cameraLabel);
+  setText('diag-res', (video.videoWidth || 0) + 'x' + (video.videoHeight || 0));
+  setText('diag-frames', framesScanned);
+  setText('diag-decoded', framesDecoded);
+  setText('diag-since', lastDecodeAt ? Math.round((Date.now() - lastDecodeAt) / 1000) + 's ago' : 'never');
+  setText('diag-payload', lastPayloadSummary);
+  setText('diag-http', lastHTTPStatus);
+  setText('diag-event', document.getElementById('event-select').value || '-');
+  setText('diag-error', lastErrorText);
+}
 
 async function initDecoder() {
   if ('BarcodeDetector' in window && typeof BarcodeDetector.getSupportedFormats === 'function') {
@@ -109,6 +152,7 @@ async function initDecoder() {
   } else {
     decoderMode = 'none';
   }
+  updateDiagnostics();
 }
 const decoderReady = initDecoder();
 
@@ -168,6 +212,7 @@ function onEventChange() {
 
 document.addEventListener('DOMContentLoaded', () => {
   syncEventControls();
+  updateDiagnostics();
   const photoInput = document.getElementById('qr-photo-input');
   if (photoInput) {
     photoInput.addEventListener('change', handlePhotoUpload);
@@ -209,11 +254,23 @@ async function startCamera() {
     }
     video.srcObject = stream;
     await video.play();
+    const tracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
+    cameraLabel = (tracks[0] && tracks[0].label) ? tracks[0].label : 'camera';
     scanning = true;
     document.getElementById('btn-camera').textContent = "Camera Active";
+    updateDiagnostics();
+    console.info('KSA scanner started', {
+      decoder: decoderMode,
+      jsQR: typeof window.jsQR,
+      camera: cameraLabel,
+      resolution: (video.videoWidth || 0) + 'x' + (video.videoHeight || 0),
+      eventId: document.getElementById('event-select').value || '-'
+    });
     requestAnimationFrame(scanLoop);
   } catch (err) {
     const name = err && err.name ? err.name : '';
+    lastErrorText = (name || 'Error') + (err && err.message ? ': ' + err.message : '');
+    updateDiagnostics();
     if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
       setCameraStatus("Camera permission is blocked: allow camera for this site in the browser settings");
     } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
@@ -239,8 +296,13 @@ let lastCode = "";
 let lastScanTime = 0;
 
 function submitDetectedCode(rawCode) {
+  if (!rawCode) return;
+  framesDecoded++;
+  lastDecodeAt = Date.now();
+  lastPayloadSummary = 'len=' + rawCode.length + ', KSA1=' + rawCode.startsWith('KSA1:');
+  updateDiagnostics();
   const now = Date.now();
-  if (rawCode && (rawCode !== lastCode || (now - lastScanTime > 4000))) {
+  if (rawCode !== lastCode || (now - lastScanTime > 4000)) {
     lastCode = rawCode;
     lastScanTime = now;
     handleScan(rawCode);
@@ -266,6 +328,7 @@ async function scanLoop() {
 
   if (video.readyState === video.HAVE_ENOUGH_DATA && !video.paused) {
     if (decoderMode === 'BarcodeDetector' && barcodeDetector) {
+      framesScanned++;
       try {
         const barcodes = await barcodeDetector.detect(video);
         if (barcodes.length > 0 && barcodes[0].rawValue) {
@@ -277,19 +340,25 @@ async function scanLoop() {
             switchToBackupDecoder();
           }
         }
-      } catch (_) {
+      } catch (e) {
+        lastErrorText = (e && e.name ? e.name : 'DetectError');
         switchToBackupDecoder();
       }
+      updateDiagnostics();
     } else if (decoderMode === 'jsQR') {
       const now = Date.now();
       if (now - lastDecodeAttempt >= 125) {
         lastDecodeAttempt = now;
+        framesScanned++;
         try {
           const decoded = decodeCanvasWithJsQR(video, video.videoWidth, video.videoHeight);
           if (decoded) {
             submitDetectedCode(decoded);
           }
-        } catch (_) {}
+        } catch (e) {
+          lastErrorText = (e && e.name ? e.name : 'JsQRError');
+        }
+        updateDiagnostics();
       }
     }
   }
@@ -353,10 +422,14 @@ async function postJSONSafe(url, payload) {
       },
       body: JSON.stringify(payload)
     });
-  } catch (_) {
+  } catch (e) {
+    lastErrorText = (e && e.name ? e.name : 'NetworkError');
+    updateDiagnostics();
     showServerError("Network error reaching the server. Check your connection and try again.");
     return null;
   }
+  lastHTTPStatus = String(res.status);
+  updateDiagnostics();
   if (!res.ok) {
     showServerError("Could not reach the server (HTTP " + res.status + "). Reload the page and try again.");
     return null;
