@@ -176,18 +176,28 @@ async function startSTK() {
       method: 'POST',
       body: fd
     });
-    const data = await res.json();
+    let data = {};
+    try {
+      data = await res.json();
+    } catch (_) {
+      data = {};
+    }
     alertBox.classList.remove('hidden');
     if (res.ok) {
       hasPushed = true;
       alertBox.className = 'p-3 rounded-xl text-xs font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200';
       alertBox.innerText = data.message || "STK prompt sent to phone. Enter PIN.";
     } else {
+      if (data.error && data.error.code === 'stk_unavailable') {
+        hasPushed = false;
+      }
       alertBox.className = 'p-3 rounded-xl text-xs font-semibold bg-red-50 text-red-800 border border-red-200';
       alertBox.innerText = (data.error && data.error.message) ? data.error.message : "Could not send STK prompt.";
     }
   } catch (err) {
-    console.error(err);
+    alertBox.classList.remove('hidden');
+    alertBox.className = 'p-3 rounded-xl text-xs font-semibold bg-red-50 text-red-800 border border-red-200';
+    alertBox.innerText = "Network error contacting server. Please try again.";
   } finally {
     btn.disabled = false;
     btn.innerText = hasPushed ? "Resend prompt" : "Pay with M-Pesa";
