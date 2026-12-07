@@ -35,7 +35,8 @@ func (h *Handler) ShowScannerPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.engine.Render(w, r, "staff/scan", web.PageData{
-		Title: "Gate Ticket Scanner | Kisumu Social Adventures",
+		Title:     "Gate Ticket Scanner | Kisumu Social Adventures",
+		ActiveNav: "staff_scan",
 		Data: map[string]any{
 			"Events":  eventsList,
 			"User":    user,
