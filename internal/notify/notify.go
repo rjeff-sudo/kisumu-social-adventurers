@@ -222,14 +222,10 @@ func (s *Service) SendInstalmentReceived(ctx context.Context, userID uuid.UUID, 
 		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
 	}
 
-	forfeitWarning := "Failure to complete the remaining balance by the deadline forfeits the booking into a 90-day carry-forward credit. No cash refunds are provided for unpaid instalments."
-	if !db.IsCarryForwardEnabled(ctx, s.q) {
-		supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
-		contact := "KSA admin"
-		if supportPhone != "" {
-			contact += " on " + supportPhone
-		}
-		forfeitWarning = fmt.Sprintf("All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed by the deadline, your reservation is forfeited; contact %s quoting your booking reference.", contact)
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+	forfeitWarning := "Questions? Contact KSA admin."
+	if supportPhone != "" {
+		forfeitWarning = fmt.Sprintf("Questions? Contact KSA admin on %s.", supportPhone)
 	}
 
 	payload := map[string]any{
@@ -258,14 +254,10 @@ func (s *Service) SendInstalmentReminder(ctx context.Context, userID uuid.UUID, 
 		deadlineStr = balanceDueAt.Format("Monday, 02 Jan 2006 at 15:04 MST")
 	}
 
-	forfeitWarning := "Reminder: If your balance is not completed by the deadline, your reservation is forfeited and your paid deposit becomes a carry-forward credit for your next event. No cash refunds."
-	if !db.IsCarryForwardEnabled(ctx, s.q) {
-		supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
-		contact := "KSA admin"
-		if supportPhone != "" {
-			contact += " on " + supportPhone
-		}
-		forfeitWarning = fmt.Sprintf("Reminder: All payments are non-refundable and carry-forward credits are not offered for now. If your balance is not completed by the deadline, your reservation is forfeited; contact %s quoting your booking reference.", contact)
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+	forfeitWarning := "Questions? Contact KSA admin."
+	if supportPhone != "" {
+		forfeitWarning = fmt.Sprintf("Questions? Contact KSA admin on %s.", supportPhone)
 	}
 
 	payload := map[string]any{
