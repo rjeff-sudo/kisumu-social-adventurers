@@ -172,3 +172,89 @@ func TestStartPayment_TokenTimeout_Vs_STKTimeout_And_Counters(t *testing.T) {
 		t.Errorf("expected STK push timeout payment to remain 'initiated', got %+v", pmts2)
 	}
 }
+
+
+func TestStartPayment_TokenUnavailable_DoesNotOverwriteMovedPayment(t *testing.T) {
+	database := getTestDB(t)
+	ctx := context.Background()
+	engine := newPolicyEngine(t, database)
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+
+	phone := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("movedpmt"), PasswordHash: "hash", FullName: "Moved Tester",
+		Phone: &phone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Moved Payment Event", Slug: testutil.NextSlug("moved-pmt"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	ref := testutil.NextBookingRef()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: u.ID, EventID: ev.ID, Seats: 1,
+		UnitPriceKes: 1500, TotalKes: 1500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(15 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/v1/generate" {
+			// Simulate the payment moving on concurrently before the token error is handled.
+			_, _ = database.Pool.Exec(context.Background(), "UPDATE payments SET status = 'pending' WHERE booking_id = $1 AND status = 'initiated'", bkg.ID)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	daraja := payments.NewDarajaClient(&config.Config{
+		AppEnv:          "development",
+		AppBaseURL:      "https://example.test",
+		MpesaEnv:        "sandbox",
+		MpesaKey:        "test-key",
+		MpesaSecret:     "test-secret",
+		MpesaShortcode:  "174379",
+		MpesaPasskey:    "test-passkey",
+		MpesaTxnType:    "CustomerPayBillOnline",
+		MpesaSecretHook: "test-hook",
+	})
+	daraja.SetBaseURL(srv.URL)
+
+	h := booking.NewHandler(svc, database, engine, daraja, auditSvc, nil)
+
+	form := url.Values{"phone": {phone}}
+	req := withMemberCtx(httptest.NewRequest("POST", "/pay/"+ref+"/start", strings.NewReader(form.Encode())), u)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	rec := httptest.NewRecorder()
+	h.StartPayment(rec, req)
+
+	if rec.Code != http.StatusBadGateway || !strings.Contains(rec.Body.String(), `"stk_unavailable"`) {
+		t.Fatalf("expected 502 stk_unavailable, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var status string
+	if err := database.Pool.QueryRow(ctx, "SELECT status FROM payments WHERE booking_id = $1", bkg.ID).Scan(&status); err != nil {
+		t.Fatalf("query payment status: %v", err)
+	}
+	if status != "pending" {
+		t.Errorf("expected moved payment status to remain 'pending', got %q", status)
+	}
+
+	phoneStats, _ := database.Queries.CountRecentSTKPushAttemptsForPhone(ctx, gen.CountRecentSTKPushAttemptsForPhoneParams{
+		Phone: phone, CreatedAt: time.Now().Add(-60 * time.Minute),
+	})
+	if phoneStats.AttemptCount != 0 {
+		t.Errorf("expected stk_push_attempts row deleted even when payment moved on, got %d", phoneStats.AttemptCount)
+	}
+}

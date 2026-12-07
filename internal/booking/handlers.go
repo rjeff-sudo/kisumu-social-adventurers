@@ -851,16 +851,25 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, payments.ErrTokenUnavailable) {
 			reason := "Could not reach M-Pesa to start the payment"
 			if txErr := h.db.WithTx(r.Context(), func(q *gen.Queries, _ pgx.Tx) error {
-				if _, dbErr := q.MarkPaymentTokenUnavailable(r.Context(), gen.MarkPaymentTokenUnavailableParams{
+				_, dbErr := q.MarkPaymentTokenUnavailable(r.Context(), gen.MarkPaymentTokenUnavailableParams{
 					ID:         payment.ID,
 					ResultDesc: &reason,
-				}); dbErr != nil {
+				})
+				movedOn := errors.Is(dbErr, pgx.ErrNoRows)
+				if dbErr != nil && !movedOn {
 					return dbErr
 				}
 				if attemptID > 0 {
 					if delErr := q.DeleteSTKPushAttemptByID(r.Context(), attemptID); delErr != nil {
 						return delErr
 					}
+				}
+				if movedOn {
+					slog.InfoContext(r.Context(), "payment already moved on before token unavailable handling",
+						"payment_id", payment.ID,
+						"request_id", reqID,
+					)
+					return nil
 				}
 				_, logErr := q.LogPaymentEvent(r.Context(), gen.LogPaymentEventParams{
 					PaymentID:  payment.ID,

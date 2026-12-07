@@ -203,6 +203,7 @@ SET status = 'failed',
     completed_at = now(),
     updated_at = now()
 WHERE id = $1
+  AND status = 'initiated'
 RETURNING *;
 
 -- name: CountRecentSTKPushAttemptsForPhone :one

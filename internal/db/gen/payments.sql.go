@@ -1016,6 +1016,7 @@ SET status = 'failed',
     completed_at = now(),
     updated_at = now()
 WHERE id = $1
+  AND status = 'initiated'
 RETURNING id, booking_id, amount_kes, phone, status, merchant_request_id, checkout_request_id, mpesa_receipt, result_code, result_desc, callback_amount_kes, callback_phone, transaction_at, flagged_reason, resolved_by, resolved_at, resolution_note, query_attempts, last_queried_at, created_at, updated_at, completed_at
 `
 
