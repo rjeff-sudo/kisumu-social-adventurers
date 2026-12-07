@@ -571,26 +571,48 @@ async function searchManual() {
     row.className = 'flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200';
 
     const info = document.createElement('div');
-    const holderSpan = document.createElement('span');
-    holderSpan.className = 'font-bold text-ink block';
-    holderSpan.textContent = `${t.holder || 'Attendee'} (Slot ${t.seat_no})`;
+    const holderText = (t.holder || '').trim();
+    const slotText = (t.seat_no != null && t.seat_no !== '')
+      ? ((t.total_seats != null && t.total_seats !== '' && Number(t.total_seats) > 0)
+        ? `Slot ${t.seat_no} of ${t.total_seats}`
+        : `Slot ${t.seat_no}`)
+      : '';
+    if (holderText || slotText) {
+      const holderSpan = document.createElement('span');
+      holderSpan.className = 'font-bold text-ink block';
+      if (holderText && slotText) {
+        holderSpan.textContent = `${holderText} (${slotText})`;
+      } else {
+        holderSpan.textContent = holderText || slotText;
+      }
+      info.appendChild(holderSpan);
+    }
 
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'text-[11px] text-muted font-mono';
-    metaSpan.textContent = `Ref: ${t.reference || ''} \u2022 Phone: ...${t.phone_last3 || ''}`;
+    const metaParts = [];
+    if (t.ticket_no) metaParts.push(`Ticket: ${t.ticket_no}`);
+    if (t.reference) metaParts.push(`Ref: ${t.reference}`);
+    if (t.phone_last3) metaParts.push(`Phone: ...${t.phone_last3}`);
+    if (metaParts.length > 0) {
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'text-[11px] text-muted font-mono block';
+      metaSpan.textContent = metaParts.join(' \u2022 ');
+      info.appendChild(metaSpan);
+    }
 
-    info.appendChild(holderSpan);
-    info.appendChild(metaSpan);
+    const statusSpan = document.createElement('span');
+    if (t.checked_in_at) {
+      statusSpan.className = 'text-[11px] text-amber-700 font-semibold block mt-0.5';
+      statusSpan.textContent = `Checked in at ${t.checked_in_at}`;
+    } else {
+      statusSpan.className = 'text-[11px] text-slate-600 font-medium block mt-0.5';
+      statusSpan.textContent = 'Not checked in';
+    }
+    info.appendChild(statusSpan);
 
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-2 shrink-0';
 
     if (t.checked_in_at) {
-      const badge = document.createElement('span');
-      badge.className = 'text-xs text-amber-700 font-semibold';
-      badge.textContent = 'Checked In';
-      actions.appendChild(badge);
-
       if (isAdmin) {
         const undoBtn = document.createElement('button');
         undoBtn.type = 'button';

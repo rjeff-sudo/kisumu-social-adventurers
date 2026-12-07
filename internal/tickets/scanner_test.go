@@ -589,3 +589,116 @@ func TestSearchTickets_MatchingAndFilters(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	p := "254712345999"
+	adminUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("rowadm"), PasswordHash: "hash", FullName: "Row Admin",
+		Phone: &p, Role: "admin", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create admin: %v", err)
+	}
+	memberPhone := "254722888999"
+	memberEmail := testutil.NextEmail("rowmem")
+	memberUser, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: memberEmail, PasswordHash: "hash", FullName: "David Omondi",
+		Phone: &memberPhone, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create member: %v", err)
+	}
+	ev, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Row Field Event", Slug: testutil.NextSlug("row-field"), Category: "social",
+		StartsAt: time.Now().Add(2 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create event: %v", err)
+	}
+	ref := testutil.NextBookingRef()
+	bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: ref, UserID: memberUser.ID, EventID: ev.ID, Seats: 3,
+		UnitPriceKes: 1500, TotalKes: 4500,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: memberUser.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: bkg.ID, Status: "confirmed", PaidKes: 4500,
+	}); err != nil {
+		t.Fatalf("confirm booking: %v", err)
+	}
+	tk, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: bkg.ID, SeatNo: 2, Code: fmt.Sprintf("KSA1:ROWFLDS%020d", time.Now().UnixNano()),
+	})
+	if err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, "UPDATE tickets SET checked_in_at = NOW(), checked_in_by = $1 WHERE id = $2", adminUser.ID, tk.ID); err != nil {
+		t.Fatalf("check in ticket: %v", err)
+	}
+
+	req := httptest.NewRequest("GET", "/staff/search?event_id="+ev.ID.String()+"&q="+ref, nil)
+	req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email, FullName: adminUser.FullName,
+	}))
+	rec := httptest.NewRecorder()
+	h.SearchTickets(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	body := rec.Body.String()
+	if strings.Contains(body, memberPhone) || strings.Contains(body, memberEmail) {
+		t.Fatalf("response must not expose full phone or email: %s", body)
+	}
+
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 row, got %d", len(rows))
+	}
+	r := rows[0]
+	if r["total_seats"] != float64(3) || r["seat_no"] != float64(2) {
+		t.Errorf("expected seat_no 2 and total_seats 3, got seat=%v total=%v", r["seat_no"], r["total_seats"])
+	}
+	if r["ticket_no"] != ref+"-2" {
+		t.Errorf("expected ticket_no %s-2, got %v", ref, r["ticket_no"])
+	}
+	if r["phone_last3"] != "999" {
+		t.Errorf("expected phone_last3 999, got %v", r["phone_last3"])
+	}
+	if ci, _ := r["checked_in_at"].(string); ci == "" {
+		t.Errorf("expected non-empty checked_in_at, got %v", r["checked_in_at"])
+	}
+
+	// Render scanner page and check template JS uses textContent (not innerHTML) and slot/status wording
+	pageReq := httptest.NewRequest("GET", "/staff/scan", nil)
+	pageReq = pageReq.WithContext(context.WithValue(pageReq.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: adminUser.ID, Role: "admin", Email: adminUser.Email, FullName: adminUser.FullName,
+	}))
+	pageRec := httptest.NewRecorder()
+	h.ShowScannerPage(pageRec, pageReq)
+	if pageRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for scanner page, got %d", pageRec.Code)
+	}
+	html := pageRec.Body.String()
+	if strings.Contains(html, "innerHTML") {
+		t.Errorf("scanner page must not use innerHTML")
+	}
+	for _, want := range []string{"Slot ${t.seat_no} of ${t.total_seats}", "Checked in at ${t.checked_in_at}", "Not checked in"} {
+		if !strings.Contains(html, want) {
+			t.Errorf("scanner page missing expected snippet %q", want)
+		}
+	}
+}
