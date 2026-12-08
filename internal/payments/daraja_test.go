@@ -2,6 +2,8 @@ package payments_test
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -368,4 +370,144 @@ func TestQuerySTKStatus_ResultCodesClassification(t *testing.T) {
 			t.Errorf("4999 must not be classified final")
 		}
 	})
+}
+
+func TestInitiateSTKPush_TillAndPaybillPayloads(t *testing.T) {
+	t.Run("TillConfig_UsesStoreForBusinessShortCodeAndPassword_TillForPartyB", func(t *testing.T) {
+		var got map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/oauth/") {
+				_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":"3600"}`))
+				return
+			}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Fatalf("decode stk push payload: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"ResponseCode":"0","MerchantRequestID":"M1","CheckoutRequestID":"ws_CO_till1","CustomerMessage":"ok"}`))
+		}))
+		defer server.Close()
+
+		cfg := &config.Config{
+			AppEnv:          "production",
+			MpesaEnv:        "production",
+			MpesaKey:        "fake-test-key",
+			MpesaSecret:     "fake-test-secret",
+			MpesaShortcode:  "800100",
+			MpesaTillNumber: "555123",
+			MpesaPasskey:    "fake-test-passkey",
+			MpesaTxnType:    "CustomerBuyGoodsOnline",
+			AppBaseURL:      "https://example.invalid",
+			MpesaSecretHook: "hook-secret-value-12345",
+		}
+		client := payments.NewDarajaClient(cfg)
+		client.SetBaseURL(server.URL)
+		client.SetHTTPClient(server.Client())
+
+		if _, err := client.InitiateSTKPush(context.Background(), "254700000000", 500, "KSA-TEST01"); err != nil {
+			t.Fatalf("InitiateSTKPush failed: %v", err)
+		}
+		if got["BusinessShortCode"] != float64(800100) {
+			t.Errorf("expected BusinessShortCode 800100, got %v", got["BusinessShortCode"])
+		}
+		if got["PartyB"] != float64(555123) {
+			t.Errorf("expected PartyB 555123, got %v", got["PartyB"])
+		}
+		if got["TransactionType"] != "CustomerBuyGoodsOnline" {
+			t.Errorf("expected TransactionType CustomerBuyGoodsOnline, got %v", got["TransactionType"])
+		}
+		ts, _ := got["Timestamp"].(string)
+		wantPass := base64.StdEncoding.EncodeToString([]byte("800100" + "fake-test-passkey" + ts))
+		if got["Password"] != wantPass {
+			t.Errorf("expected Password %q, got %v", wantPass, got["Password"])
+		}
+	})
+
+	t.Run("PaybillConfig_PartyBFallsBackToShortcode", func(t *testing.T) {
+		var got map[string]any
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(r.URL.Path, "/oauth/") {
+				_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":"3600"}`))
+				return
+			}
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Fatalf("decode stk push payload: %v", err)
+			}
+			_, _ = w.Write([]byte(`{"ResponseCode":"0","MerchantRequestID":"M2","CheckoutRequestID":"ws_CO_pb1","CustomerMessage":"ok"}`))
+		}))
+		defer server.Close()
+
+		cfg := &config.Config{
+			AppEnv:          "development",
+			MpesaEnv:        "sandbox",
+			MpesaKey:        "fake-test-key",
+			MpesaSecret:     "fake-test-secret",
+			MpesaShortcode:  "174379",
+			MpesaPasskey:    "fake-test-passkey",
+			MpesaTxnType:    "CustomerPayBillOnline",
+			AppBaseURL:      "https://example.invalid",
+			MpesaSecretHook: "hook-secret-value-12345",
+		}
+		client := payments.NewDarajaClient(cfg)
+		client.SetBaseURL(server.URL)
+		client.SetHTTPClient(server.Client())
+
+		if _, err := client.InitiateSTKPush(context.Background(), "254700000000", 500, "KSA-TEST02"); err != nil {
+			t.Fatalf("InitiateSTKPush failed: %v", err)
+		}
+		if got["BusinessShortCode"] != float64(174379) {
+			t.Errorf("expected BusinessShortCode 174379, got %v", got["BusinessShortCode"])
+		}
+		if got["PartyB"] != float64(174379) {
+			t.Errorf("expected PartyB 174379, got %v", got["PartyB"])
+		}
+		if got["TransactionType"] != "CustomerPayBillOnline" {
+			t.Errorf("expected TransactionType CustomerPayBillOnline, got %v", got["TransactionType"])
+		}
+	})
+}
+
+func TestQuerySTKStatus_UsesStoreShortcodeAndPassword(t *testing.T) {
+	var got map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(r.URL.Path, "/oauth/") {
+			_, _ = w.Write([]byte(`{"access_token":"tok","expires_in":"3600"}`))
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode stk query payload: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"ResponseCode":"0","ResultCode":"0","ResultDesc":"The service request is processed successfully."}`))
+	}))
+	defer server.Close()
+
+	cfg := &config.Config{
+		AppEnv:          "production",
+		MpesaEnv:        "production",
+		MpesaKey:        "fake-test-key",
+		MpesaSecret:     "fake-test-secret",
+		MpesaShortcode:  "800100",
+		MpesaTillNumber: "555123",
+		MpesaPasskey:    "fake-test-passkey",
+		MpesaTxnType:    "CustomerBuyGoodsOnline",
+		AppBaseURL:      "https://example.invalid",
+		MpesaSecretHook: "hook-secret-value-12345",
+	}
+	client := payments.NewDarajaClient(cfg)
+	client.SetBaseURL(server.URL)
+	client.SetHTTPClient(server.Client())
+
+	if _, err := client.QuerySTKStatus(context.Background(), "ws_CO_query1"); err != nil {
+		t.Fatalf("QuerySTKStatus failed: %v", err)
+	}
+	if got["BusinessShortCode"] != float64(800100) {
+		t.Errorf("expected query BusinessShortCode 800100 (store number), got %v", got["BusinessShortCode"])
+	}
+	ts, _ := got["Timestamp"].(string)
+	wantPass := base64.StdEncoding.EncodeToString([]byte("800100" + "fake-test-passkey" + ts))
+	if got["Password"] != wantPass {
+		t.Errorf("expected query Password %q, got %v", wantPass, got["Password"])
+	}
 }

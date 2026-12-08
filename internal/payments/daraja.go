@@ -241,6 +241,12 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 	if shortcodeInt == 0 {
 		shortcodeInt = 174379
 	}
+	partyBInt := shortcodeInt
+	if c.cfg.MpesaTillNumber != "" {
+		if tillInt, err := strconv.Atoi(c.cfg.MpesaTillNumber); err == nil && tillInt > 0 {
+			partyBInt = tillInt
+		}
+	}
 	phoneInt, _ := strconv.ParseInt(phone, 10, 64)
 
 	payload := map[string]any{
@@ -250,7 +256,7 @@ func (c *DarajaClient) InitiateSTKPush(ctx context.Context, phone string, amount
 		"TransactionType":   c.cfg.MpesaTxnType,
 		"Amount":            amount,
 		"PartyA":            phoneInt,
-		"PartyB":            shortcodeInt,
+		"PartyB":            partyBInt,
 		"PhoneNumber":       phoneInt,
 		"CallBackURL":       callbackURL,
 		"AccountReference":  bookingRef,
