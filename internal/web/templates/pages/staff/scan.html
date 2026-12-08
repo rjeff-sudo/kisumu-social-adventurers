@@ -220,6 +220,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function startCamera() {
+  if (stream && (stream.active || (stream.getTracks && stream.getTracks().some(t => t.readyState === 'live')))) {
+    setCameraStatus("");
+    return;
+  }
   await decoderReady;
   showServerError("");
   if (!document.getElementById('event-select').value) {
@@ -238,6 +242,11 @@ async function startCamera() {
     setCameraStatus("QR decoding is unavailable in this browser. Use Manual Attendee Lookup below.");
     return;
   }
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  video.srcObject = null;
   setCameraStatus("");
   nativeEmptyFrames = 0;
   try {
@@ -253,7 +262,19 @@ async function startCamera() {
       }
     }
     video.srcObject = stream;
-    await video.play();
+    try {
+      await video.play();
+    } catch (playErr) {
+      if (playErr && playErr.name === 'AbortError') {
+        await new Promise(r => setTimeout(r, 150));
+        if (video.paused) {
+          await video.play();
+        }
+      } else {
+        throw playErr;
+      }
+    }
+    setCameraStatus("");
     const tracks = stream.getVideoTracks ? stream.getVideoTracks() : [];
     cameraLabel = (tracks[0] && tracks[0].label) ? tracks[0].label : 'camera';
     scanning = true;
@@ -268,6 +289,10 @@ async function startCamera() {
     });
     requestAnimationFrame(scanLoop);
   } catch (err) {
+    if (!video.paused && !video.ended && video.readyState >= 2) {
+      setCameraStatus("");
+      return;
+    }
     const name = err && err.name ? err.name : '';
     lastErrorText = (name || 'Error') + (err && err.message ? ': ' + err.message : '');
     updateDiagnostics();
@@ -289,7 +314,8 @@ function stopCamera() {
     stream.getTracks().forEach(t => t.stop());
     stream = null;
   }
-  document.getElementById('btn-camera').textContent = "Resume Camera";
+  video.srcObject = null;
+  document.getElementById('btn-camera').textContent = "Start Camera";
 }
 
 let lastCode = "";
@@ -571,26 +597,48 @@ async function searchManual() {
     row.className = 'flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200';
 
     const info = document.createElement('div');
-    const holderSpan = document.createElement('span');
-    holderSpan.className = 'font-bold text-ink block';
-    holderSpan.textContent = `${t.holder || 'Attendee'} (Slot ${t.seat_no})`;
+    const holderText = (t.holder || '').trim();
+    const slotText = (t.seat_no != null && t.seat_no !== '')
+      ? ((t.total_seats != null && t.total_seats !== '' && Number(t.total_seats) > 0)
+        ? `Slot ${t.seat_no} of ${t.total_seats}`
+        : `Slot ${t.seat_no}`)
+      : '';
+    if (holderText || slotText) {
+      const holderSpan = document.createElement('span');
+      holderSpan.className = 'font-bold text-ink block';
+      if (holderText && slotText) {
+        holderSpan.textContent = `${holderText} (${slotText})`;
+      } else {
+        holderSpan.textContent = holderText || slotText;
+      }
+      info.appendChild(holderSpan);
+    }
 
-    const metaSpan = document.createElement('span');
-    metaSpan.className = 'text-[11px] text-muted font-mono';
-    metaSpan.textContent = `Ref: ${t.reference || ''} \u2022 Phone: ...${t.phone_last3 || ''}`;
+    const metaParts = [];
+    if (t.ticket_no) metaParts.push(`Ticket: ${t.ticket_no}`);
+    if (t.reference) metaParts.push(`Ref: ${t.reference}`);
+    if (t.phone_last3) metaParts.push(`Phone: ...${t.phone_last3}`);
+    if (metaParts.length > 0) {
+      const metaSpan = document.createElement('span');
+      metaSpan.className = 'text-[11px] text-muted font-mono block';
+      metaSpan.textContent = metaParts.join(' \u2022 ');
+      info.appendChild(metaSpan);
+    }
 
-    info.appendChild(holderSpan);
-    info.appendChild(metaSpan);
+    const statusSpan = document.createElement('span');
+    if (t.checked_in_at) {
+      statusSpan.className = 'text-[11px] text-amber-700 font-semibold block mt-0.5';
+      statusSpan.textContent = `Checked in at ${t.checked_in_at}`;
+    } else {
+      statusSpan.className = 'text-[11px] text-slate-600 font-medium block mt-0.5';
+      statusSpan.textContent = 'Not checked in';
+    }
+    info.appendChild(statusSpan);
 
     const actions = document.createElement('div');
     actions.className = 'flex items-center gap-2 shrink-0';
 
     if (t.checked_in_at) {
-      const badge = document.createElement('span');
-      badge.className = 'text-xs text-amber-700 font-semibold';
-      badge.textContent = 'Checked In';
-      actions.appendChild(badge);
-
       if (isAdmin) {
         const undoBtn = document.createElement('button');
         undoBtn.type = 'button';

@@ -329,6 +329,58 @@ func (h *Handler) UndoCheckIn(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+type staffSearchResult struct {
+	ID          string  `json:"id"`
+	Holder      string  `json:"holder"`
+	SeatNo      int16   `json:"seat_no"`
+	TotalSeats  int16   `json:"total_seats"`
+	TicketNo    string  `json:"ticket_no"`
+	Reference   string  `json:"reference"`
+	PhoneLast3  string  `json:"phone_last3"`
+	CheckedInAt *string `json:"checked_in_at"`
+}
+
+func escapeLikeQuery(q string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return r.Replace(q)
+}
+
+func extractSearchPhoneDigits(q string) (normPhone, rawDigits string) {
+	var b strings.Builder
+	for i := 0; i < len(q); i++ {
+		if q[i] >= '0' && q[i] <= '9' {
+			b.WriteByte(q[i])
+		}
+	}
+	digits := b.String()
+	if len(digits) < 4 {
+		return "", ""
+	}
+	switch {
+	case strings.HasPrefix(digits, "0") && (digits[1] == '7' || digits[1] == '1'):
+		normPhone = "254" + digits[1:]
+		if len(digits[1:]) >= 4 {
+			rawDigits = digits[1:]
+		} else {
+			rawDigits = digits
+		}
+	case strings.HasPrefix(digits, "254"):
+		normPhone = digits
+		if len(digits[3:]) >= 4 {
+			rawDigits = digits[3:]
+		} else {
+			rawDigits = digits
+		}
+	case digits[0] == '7' || digits[0] == '1':
+		normPhone = "254" + digits
+		rawDigits = digits
+	default:
+		normPhone = digits
+		rawDigits = digits
+	}
+	return normPhone, rawDigits
+}
+
 func (h *Handler) SearchTickets(w http.ResponseWriter, r *http.Request) {
 	user := auth.CurrentUser(r)
 	if user == nil || (user.Role != "staff" && user.Role != "admin") {
@@ -356,14 +408,45 @@ func (h *Handler) SearchTickets(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	results, err := h.db.Queries.SearchStaffTickets(r.Context(), gen.SearchStaffTicketsParams{
-		EventID: eventUUID,
-		Column2: &q,
-	})
-	if err != nil {
-		httpx.JSON(w, http.StatusOK, []any{})
+	if len([]rune(q)) < 2 {
+		httpx.JSON(w, http.StatusOK, []staffSearchResult{})
 		return
 	}
 
-	httpx.JSON(w, http.StatusOK, results)
+	normPhone, rawDigits := extractSearchPhoneDigits(q)
+	results, err := h.db.Queries.SearchStaffTickets(r.Context(), gen.SearchStaffTicketsParams{
+		EventID:        eventUUID,
+		EscapedQuery:   escapeLikeQuery(q),
+		NormPhone:      normPhone,
+		RawPhoneDigits: rawDigits,
+	})
+	if err != nil {
+		httpx.JSON(w, http.StatusOK, []staffSearchResult{})
+		return
+	}
+
+	out := make([]staffSearchResult, 0, len(results))
+	for _, row := range results {
+		var checkedInStr *string
+		if row.CheckedInAt.Valid {
+			s := formatCheckedInNairobi(row.CheckedInAt)
+			checkedInStr = &s
+		}
+		ticketNo := ""
+		if row.Reference != "" && row.SeatNo > 0 {
+			ticketNo = fmt.Sprintf("%s-%d", row.Reference, row.SeatNo)
+		}
+		out = append(out, staffSearchResult{
+			ID:          row.ID.String(),
+			Holder:      row.Holder,
+			SeatNo:      row.SeatNo,
+			TotalSeats:  row.TotalSeats,
+			TicketNo:    ticketNo,
+			Reference:   row.Reference,
+			PhoneLast3:  row.PhoneLast3,
+			CheckedInAt: checkedInStr,
+		})
+	}
+
+	httpx.JSON(w, http.StatusOK, out)
 }
