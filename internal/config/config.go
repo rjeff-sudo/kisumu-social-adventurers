@@ -33,6 +33,7 @@ type Config struct {
 	MpesaKey        string
 	MpesaSecret     string
 	MpesaShortcode  string
+	MpesaTillNumber string
 	MpesaPasskey    string
 	MpesaTxnType    string
 	MpesaSecretHook string
@@ -126,6 +127,7 @@ func LoadWithLookup(lookup func(string) string) (*Config, error) {
 	}
 
 	mpesaTxnType := get("MPESA_TXN_TYPE", "CustomerPayBillOnline")
+	mpesaTillNumber := strings.TrimSpace(lookup("MPESA_TILL_NUMBER"))
 
 	// Callback Secret:
 	// In production, no hardcoded dev secret!
@@ -178,6 +180,7 @@ func LoadWithLookup(lookup func(string) string) (*Config, error) {
 		MpesaKey:        mpesaKey,
 		MpesaSecret:     mpesaSecret,
 		MpesaShortcode:  mpesaShortcode,
+		MpesaTillNumber: mpesaTillNumber,
 		MpesaPasskey:    mpesaPasskey,
 		MpesaTxnType:    mpesaTxnType,
 		MpesaSecretHook: mpesaCallbackSecret,
@@ -200,6 +203,10 @@ func (cfg *Config) Validate() error {
 
 	if cfg.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is required"))
+	}
+
+	if cfg.MpesaTillNumber != "" && !isValidTillNumber(cfg.MpesaTillNumber) {
+		errs = append(errs, errors.New("MPESA_TILL_NUMBER must be 5 to 8 digits"))
 	}
 
 	if cfg.AppEnv == "production" {
@@ -262,6 +269,12 @@ func (cfg *Config) Validate() error {
 				errs = append(errs, errors.New("MPESA_PASSKEY cannot use Safaricom public sandbox passkey in production"))
 			}
 		}
+		if cfg.MpesaEnv == "production" && cfg.MpesaTxnType == "CustomerBuyGoodsOnline" && cfg.MpesaTillNumber == "" {
+			errs = append(errs, errors.New("MPESA_TILL_NUMBER is required when MPESA_ENV is production and MPESA_TXN_TYPE is CustomerBuyGoodsOnline"))
+		}
+		if cfg.MpesaTillNumber != "" && cfg.MpesaTxnType != "CustomerBuyGoodsOnline" {
+			errs = append(errs, errors.New("MPESA_TXN_TYPE must be CustomerBuyGoodsOnline when MPESA_TILL_NUMBER is set"))
+		}
 
 		// 7. Reject EMAIL_PROVIDER=log or unimplemented providers in production
 		if cfg.EmailProvider == "" {
@@ -276,6 +289,18 @@ func (cfg *Config) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+func isValidTillNumber(s string) bool {
+	if len(s) < 5 || len(s) > 8 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func loadDotEnv(filenames ...string) {
