@@ -276,3 +276,54 @@ func TestProductionValidConfigSucceeds(t *testing.T) {
 		t.Errorf("expected UploadDir '/var/data/ksa/uploads', got '%s'", cfg.UploadDir)
 	}
 }
+
+func TestProductionBuyGoodsRequiresTillNumber(t *testing.T) {
+	env := validProductionEnv()
+	env["MPESA_ENV"] = "production"
+	env["MPESA_TXN_TYPE"] = "CustomerBuyGoodsOnline"
+	delete(env, "MPESA_TILL_NUMBER")
+
+	_, err := config.LoadWithLookup(mapLookup(env))
+	if err == nil {
+		t.Fatal("expected failure when MPESA_TILL_NUMBER is missing for CustomerBuyGoodsOnline in production")
+	}
+	if !strings.Contains(err.Error(), "MPESA_TILL_NUMBER is required") {
+		t.Errorf("expected error about MPESA_TILL_NUMBER required, got: %v", err)
+	}
+}
+
+func TestProductionTillNumberRequiresBuyGoodsTxnType(t *testing.T) {
+	env := validProductionEnv()
+	env["MPESA_TILL_NUMBER"] = "123456"
+	env["MPESA_TXN_TYPE"] = "CustomerPayBillOnline"
+
+	_, err := config.LoadWithLookup(mapLookup(env))
+	if err == nil {
+		t.Fatal("expected failure when MPESA_TILL_NUMBER is set without CustomerBuyGoodsOnline")
+	}
+	if !strings.Contains(err.Error(), "MPESA_TXN_TYPE must be CustomerBuyGoodsOnline") {
+		t.Errorf("expected error about MPESA_TXN_TYPE, got: %v", err)
+	}
+}
+
+func TestTillNumberFormatAndValidBuyGoods(t *testing.T) {
+	for _, bad := range []string{"1234", "123456789", "1234a", "12 345"} {
+		env := validProductionEnv()
+		env["MPESA_TXN_TYPE"] = "CustomerBuyGoodsOnline"
+		env["MPESA_TILL_NUMBER"] = bad
+		if _, err := config.LoadWithLookup(mapLookup(env)); err == nil {
+			t.Errorf("expected error for invalid MPESA_TILL_NUMBER %q", bad)
+		}
+	}
+
+	env := validProductionEnv()
+	env["MPESA_TXN_TYPE"] = "CustomerBuyGoodsOnline"
+	env["MPESA_TILL_NUMBER"] = "654321"
+	cfg, err := config.LoadWithLookup(mapLookup(env))
+	if err != nil {
+		t.Fatalf("expected valid BuyGoods production config to succeed, got: %v", err)
+	}
+	if cfg.MpesaTillNumber != "654321" {
+		t.Errorf("expected MpesaTillNumber '654321', got %q", cfg.MpesaTillNumber)
+	}
+}

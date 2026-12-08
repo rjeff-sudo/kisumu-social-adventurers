@@ -15,8 +15,12 @@ services:
           property: connectionString
       - key: MPESA_ENV
         value: sandbox
+      # Store / Head Office shortcode (used for BusinessShortCode, STK password, and Paybill PartyB)
       - key: MPESA_SHORTCODE
         value: "174379"
+      # Buy Goods Till number (optional; set when MPESA_TXN_TYPE=CustomerBuyGoodsOnline, used as PartyB)
+      - key: MPESA_TILL_NUMBER
+        value: ""
       - key: MPESA_PASSKEY
         value: bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919
       - key: MPESA_TXN_TYPE
