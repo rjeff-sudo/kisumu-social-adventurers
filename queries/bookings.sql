@@ -32,7 +32,9 @@ ORDER BY created_at DESC LIMIT 1;
 
 -- name: ListBookingsByUser :many
 SELECT b.*, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
-       e.location_name as event_location, e.cover_key as event_cover_key
+       e.ends_at as event_ends_at, e.location_name as event_location, e.cover_key as event_cover_key,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL)::int AS active_ticket_count,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL AND t.checked_in_at IS NOT NULL)::int AS used_ticket_count
 FROM bookings b
 JOIN events e ON b.event_id = e.id
 WHERE b.user_id = $1

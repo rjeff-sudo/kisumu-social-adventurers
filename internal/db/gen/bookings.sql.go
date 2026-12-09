@@ -852,7 +852,9 @@ func (q *Queries) ListAttentionBookingsAdmin(ctx context.Context) ([]ListAttenti
 
 const listBookingsByUser = `-- name: ListBookingsByUser :many
 SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, b.payment_limit_overridden_at, b.payment_limit_overridden_by, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
-       e.location_name as event_location, e.cover_key as event_cover_key
+       e.ends_at as event_ends_at, e.location_name as event_location, e.cover_key as event_cover_key,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL)::int AS active_ticket_count,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL AND t.checked_in_at IS NOT NULL)::int AS used_ticket_count
 FROM bookings b
 JOIN events e ON b.event_id = e.id
 WHERE b.user_id = $1
@@ -890,8 +892,11 @@ type ListBookingsByUserRow struct {
 	EventTitle               string
 	EventSlug                string
 	EventStartsAt            time.Time
+	EventEndsAt              pgtype.Timestamptz
 	EventLocation            string
 	EventCoverKey            *string
+	ActiveTicketCount        int32
+	UsedTicketCount          int32
 }
 
 func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]ListBookingsByUserRow, error) {
@@ -934,8 +939,11 @@ func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]L
 			&i.EventTitle,
 			&i.EventSlug,
 			&i.EventStartsAt,
+			&i.EventEndsAt,
 			&i.EventLocation,
 			&i.EventCoverKey,
+			&i.ActiveTicketCount,
+			&i.UsedTicketCount,
 		); err != nil {
 			return nil, err
 		}

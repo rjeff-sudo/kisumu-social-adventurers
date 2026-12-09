@@ -177,7 +177,12 @@
             {{range .Data.PastBookings}}
               <div class="px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
                 <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 min-w-0">
-                  {{template "status_badge" .Status}}
+                  {{$lbl := index $.Data.PastBookingLabels .Reference}}
+                  {{if $lbl}}
+                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {{if eq $lbl "Attended"}}bg-emerald-100 text-emerald-800{{else}}bg-slate-100 text-slate-700{{end}}">{{$lbl}}</span>
+                  {{else}}
+                    {{template "status_badge" .Status}}
+                  {{end}}
                   <span class="font-mono text-[11px] text-muted shrink-0">{{.Reference}}</span>
                   <span class="font-semibold text-ink truncate">{{.EventTitle}}</span>
                 </div>

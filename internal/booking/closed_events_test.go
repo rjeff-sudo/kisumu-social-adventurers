@@ -616,3 +616,92 @@ func TestSlotDisplay_OnlyNLeft_InsufficientSlots_And_SoldOutPayments(t *testing.
 		t.Fatalf("reserved booking balance payment must succeed when event is sold out, got %d: %s", recPay3.Code, recPay3.Body.String())
 	}
 }
+
+func TestAccountBookings_AttendedAndEventEnded(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	auditSvc := audit.NewService(database.Queries)
+	svc := booking.NewService(database)
+	h := booking.NewHandler(svc, database, engine, nil, auditSvc, nil)
+
+	p := testutil.NextPhone()
+	u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+		Email: testutil.NextEmail("acctpast"), PasswordHash: "hash", FullName: "Account Member",
+		Phone: &p, Role: "member", TermsAcceptedAt: time.Now(),
+	})
+	if err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+
+	hapEv, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Active Happening Event", Slug: testutil.NextSlug("acct-hap"), Category: "social",
+		StartsAt: time.Now().Add(-2 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	endedEv, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Ended Past Event", Slug: testutil.NextSlug("acct-end"), Category: "social",
+		StartsAt: time.Now().Add(-30 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	attendedEv, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Attended Event", Slug: testutil.NextSlug("acct-att"), Category: "social",
+		StartsAt: time.Now().Add(24 * time.Hour), PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+
+	seedConfirmed := func(ev gen.Event, checkIn bool) string {
+		ref := testutil.NextBookingRef()
+		bkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+			Reference: ref, UserID: u.ID, EventID: ev.ID, Seats: 1,
+			UnitPriceKes: 1500, TotalKes: 1500,
+			ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+			Plan:      "full", TermsVersion: u.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		})
+		if err != nil {
+			t.Fatalf("create booking: %v", err)
+		}
+		if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+			ID: bkg.ID, Status: "confirmed", PaidKes: 1500,
+		}); err != nil {
+			t.Fatalf("confirm booking: %v", err)
+		}
+		tk, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+			BookingID: bkg.ID, SeatNo: 1, Code: "KSA1:ACCT" + ref + testutil.NextReceipt10() + "000000",
+		})
+		if err != nil {
+			t.Fatalf("create ticket: %v", err)
+		}
+		if checkIn {
+			if _, err := database.Pool.Exec(ctx, "UPDATE tickets SET checked_in_at = NOW(), checked_in_by = $1 WHERE id = $2", u.ID, tk.ID); err != nil {
+				t.Fatalf("check in ticket: %v", err)
+			}
+		}
+		return ref
+	}
+
+	hapRef := seedConfirmed(hapEv, false)
+	endRef := seedConfirmed(endedEv, false)
+	attRef := seedConfirmed(attendedEv, true)
+
+	rec := httptest.NewRecorder()
+	h.AccountBookings(rec, withMemberCtx(httptest.NewRequest("GET", "/account", nil), u))
+	assertNoTemplateError(t, "account bookings", rec)
+	body := rec.Body.String()
+
+	// Happening-now booking stays active with View Tickets
+	if !strings.Contains(body, "/tickets/"+hapRef) {
+		t.Errorf("happening-now booking %s should stay active with View Tickets link", hapRef)
+	}
+	// Ended and Attended move to Past & Expired Bookings with their labels
+	if !strings.Contains(body, "Event ended") || !strings.Contains(body, endRef) {
+		t.Errorf("ended booking %s should be labelled 'Event ended'", endRef)
+	}
+	if !strings.Contains(body, "Attended") || !strings.Contains(body, attRef) {
+		t.Errorf("attended booking %s should be labelled 'Attended'", attRef)
+	}
+	// DB status unchanged
+	for _, ref := range []string{hapRef, endRef, attRef} {
+		got, _ := database.Queries.GetBookingByRef(ctx, ref)
+		if got.Status != "confirmed" {
+			t.Errorf("booking %s DB status must remain confirmed, got %q", ref, got.Status)
+		}
+	}
+}
