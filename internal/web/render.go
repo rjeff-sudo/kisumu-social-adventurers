@@ -185,6 +185,12 @@ func funcMap() template.FuncMap {
 			return a * b
 		},
 		"hasPrefix":          strings.HasPrefix,
+		"deref": func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		},
 		"lower":              strings.ToLower,
 		"title":              strings.Title,
 		"formatSupportPhone": db.FormatSupportPhone,
@@ -206,7 +212,7 @@ func funcMap() template.FuncMap {
 			if strings.HasPrefix(s, "/") {
 				return s
 			}
-			if strings.HasPrefix(s, "gallery/") || strings.HasPrefix(s, "lodges/") {
+			if strings.HasPrefix(s, "gallery/") || strings.HasPrefix(s, "lodges/") || strings.HasPrefix(s, "events/") {
 				return "/media/" + s
 			}
 			return "/static/media/" + s

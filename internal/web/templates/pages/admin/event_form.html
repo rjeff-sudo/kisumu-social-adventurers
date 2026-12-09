@@ -9,7 +9,7 @@
   </div>
 
   <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder shadow-md">
-    <form method="POST" action="/admin/events" class="space-y-6">
+    <form method="POST" action="/admin/events" enctype="multipart/form-data" class="space-y-6">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
 
       <div>
@@ -81,15 +81,36 @@
         </div>
       </div>
 
-      <div>
-        <label class="block text-xs font-semibold text-ink mb-1">Cover Photo Asset</label>
-        <select name="cover_key" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
-          <option value="lake-cruise.jpg">lake-cruise.jpg (Sunset Boat Cruise)</option>
-          <option value="kit-mikayi.jpg">kit-mikayi.jpg (Kit Mikayi Rock Climbing)</option>
-          <option value="mara-safari.jpg">mara-safari.jpg (Safari Expedition)</option>
-          <option value="hippo-point.jpg">hippo-point.jpg (Hippo Point)</option>
-          <option value="sunset-lounge.jpg">sunset-lounge.jpg (Sunset Lounge)</option>
-        </select>
+      <div class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Cover Photo Preset</label>
+          <select name="cover_key" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
+            <option value="lake-cruise.jpg" {{if eq (deref .Data.Event.CoverKey) "lake-cruise.jpg"}}selected{{end}}>lake-cruise.jpg (Sunset Boat Cruise)</option>
+            <option value="kit-mikayi.jpg" {{if eq (deref .Data.Event.CoverKey) "kit-mikayi.jpg"}}selected{{end}}>kit-mikayi.jpg (Kit Mikayi Rock Climbing)</option>
+            <option value="mara-safari.jpg" {{if eq (deref .Data.Event.CoverKey) "mara-safari.jpg"}}selected{{end}}>mara-safari.jpg (Safari Expedition)</option>
+            <option value="hippo-point.jpg" {{if eq (deref .Data.Event.CoverKey) "hippo-point.jpg"}}selected{{end}}>hippo-point.jpg (Hippo Point)</option>
+            <option value="sunset-lounge.jpg" {{if eq (deref .Data.Event.CoverKey) "sunset-lounge.jpg"}}selected{{end}}>sunset-lounge.jpg (Sunset Lounge)</option>
+            {{if and .Data.Event.CoverKey (hasPrefix (deref .Data.Event.CoverKey) "events/")}}
+              <option value="{{deref .Data.Event.CoverKey}}" selected>Uploaded: {{deref .Data.Event.CoverKey}}</option>
+            {{end}}
+          </select>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label for="cover_image" class="block text-xs font-semibold text-ink mb-1">Or Upload Your Own Image (JPEG/PNG/WebP, max 5MB)</label>
+            <input type="file" id="cover_image" name="cover_image" accept="image/jpeg,image/png,image/webp" class="w-full text-xs text-muted file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary-50 file:text-primary-700">
+            <span class="text-[11px] text-muted block mt-1">An uploaded image overrides the preset above.</span>
+          </div>
+          <div>
+            <label for="cover_alt" class="block text-xs font-semibold text-ink mb-1">Cover Image Alt Text</label>
+            <input type="text" id="cover_alt" name="cover_alt" value="{{.Data.Event.CoverAlt}}" placeholder="Describe the cover photo for accessibility" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          </div>
+        </div>
+
+        <div id="cover-preview-wrap" class="{{if not .Data.Event.CoverKey}}hidden{{end}}">
+          <img id="cover-preview-img" src="{{if .Data.Event.CoverKey}}{{mediaURL .Data.Event.CoverKey}}{{end}}" alt="{{.Data.Event.CoverAlt}}" class="h-32 w-48 object-cover rounded-xl border border-cardborder">
+        </div>
       </div>
 
       <div>
@@ -157,4 +178,18 @@
     </form>
   </div>
 </div>
+<script>
+(function() {
+  const input = document.getElementById('cover_image');
+  const wrap = document.getElementById('cover-preview-wrap');
+  const img = document.getElementById('cover-preview-img');
+  if (!input || !wrap || !img) return;
+  input.addEventListener('change', () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    img.src = URL.createObjectURL(f);
+    wrap.classList.remove('hidden');
+  });
+})();
+</script>
 {{end}}

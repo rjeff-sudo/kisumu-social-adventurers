@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -342,8 +343,15 @@ func (h *Handler) respondDomainOrInternalError(w http.ResponseWriter, r *http.Re
 	h.respondError(w, r, http.StatusInternalServerError, defaultMsg, err)
 }
 
+func (h *Handler) parseRequestForm(r *http.Request) error {
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		return r.ParseMultipartForm(10 << 20)
+	}
+	return r.ParseForm()
+}
+
 func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
+	if err := h.parseRequestForm(r); err != nil {
 		h.respondError(w, r, http.StatusBadRequest, "Invalid form data submitted", err)
 		return
 	}
@@ -361,6 +369,23 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	isTrip := r.FormValue("is_trip") == "true" || r.FormValue("is_trip") == "on"
 	isAdultOnly := r.FormValue("is_adult_only") == "true" || r.FormValue("is_adult_only") == "on"
 	coverKey := strings.TrimSpace(r.FormValue("cover_key"))
+	coverAlt := strings.TrimSpace(r.FormValue("cover_alt"))
+
+	var savedDiskPath string
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if _, fh, fErr := r.FormFile("cover_image"); fErr == nil && fh != nil {
+			fileKey, diskPath, _, _, upErr := h.saveValidatedUploadedImage(fh, "events")
+			if upErr != nil {
+				h.respondDomainOrInternalError(w, r, upErr, "Invalid event cover image")
+				return
+			}
+			coverKey = fileKey
+			savedDiskPath = diskPath
+		} else if fErr != nil && !errors.Is(fErr, http.ErrMissingFile) {
+			h.respondDomainOrInternalError(w, r, domainErr("failed to read uploaded cover image"), "Invalid cover image")
+			return
+		}
+	}
 
 	var coverKeyPtr *string
 	if coverKey != "" {
@@ -462,6 +487,7 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		Capacity:         int32(capacity),
 		Status:           status,
 		CoverKey:         coverKeyPtr,
+		CoverAlt:         coverAlt,
 		CoverFocalX:      50,
 		CoverFocalY:      50,
 		CreatedBy:        creatorID,
@@ -470,6 +496,9 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		ShowCountdown:    showCountdown,
 	})
 	if err != nil {
+		if savedDiskPath != "" {
+			_ = os.Remove(savedDiskPath)
+		}
 		h.respondDomainOrInternalError(w, r, err, "Failed to create event")
 		return
 	}
