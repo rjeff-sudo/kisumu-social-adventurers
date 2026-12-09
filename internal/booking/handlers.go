@@ -425,10 +425,14 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 			h.renderBookingLookupFailure(w, r, evErr, slug)
 			return
 		}
+		latestEvent = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, latestEvent)
 
 		var errMsg string
 		var domErr *DomainError
-		if errors.As(err, &domErr) {
+		var insErr *InsufficientSlotsError
+		if errors.As(err, &insErr) {
+			errMsg = insErr.Error()
+		} else if errors.As(err, &domErr) {
 			errMsg = domErr.Msg
 		} else {
 			reqID := httpx.GetRequestID(r)

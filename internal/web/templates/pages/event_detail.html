@@ -123,12 +123,15 @@
             </div>
             <div>
               <span class="text-muted block">Availability</span>
+              {{$seatsLeft := sub .Data.Event.Capacity .Data.Event.SeatsHeld}}
               {{if isEventStarted .Data.Event}}
                 <span class="font-semibold text-slate-600 text-sm">Closed</span>
               {{else if eq .Data.Event.Status "cancelled"}}
                 <span class="font-semibold text-rose-700 text-sm">Cancelled</span>
-              {{else if isEventSoldOut .Data.Event}}
+              {{else if le $seatsLeft 0}}
                 <span class="font-semibold text-slate-700 text-sm">Sold out</span>
+              {{else if le $seatsLeft 5}}
+                <span class="font-semibold text-amber-700 text-sm">Only {{$seatsLeft}} left</span>
               {{else}}
                 <span class="font-semibold text-emerald-700 text-sm">Available</span>
               {{end}}
