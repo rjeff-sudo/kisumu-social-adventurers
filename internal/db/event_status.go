@@ -78,6 +78,21 @@ func HasEventEnded(ev gen.Event, now time.Time) bool {
 	return !now.In(loc).Before(EventEndsAt(ev).In(loc))
 }
 
+// TicketState derives a ticket's display state ("valid", "used", "expired", or "void")
+// without modifying the database.
+func TicketState(ticket gen.Ticket, booking gen.Booking, event gen.Event, now time.Time) string {
+	if booking.Status != "confirmed" || ticket.VoidedAt.Valid {
+		return "void"
+	}
+	if ticket.CheckedInAt.Valid {
+		return "used"
+	}
+	if HasEventEnded(event, now) {
+		return "expired"
+	}
+	return "valid"
+}
+
 // AdjustEventsSeatsHeldForExpired subtracts expired unblocked pending_payment holds
 // from each event's SeatsHeld in memory so expired holds never make an event look
 // sold out before the background expiry job reaps them.

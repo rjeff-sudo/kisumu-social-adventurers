@@ -55,3 +55,36 @@ func TestEventEndsAtAndLifecycleState(t *testing.T) {
 		})
 	}
 }
+
+func TestTicketState_Precedence(t *testing.T) {
+	loc, _ := time.LoadLocation("Africa/Nairobi")
+	start := time.Date(2026, 12, 15, 10, 0, 0, 0, loc)
+	ev := gen.Event{StartsAt: start}
+	beforeEnd := start.Add(1 * time.Hour)
+	afterEnd := start.Add(25 * time.Hour)
+
+	confirmed := gen.Booking{Status: "confirmed"}
+	cancelled := gen.Booking{Status: "cancelled"}
+	validTicket := gen.Ticket{}
+	usedTicket := gen.Ticket{CheckedInAt: pgtype.Timestamptz{Time: start.Add(10 * time.Minute), Valid: true}}
+	voidTicket := gen.Ticket{VoidedAt: pgtype.Timestamptz{Time: start, Valid: true}, CheckedInAt: pgtype.Timestamptz{Time: start, Valid: true}}
+
+	if got := db.TicketState(validTicket, cancelled, ev, beforeEnd); got != "void" {
+		t.Errorf("unconfirmed booking -> %q, want void", got)
+	}
+	if got := db.TicketState(voidTicket, confirmed, ev, beforeEnd); got != "void" {
+		t.Errorf("voided ticket -> %q, want void", got)
+	}
+	if got := db.TicketState(usedTicket, confirmed, ev, beforeEnd); got != "used" {
+		t.Errorf("used before end -> %q, want used", got)
+	}
+	if got := db.TicketState(usedTicket, confirmed, ev, afterEnd); got != "used" {
+		t.Errorf("used after end must stay 'used', got %q", got)
+	}
+	if got := db.TicketState(validTicket, confirmed, ev, afterEnd); got != "expired" {
+		t.Errorf("unused after end -> %q, want expired", got)
+	}
+	if got := db.TicketState(validTicket, confirmed, ev, beforeEnd); got != "valid" {
+		t.Errorf("unused before end -> %q, want valid", got)
+	}
+}
