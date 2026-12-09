@@ -160,8 +160,8 @@ func TestBookingFormAndSubmit_TemplateAndErrorSafety(t *testing.T) {
 			t.Fatalf("expected 200 re-render when sold out, got %d", recPost.Code)
 		}
 		assertNoTemplateError(t, "POST booking/book (sold out)", recPost)
-		if !strings.Contains(strings.ToLower(recPost.Body.String()), "not enough slots") {
-			t.Errorf("expected friendly sold-out domain message")
+		if !strings.Contains(recPost.Body.String(), "Only 1 slots are left for this event. Please choose fewer.") {
+			t.Errorf("expected friendly insufficient slots message, got: %s", recPost.Body.String())
 		}
 
 		// Now fill last seat -> GET renders booking/sold_out cleanly without 500

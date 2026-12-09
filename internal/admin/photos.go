@@ -339,7 +339,7 @@ func (h *Handler) UploadEventPhotos(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if h.audit != nil {
-			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "photo_uploaded", "photo", photo.ID.String(), nil, map[string]any{
+			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "photo_uploaded", "photo", photo.ID.String(), nil, map[string]any{
 				"album_id": album.ID.String(),
 				"event_id": event.ID.String(),
 				"file_key": fileKey,
@@ -402,7 +402,7 @@ func (h *Handler) DeleteEventPhoto(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if h.audit != nil {
-		_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "photo_deleted", "photo", photo.ID.String(), map[string]any{
+		_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "photo_deleted", "photo", photo.ID.String(), map[string]any{
 			"album_id": album.ID.String(),
 			"event_id": event.ID.String(),
 			"file_key": photo.FileKey,

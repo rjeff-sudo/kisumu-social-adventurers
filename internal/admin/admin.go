@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/audit"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
@@ -332,6 +333,38 @@ func (h *Handler) respondDomainOrInternalError(w http.ResponseWriter, r *http.Re
 	if strings.Contains(errMsg, "payments_mpesa_receipt_key") {
 		h.respondError(w, r, http.StatusBadRequest, "This M-Pesa receipt has already been used on another payment", err)
 		return
+	}
+
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23505":
+			if pgErr.ConstraintName == "events_slug_key" || strings.Contains(pgErr.Detail, "slug") {
+				h.respondError(w, r, http.StatusBadRequest, "This slug is already used. Choose another.", err)
+				return
+			}
+		case "23514":
+			switch pgErr.ConstraintName {
+			case "events_slug_check":
+				h.respondError(w, r, http.StatusBadRequest, "Slug must use lowercase letters, numbers, and hyphens only.", err)
+				return
+			case "events_category_check":
+				h.respondError(w, r, http.StatusBadRequest, "Category must be one of: social, adventure, safari, or clubbing.", err)
+				return
+			case "events_title_check":
+				h.respondError(w, r, http.StatusBadRequest, "Event title must be between 3 and 120 characters.", err)
+				return
+			case "events_ends_chk":
+				h.respondError(w, r, http.StatusBadRequest, "Event end date and time must be after the start date and time.", err)
+				return
+			case "events_closes_chk":
+				h.respondError(w, r, http.StatusBadRequest, "Booking close time must be on or before the event start time.", err)
+				return
+			case "events_seats_chk":
+				h.respondError(w, r, http.StatusBadRequest, "Capacity cannot be less than slots currently held or booked.", err)
+				return
+			}
+		}
 	}
 
 	var domErr *DomainError
@@ -1075,7 +1108,7 @@ func (h *Handler) OverridePaymentLimit(w http.ResponseWriter, r *http.Request) {
 		}
 
 		if h.audit != nil {
-			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "payment_limit_override", "booking", bkg.Reference, nil, map[string]any{
+			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "payment_limit_override", "booking", bkg.Reference, nil, map[string]any{
 				"booking_id": bkg.ID.String(),
 				"status":     bkg.Status,
 				"reason":     reason,
@@ -1656,7 +1689,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 			}
 
 			if h.audit != nil {
-				_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "confirm_flagged_payment_queued_refund", "payment", payment.ID.String(), map[string]any{
+				_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "confirm_flagged_payment_queued_refund", "payment", payment.ID.String(), map[string]any{
 					"previous_status": payment.Status,
 					"booking_status":  booking.Status,
 				}, map[string]any{
@@ -1839,7 +1872,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 
 		// 7. Write audit log
 		if h.audit != nil {
-			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "confirm_flagged_payment", "payment", payment.ID.String(), map[string]any{
+			_ = h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "confirm_flagged_payment", "payment", payment.ID.String(), map[string]any{
 				"previous_status": payment.Status,
 				"flagged_reason":  payment.FlaggedReason,
 			}, map[string]any{
@@ -2001,7 +2034,7 @@ func (h *Handler) RejectFlaggedPayment(w http.ResponseWriter, r *http.Request) {
 
 		// Audit log
 		if h.audit != nil {
-			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Email, "reject_flagged_payment", "payment", payment.ID.String(), map[string]any{
+			if err := h.audit.Log(r.Context(), &adminUser.ID, adminUser.Role, "reject_flagged_payment", "payment", payment.ID.String(), map[string]any{
 				"previous_status": payment.Status,
 				"flagged_reason":  payment.FlaggedReason,
 			}, map[string]any{

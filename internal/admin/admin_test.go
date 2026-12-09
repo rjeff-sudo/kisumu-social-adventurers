@@ -455,7 +455,7 @@ func TestAdminHandlersSanitizeRawDatabaseErrors(t *testing.T) {
 	}
 
 	// Must contain a friendly message and Request ID
-	if !strings.Contains(body, "Failed to create event") {
+	if !strings.Contains(body, "This slug is already used. Choose another.") {
 		t.Errorf("expected friendly error message, got: %s", body)
 	}
 	if !strings.Contains(body, "Request ID: req-test-security-12345") {
