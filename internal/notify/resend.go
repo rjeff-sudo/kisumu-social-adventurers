@@ -511,6 +511,61 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 		textBody = fmt.Sprintf("Hello,\n\nPlease verify your email address:\n%s\n", verifyURL)
 		htmlBody = fmt.Sprintf("<p>Hello,</p><p><a href=\"%s\">Verify Email Address</a></p>", html.EscapeString(verifyURL))
 
+	case "event_reminder":
+		title := getStr("event_title")
+		firstName := getStr("first_name")
+		if firstName == "" {
+			firstName = "there"
+		}
+		eventDate := getStr("event_date")
+		venue := getStr("venue")
+		meetingPoint := getStr("meeting_point")
+		ticketsURL := getStr("tickets_url")
+		supportPhone := getStr("support_phone")
+
+		var ticketList []string
+		if rawList, ok := p["ticket_nos"].([]any); ok {
+			for _, item := range rawList {
+				if s, ok := item.(string); ok && s != "" {
+					ticketList = append(ticketList, s)
+				}
+			}
+		}
+		ticketsStr := strings.Join(ticketList, ", ")
+		if ticketsStr == "" {
+			ticketsStr = getStr("reference")
+		}
+
+		helpText := "Need help? Reply to this email."
+		helpHTML := "Need help? Reply to this email."
+		if supportPhone != "" {
+			helpText = fmt.Sprintf("Need help? Reply to this email or call/WhatsApp %s.", supportPhone)
+			helpHTML = fmt.Sprintf("Need help? Reply to this email or call/WhatsApp %s.", html.EscapeString(supportPhone))
+		}
+
+		subject = fmt.Sprintf("Reminder: %s is coming up", title)
+		textBody = fmt.Sprintf(
+			"Hi %s,\n\nYour event %s is coming up!\n\nDate & Time: %s\nVenue: %s\nMeeting Point: %s\nTicket Numbers: %s\n\nOpen your tickets: %s\n\n%s\n\nKisumu Social Adventures",
+			firstName, title, eventDate, venue, meetingPoint, ticketsStr, ticketsURL, helpText,
+		)
+		htmlBody = fmt.Sprintf(
+			"<p>Hi %s,</p><p>Your event <strong>%s</strong> is coming up!</p>"+
+				"<p><strong>Date &amp; Time:</strong> %s<br>"+
+				"<strong>Venue:</strong> %s<br>"+
+				"<strong>Meeting Point:</strong> %s<br>"+
+				"<strong>Ticket Numbers:</strong> %s</p>"+
+				"<p><a href=\"%s\" style=\"display:inline-block;padding:10px 18px;background:#166534;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;\">Open your tickets</a></p>"+
+				"<p>%s</p><p>Kisumu Social Adventures</p>",
+			html.EscapeString(firstName),
+			html.EscapeString(title),
+			html.EscapeString(eventDate),
+			html.EscapeString(venue),
+			html.EscapeString(meetingPoint),
+			html.EscapeString(ticketsStr),
+			html.EscapeString(ticketsURL),
+			helpHTML,
+		)
+
 	default:
 		msg := getStr("message")
 		if msg == "" {
@@ -522,4 +577,14 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 	}
 
 	return subject, htmlBody, textBody, attachments, nil
+}
+
+// RenderEventReminderEmailForPreview renders the event_reminder email for the dev-only CLI preview.
+func RenderEventReminderEmailForPreview(payload map[string]any) (subject, textBody, htmlBody string, err error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	sub, h, t, _, err := renderNotificationEmail("event_reminder", raw)
+	return sub, t, h, err
 }

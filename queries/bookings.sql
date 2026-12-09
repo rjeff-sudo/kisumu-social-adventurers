@@ -40,6 +40,26 @@ JOIN events e ON b.event_id = e.id
 WHERE b.user_id = $1
 ORDER BY b.created_at DESC;
 
+-- name: ListConfirmedBookingsForEventReminder :many
+SELECT b.id, b.reference, b.seats, b.user_id,
+       u.email AS user_email, u.full_name AS user_name,
+       e.title AS event_title, e.starts_at AS event_starts_at,
+       e.location_name AS event_location, e.meeting_point AS event_meeting_point
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+JOIN events e ON b.event_id = e.id
+WHERE b.status = 'confirmed'
+  AND b.confirmed_at IS NOT NULL
+  AND e.status = 'published'
+  AND e.starts_at - interval '24 hours' <= @now_ts::timestamptz
+  AND e.starts_at - interval '2 hours' >= @now_ts::timestamptz
+  AND b.confirmed_at <= @confirmed_before::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM notifications n
+    WHERE n.dedupe_key = 'email:event_reminder:' || b.reference
+  )
+ORDER BY e.starts_at ASC, b.created_at ASC;
+
 -- name: UpdateBookingStatus :one
 UPDATE bookings
 SET status = $2,

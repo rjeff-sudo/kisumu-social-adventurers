@@ -1047,6 +1047,76 @@ func (q *Queries) ListBookingsForEventAdmin(ctx context.Context, eventID uuid.UU
 	return items, nil
 }
 
+const listConfirmedBookingsForEventReminder = `-- name: ListConfirmedBookingsForEventReminder :many
+SELECT b.id, b.reference, b.seats, b.user_id,
+       u.email AS user_email, u.full_name AS user_name,
+       e.title AS event_title, e.starts_at AS event_starts_at,
+       e.location_name AS event_location, e.meeting_point AS event_meeting_point
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+JOIN events e ON b.event_id = e.id
+WHERE b.status = 'confirmed'
+  AND b.confirmed_at IS NOT NULL
+  AND e.status = 'published'
+  AND e.starts_at - interval '24 hours' <= $1::timestamptz
+  AND e.starts_at - interval '2 hours' >= $1::timestamptz
+  AND b.confirmed_at <= $2::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM notifications n
+    WHERE n.dedupe_key = 'email:event_reminder:' || b.reference
+  )
+ORDER BY e.starts_at ASC, b.created_at ASC
+`
+
+type ListConfirmedBookingsForEventReminderParams struct {
+	NowTs           time.Time
+	ConfirmedBefore time.Time
+}
+
+type ListConfirmedBookingsForEventReminderRow struct {
+	ID                uuid.UUID
+	Reference         string
+	Seats             int16
+	UserID            uuid.UUID
+	UserEmail         string
+	UserName          string
+	EventTitle        string
+	EventStartsAt     time.Time
+	EventLocation     string
+	EventMeetingPoint string
+}
+
+func (q *Queries) ListConfirmedBookingsForEventReminder(ctx context.Context, arg ListConfirmedBookingsForEventReminderParams) ([]ListConfirmedBookingsForEventReminderRow, error) {
+	rows, err := q.db.Query(ctx, listConfirmedBookingsForEventReminder, arg.NowTs, arg.ConfirmedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConfirmedBookingsForEventReminderRow
+	for rows.Next() {
+		var i ListConfirmedBookingsForEventReminderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.Seats,
+			&i.UserID,
+			&i.UserEmail,
+			&i.UserName,
+			&i.EventTitle,
+			&i.EventStartsAt,
+			&i.EventLocation,
+			&i.EventMeetingPoint,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listPaymentLockedBookingsAdmin = `-- name: ListPaymentLockedBookingsAdmin :many
 SELECT b.id, b.reference, b.status, b.plan, b.paid_kes, b.total_kes, b.balance_due_at,
        e.title as event_title, u.full_name as user_name, u.email as user_email,

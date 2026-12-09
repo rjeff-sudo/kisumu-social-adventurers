@@ -279,6 +279,44 @@ func (s *Service) SendInstalmentReminder(ctx context.Context, userID uuid.UUID, 
 	}
 }
 
+// SendEventReminder queues an email-only 24-hour reminder for a confirmed booking.
+func (s *Service) SendEventReminder(ctx context.Context, userID uuid.UUID, email, fullName, reference, eventTitle string, startsAt time.Time, venue, meetingPoint string, ticketNos []string) error {
+	if email == "" {
+		return nil
+	}
+	loc, err := time.LoadLocation("Africa/Nairobi")
+	if err != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+	eventDate := startsAt.In(loc).Format("Mon 02 Jan 2006 at 3:04 PM") + " (Nairobi time)"
+
+	firstName := "there"
+	if fields := strings.Fields(strings.TrimSpace(fullName)); len(fields) > 0 {
+		firstName = fields[0]
+	}
+
+	baseURL := "https://kisumusocialadventures.co.ke"
+	if s.cfg != nil && strings.TrimSpace(s.cfg.AppBaseURL) != "" {
+		baseURL = strings.TrimRight(strings.TrimSpace(s.cfg.AppBaseURL), "/")
+	}
+	ticketsURL := baseURL + "/tickets/" + reference
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+
+	payload := map[string]any{
+		"reference":     reference,
+		"first_name":    firstName,
+		"event_title":   eventTitle,
+		"event_date":    eventDate,
+		"venue":         venue,
+		"meeting_point": meetingPoint,
+		"ticket_nos":    ticketNos,
+		"tickets_url":   ticketsURL,
+		"support_phone": supportPhone,
+	}
+	dedupeKey := fmt.Sprintf("email:event_reminder:%s", reference)
+	return s.Queue(ctx, "event_reminder", "email", &userID, email, payload, dedupeKey)
+}
+
 // SendBookingForfeited queues notifications when a reserved booking is forfeited.
 func (s *Service) SendBookingForfeited(ctx context.Context, userID uuid.UUID, email, phone, reference, eventTitle string, creditAmount int32, creditExpiryDays int) {
 	msg := fmt.Sprintf("Your reservation for %s has passed its balance deadline. Your paid deposit of KES %d has been credited to your account as a carry-forward credit valid for %d days.", eventTitle, creditAmount, creditExpiryDays)
