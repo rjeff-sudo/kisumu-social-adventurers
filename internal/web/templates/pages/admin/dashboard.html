@@ -53,6 +53,7 @@
             <th class="p-4 font-semibold">Date</th>
             <th class="p-4 font-semibold">Price</th>
             <th class="p-4 font-semibold">Booked / Cap</th>
+            <th class="p-4 font-semibold">Scanned</th>
             <th class="p-4 font-semibold">Status</th>
             <th class="p-4 font-semibold text-right">Actions</th>
           </tr>
@@ -63,7 +64,13 @@
               <td class="p-4 font-bold text-ink">{{.Title}}</td>
               <td class="p-4 text-muted">{{formatDate .StartsAt}}</td>
               <td class="p-4 font-semibold text-primary-700">KES {{formatMoney .PriceKes}}</td>
-              <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} slots</td>
+              <td class="p-4">
+                <a href="/admin/events/{{.ID}}/attendance" class="text-primary-700 hover:underline font-semibold">{{.SeatsHeld}} / {{.Capacity}} slots</a>
+              </td>
+              <td class="p-4 font-mono">
+                {{$sc := index $.Data.ScannedByEvent .ID.String}}
+                {{if $sc}}{{$sc}}{{else}}0 / 0{{end}}
+              </td>
               <td class="p-4">{{template "status_badge" .Status}}</td>
               <td class="p-4 text-right space-x-2">
                 <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>
@@ -72,7 +79,7 @@
             </tr>
           {{else}}
             <tr>
-              <td colspan="6" class="p-8 text-center text-muted">No upcoming events found.</td>
+              <td colspan="7" class="p-8 text-center text-muted">No upcoming events found.</td>
             </tr>
           {{end}}
         </tbody>

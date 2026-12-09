@@ -115,16 +115,24 @@ func (h *Handler) Dashboard(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	scannedByEvent := make(map[string]string)
+	if scanRows, sErr := h.db.Queries.CountCheckedInByEvent(r.Context()); sErr == nil {
+		for _, sr := range scanRows {
+			scannedByEvent[sr.EventID.String()] = fmt.Sprintf("%d / %d", sr.ScannedCount, sr.BookedTickets)
+		}
+	}
+
 	h.renderAdmin(w, r, "admin/dashboard", web.PageData{
 		Title:     "Admin Dashboard | Kisumu Social Adventures",
 		ActiveNav: "admin",
 		Data: map[string]any{
-			"UpcomingCount": len(upcoming),
-			"FlaggedCount":  len(flagged),
-			"RefundsCount":  len(dueRefunds),
-			"ReportsCount":  openReports,
-			"FlaggedList":   flagged,
-			"Upcoming":      upcoming,
+			"UpcomingCount":  len(upcoming),
+			"FlaggedCount":   len(flagged),
+			"RefundsCount":   len(dueRefunds),
+			"ReportsCount":   openReports,
+			"FlaggedList":    flagged,
+			"Upcoming":       upcoming,
+			"ScannedByEvent": scannedByEvent,
 		},
 	})
 }
@@ -147,6 +155,113 @@ func (h *Handler) ListEvents(w http.ResponseWriter, r *http.Request) {
 		Data: map[string]any{
 			"Events":      eventsList,
 			"StaffCounts": staffCounts,
+		},
+	})
+}
+
+type attendanceRowView struct {
+	Holder      string
+	SlotLabel   string
+	TicketNo    string
+	Reference   string
+	PhoneLast3  string
+	IsScanned   bool
+	StatusLabel string
+}
+
+func (h *Handler) ShowEventAttendance(w http.ResponseWriter, r *http.Request) {
+	user := auth.CurrentUser(r)
+	if user == nil || user.Role != "admin" {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/attendance")
+	eventUUID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "Invalid event ID", err)
+		return
+	}
+
+	event, err := h.db.Queries.GetEventByID(r.Context(), eventUUID)
+	if err != nil {
+		h.respondError(w, r, http.StatusNotFound, "Event not found", err)
+		return
+	}
+
+	show := strings.TrimSpace(r.URL.Query().Get("show"))
+	switch show {
+	case "scanned", "not_scanned":
+	default:
+		show = "all"
+	}
+
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	escapedQ := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+
+	summary, err := h.db.Queries.GetEventAttendanceSummary(r.Context(), eventUUID)
+	if err != nil {
+		h.respondError(w, r, http.StatusInternalServerError, "Failed to load attendance summary", err)
+		return
+	}
+
+	rows, err := h.db.Queries.ListEventAttendance(r.Context(), gen.ListEventAttendanceParams{
+		EventID:      eventUUID,
+		ShowFilter:   show,
+		EscapedQuery: escapedQ,
+	})
+	if err != nil {
+		h.respondError(w, r, http.StatusInternalServerError, "Failed to load attendance list", err)
+		return
+	}
+
+	loc, locErr := time.LoadLocation("Africa/Nairobi")
+	if locErr != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+
+	views := make([]attendanceRowView, 0, len(rows))
+	for _, row := range rows {
+		statusLabel := "Not yet scanned"
+		if row.CheckedInAt.Valid {
+			tStr := row.CheckedInAt.Time.In(loc).Format("02 Jan 2006 3:04 PM")
+			staffFirst := ""
+			if parts := strings.Fields(row.CheckedInByName); len(parts) > 0 {
+				staffFirst = parts[0]
+			}
+			if staffFirst != "" {
+				statusLabel = fmt.Sprintf("Scanned at %s by %s", tStr, staffFirst)
+			} else {
+				statusLabel = fmt.Sprintf("Scanned at %s", tStr)
+			}
+		}
+		views = append(views, attendanceRowView{
+			Holder:      row.Holder,
+			SlotLabel:   fmt.Sprintf("Slot %d of %d", row.SeatNo, row.TotalSeats),
+			TicketNo:    fmt.Sprintf("%s-%d", row.Reference, row.SeatNo),
+			Reference:   row.Reference,
+			PhoneLast3:  row.PhoneLast3,
+			IsScanned:   row.CheckedInAt.Valid,
+			StatusLabel: statusLabel,
+		})
+	}
+
+	notYetScanned := summary.TotalTickets - summary.ScannedCount
+	if notYetScanned < 0 {
+		notYetScanned = 0
+	}
+
+	h.renderAdmin(w, r, "admin/attendance", web.PageData{
+		Title:     "Attendance: " + event.Title + " | Admin",
+		ActiveNav: "admin_events",
+		Data: map[string]any{
+			"Event":         event,
+			"Summary":       summary,
+			"NotYetScanned": notYetScanned,
+			"Rows":          views,
+			"Show":          show,
+			"Query":         q,
 		},
 	})
 }

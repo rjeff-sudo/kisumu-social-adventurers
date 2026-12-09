@@ -94,6 +94,49 @@ WHERE b.event_id = $1 AND b.status = 'confirmed' AND t.voided_at IS NULL;
 -- name: VoidTicketsForBooking :exec
 UPDATE tickets SET voided_at = now() WHERE booking_id = $1;
 
+-- name: CountCheckedInByEvent :many
+SELECT b.event_id,
+       COUNT(t.id) FILTER (WHERE t.checked_in_at IS NOT NULL)::int AS scanned_count,
+       COUNT(t.id)::int AS booked_tickets
+FROM tickets t
+JOIN bookings b ON t.booking_id = b.id
+WHERE b.status = 'confirmed' AND t.voided_at IS NULL
+GROUP BY b.event_id;
+
+-- name: GetEventAttendanceSummary :one
+SELECT
+  COALESCE((SELECT SUM(b.seats) FROM bookings b WHERE b.event_id = $1 AND b.status = 'confirmed'), 0)::int AS booked_slots,
+  COALESCE((SELECT SUM(b.seats) FROM bookings b WHERE b.event_id = $1 AND b.status = 'reserved'), 0)::int AS reserved_slots,
+  COALESCE((SELECT SUM(b.seats) FROM bookings b WHERE b.event_id = $1 AND b.status = 'pending_payment' AND (b.expires_at >= now() OR EXISTS (SELECT 1 FROM payments p WHERE p.booking_id = b.id AND p.status IN ('initiated','pending','flagged')))), 0)::int AS held_unpaid_slots,
+  COALESCE((SELECT COUNT(t.id) FILTER (WHERE t.checked_in_at IS NOT NULL) FROM tickets t JOIN bookings b ON t.booking_id = b.id WHERE b.event_id = $1 AND b.status = 'confirmed' AND t.voided_at IS NULL), 0)::int AS scanned_count,
+  COALESCE((SELECT COUNT(t.id) FROM tickets t JOIN bookings b ON t.booking_id = b.id WHERE b.event_id = $1 AND b.status = 'confirmed' AND t.voided_at IS NULL), 0)::int AS total_tickets;
+
+-- name: ListEventAttendance :many
+SELECT t.id, t.seat_no, t.checked_in_at, b.reference, b.seats AS total_seats,
+       u.full_name AS holder,
+       COALESCE(RIGHT(u.phone, 3), '')::text AS phone_last3,
+       COALESCE(su.full_name, '')::text AS checked_in_by_name
+FROM tickets t
+JOIN bookings b ON t.booking_id = b.id
+JOIN users u ON b.user_id = u.id
+LEFT JOIN users su ON t.checked_in_by = su.id
+WHERE b.event_id = @event_id
+  AND b.status = 'confirmed'
+  AND t.voided_at IS NULL
+  AND (
+    @show_filter::text = 'all'
+    OR (@show_filter::text = 'scanned' AND t.checked_in_at IS NOT NULL)
+    OR (@show_filter::text = 'not_scanned' AND t.checked_in_at IS NULL)
+  )
+  AND (
+    @escaped_query::text = ''
+    OR u.full_name ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+    OR b.reference ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+    OR (b.reference || '-' || t.seat_no::text) ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+  )
+ORDER BY LOWER(u.full_name) ASC, b.reference ASC, t.seat_no ASC
+LIMIT 500;
+
 -- name: UndoCheckIn :one
 UPDATE tickets t
 SET checked_in_at = NULL, checked_in_by = NULL
