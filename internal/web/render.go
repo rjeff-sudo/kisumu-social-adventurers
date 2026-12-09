@@ -220,6 +220,12 @@ func funcMap() template.FuncMap {
 		"isEventEnded": func(ev gen.Event) bool {
 			return db.HasEventEnded(ev, time.Now())
 		},
+		"eventState": func(ev gen.Event) string {
+			return db.EventLifecycleState(ev, time.Now())
+		},
+		"eventEndsAt": func(ev gen.Event) time.Time {
+			return db.EventEndsAt(ev)
+		},
 		"isEventSoldOut": func(ev gen.Event) bool {
 			_, reason := db.EventClosedStatus(ev, time.Now())
 			return reason == "sold_out"

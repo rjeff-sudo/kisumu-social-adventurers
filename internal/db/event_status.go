@@ -8,12 +8,36 @@ import (
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 )
 
+const DefaultEventDuration = 24 * time.Hour
+
 func nairobiLocation() *time.Location {
 	loc, err := time.LoadLocation("Africa/Nairobi")
 	if err != nil {
 		return time.FixedZone("EAT", 3*3600)
 	}
 	return loc
+}
+
+// EventEndsAt returns the event's explicit EndsAt if valid, otherwise StartsAt + DefaultEventDuration (24h).
+func EventEndsAt(ev gen.Event) time.Time {
+	if ev.EndsAt.Valid {
+		return ev.EndsAt.Time
+	}
+	return ev.StartsAt.Add(DefaultEventDuration)
+}
+
+// EventLifecycleState returns "upcoming", "happening_now", or "past" in Africa/Nairobi time.
+// Exactly at EventEndsAt counts as "past".
+func EventLifecycleState(ev gen.Event, now time.Time) string {
+	loc := nairobiLocation()
+	n := now.In(loc)
+	if n.Before(ev.StartsAt.In(loc)) {
+		return "upcoming"
+	}
+	if n.Before(EventEndsAt(ev).In(loc)) {
+		return "happening_now"
+	}
+	return "past"
 }
 
 // EventClosedStatus reports whether an event is closed for new bookings at now
@@ -48,13 +72,10 @@ func HasEventStarted(ev gen.Event, now time.Time) bool {
 	return !now.In(loc).Before(ev.StartsAt.In(loc))
 }
 
-// HasEventEnded reports whether an event has an end time that has been reached or passed in Africa/Nairobi.
+// HasEventEnded reports whether an event's effective end time (EventEndsAt) has been reached or passed in Africa/Nairobi.
 func HasEventEnded(ev gen.Event, now time.Time) bool {
-	if !ev.EndsAt.Valid {
-		return false
-	}
 	loc := nairobiLocation()
-	return !now.In(loc).Before(ev.EndsAt.Time.In(loc))
+	return !now.In(loc).Before(EventEndsAt(ev).In(loc))
 }
 
 // AdjustEventsSeatsHeldForExpired subtracts expired unblocked pending_payment holds

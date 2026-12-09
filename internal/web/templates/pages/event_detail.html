@@ -34,11 +34,19 @@
       <!-- Title & Key Facts -->
       <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder space-y-6">
         <!-- Live Countdown Banner (Nairobi Time) -->
-        {{if isEventStarted .Data.Event}}
+        {{$evState := eventState .Data.Event}}
+        {{if eq $evState "past"}}
           <div class="p-4 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-between gap-3">
             <span class="text-xs font-bold uppercase tracking-wider text-slate-600">Nairobi Time</span>
             <span class="px-3 py-1 rounded-xl bg-white text-slate-800 font-bold text-xs border border-slate-200">
-              {{if isEventEnded .Data.Event}}Event ended{{else}}Event has started{{end}}
+              Event ended
+            </span>
+          </div>
+        {{else if eq $evState "happening_now"}}
+          <div class="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+            <span class="text-xs font-bold uppercase tracking-wider text-emerald-800">Nairobi Time</span>
+            <span class="px-3 py-1 rounded-xl bg-emerald-700 text-white font-bold text-xs">
+              Happening now
             </span>
           </div>
         {{else if and .Data.Event.ShowCountdown .Data.CountdownEnabled (ne .Data.Event.Status "cancelled") (ne .Data.Event.Status "postponed")}}
@@ -46,9 +54,9 @@
             <div class="space-y-0.5">
               <span class="text-[10px] font-bold uppercase tracking-wider text-amber-900 block flex items-center gap-1.5">
                 <span class="w-2 h-2 rounded-full bg-emerald-500 animate-ping"></span>
-                <span>Live Departure Countdown &bull; Nairobi Time</span>
+                <span>Live Countdown &bull; Nairobi Time</span>
               </span>
-              <span class="text-sm font-outfit font-bold text-ink" id="countdown-label">Departing In:</span>
+              <span class="text-sm font-outfit font-bold text-ink" id="countdown-label">Starts in</span>
             </div>
             <div class="flex items-center gap-2 font-mono text-center" id="countdown-display">
               <div class="bg-white px-3 py-1.5 rounded-xl border border-cardborder shadow-sm">
@@ -248,11 +256,14 @@
     if (diff <= 0) {
       const label = document.getElementById('countdown-label');
       if (label) {
-        label.innerText = "Event has started";
+        label.textContent = "Happening now";
       }
       const display = document.getElementById('countdown-display');
       if (display) {
-        display.innerHTML = '<span class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-800 font-bold text-sm">Event has started</span>';
+        const badge = document.createElement('span');
+        badge.className = 'px-3 py-1.5 rounded-xl bg-emerald-700 text-white font-bold text-sm';
+        badge.textContent = 'Happening now';
+        display.replaceChildren(badge);
       }
       return;
     }

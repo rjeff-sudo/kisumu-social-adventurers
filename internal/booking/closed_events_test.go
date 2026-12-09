@@ -396,3 +396,65 @@ func TestPublicPagesHideRemainingSlotCounts(t *testing.T) {
 		t.Errorf("book page must hide remaining slot count from public")
 	}
 }
+
+func TestEventTiming_HappeningNowAndEnded(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	eventsHandler := events.NewHandler(database.Queries, engine)
+
+	nowEv, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Happening Now Cruise", Slug: testutil.NextSlug("hap-now"), Category: "social",
+		StartsAt: time.Now().Add(-1 * time.Hour),
+		EndsAt:   pgtype.Timestamptz{Time: time.Now().Add(23 * time.Hour), Valid: true},
+		PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create happening-now event: %v", err)
+	}
+	endedEv, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Ended Cruise", Slug: testutil.NextSlug("ended-cr"), Category: "social",
+		StartsAt: time.Now().Add(-30 * time.Hour),
+		PriceKes: 1500, Capacity: 20, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create ended event: %v", err)
+	}
+
+	// Upcoming tab includes happening-now, excludes ended (24h default)
+	recUp := httptest.NewRecorder()
+	eventsHandler.ListEvents(recUp, httptest.NewRequest("GET", "/events", nil))
+	assertNoTemplateError(t, "events upcoming", recUp)
+	if !strings.Contains(recUp.Body.String(), nowEv.Title) {
+		t.Errorf("upcoming tab must include happening-now event")
+	}
+	if strings.Contains(recUp.Body.String(), endedEv.Title) {
+		t.Errorf("upcoming tab must exclude ended event")
+	}
+	if !strings.Contains(recUp.Body.String(), "Happening now") {
+		t.Errorf("upcoming card must show Happening now badge")
+	}
+
+	// Past tab excludes happening-now, includes ended
+	recPast := httptest.NewRecorder()
+	eventsHandler.ListEvents(recPast, httptest.NewRequest("GET", "/events?show=past", nil))
+	assertNoTemplateError(t, "events past", recPast)
+	if strings.Contains(recPast.Body.String(), nowEv.Title) {
+		t.Errorf("past tab must exclude happening-now event")
+	}
+	if !strings.Contains(recPast.Body.String(), endedEv.Title) {
+		t.Errorf("past tab must include ended event")
+	}
+
+	// Happening-now detail shows Happening now + Booking closed, no Departing In:
+	recDet := httptest.NewRecorder()
+	eventsHandler.EventDetail(recDet, httptest.NewRequest("GET", "/events/"+nowEv.Slug, nil))
+	assertNoTemplateError(t, "happening-now detail", recDet)
+	detBody := recDet.Body.String()
+	if !strings.Contains(detBody, "Happening now") || !strings.Contains(detBody, "Booking closed") {
+		t.Errorf("happening-now detail must show Happening now and Booking closed")
+	}
+	if strings.Contains(detBody, "Departing In:") {
+		t.Errorf("happening-now detail must not show Departing In:")
+	}
+}

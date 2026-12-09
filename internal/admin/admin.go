@@ -266,6 +266,22 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var endsAt time.Time
+	if endsAtStr := strings.TrimSpace(r.FormValue("ends_at")); endsAtStr != "" {
+		parsedEnd, endErr := time.ParseInLocation("2006-01-02T15:04", endsAtStr, loc)
+		if endErr != nil {
+			h.respondError(w, r, http.StatusBadRequest, "Invalid end date and time format (must be YYYY-MM-DDTHH:MM)", endErr)
+			return
+		}
+		if !parsedEnd.After(startsAt) {
+			h.respondError(w, r, http.StatusBadRequest, "Event end date and time must be after the start date and time", nil)
+			return
+		}
+		endsAt = parsedEnd
+	} else {
+		endsAt = startsAt.Add(db.DefaultEventDuration)
+	}
+
 	user := auth.CurrentUser(r)
 	var creatorID pgtype.UUID
 	if user != nil {
@@ -326,6 +342,7 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 		LocationName:     location,
 		MeetingPoint:     meetingPoint,
 		StartsAt:         startsAt.UTC(),
+		EndsAt:           pgtype.Timestamptz{Time: endsAt.UTC(), Valid: true},
 		PriceKes:         int32(price),
 		Capacity:         int32(capacity),
 		Status:           status,
