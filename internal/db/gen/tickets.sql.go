@@ -158,28 +158,33 @@ func (q *Queries) GetStaffEventCounts(ctx context.Context, eventID uuid.UUID) (G
 
 const getTicketByCode = `-- name: GetTicketByCode :one
 SELECT t.id, t.booking_id, t.seat_no, t.code, t.checked_in_at, t.checked_in_by, t.voided_at, t.created_at, b.reference as booking_ref, b.event_id, b.status as booking_status,
-       e.title as event_title, u.full_name as holder_name
+       b.seats as total_seats,
+       e.title as event_title, u.full_name as holder_name,
+       COALESCE(su.full_name, '')::text as checked_in_by_name
 FROM tickets t
 JOIN bookings b ON t.booking_id = b.id
 JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
+LEFT JOIN users su ON t.checked_in_by = su.id
 WHERE t.code = $1
 `
 
 type GetTicketByCodeRow struct {
-	ID            uuid.UUID
-	BookingID     uuid.UUID
-	SeatNo        int16
-	Code          string
-	CheckedInAt   pgtype.Timestamptz
-	CheckedInBy   pgtype.UUID
-	VoidedAt      pgtype.Timestamptz
-	CreatedAt     time.Time
-	BookingRef    string
-	EventID       uuid.UUID
-	BookingStatus string
-	EventTitle    string
-	HolderName    string
+	ID              uuid.UUID
+	BookingID       uuid.UUID
+	SeatNo          int16
+	Code            string
+	CheckedInAt     pgtype.Timestamptz
+	CheckedInBy     pgtype.UUID
+	VoidedAt        pgtype.Timestamptz
+	CreatedAt       time.Time
+	BookingRef      string
+	EventID         uuid.UUID
+	BookingStatus   string
+	TotalSeats      int16
+	EventTitle      string
+	HolderName      string
+	CheckedInByName string
 }
 
 func (q *Queries) GetTicketByCode(ctx context.Context, code string) (GetTicketByCodeRow, error) {
@@ -197,36 +202,43 @@ func (q *Queries) GetTicketByCode(ctx context.Context, code string) (GetTicketBy
 		&i.BookingRef,
 		&i.EventID,
 		&i.BookingStatus,
+		&i.TotalSeats,
 		&i.EventTitle,
 		&i.HolderName,
+		&i.CheckedInByName,
 	)
 	return i, err
 }
 
 const getTicketByID = `-- name: GetTicketByID :one
 SELECT t.id, t.booking_id, t.seat_no, t.code, t.checked_in_at, t.checked_in_by, t.voided_at, t.created_at, b.reference as booking_ref, b.event_id, b.status as booking_status,
-       e.title as event_title, u.full_name as holder_name
+       b.seats as total_seats,
+       e.title as event_title, u.full_name as holder_name,
+       COALESCE(su.full_name, '')::text as checked_in_by_name
 FROM tickets t
 JOIN bookings b ON t.booking_id = b.id
 JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
+LEFT JOIN users su ON t.checked_in_by = su.id
 WHERE t.id = $1
 `
 
 type GetTicketByIDRow struct {
-	ID            uuid.UUID
-	BookingID     uuid.UUID
-	SeatNo        int16
-	Code          string
-	CheckedInAt   pgtype.Timestamptz
-	CheckedInBy   pgtype.UUID
-	VoidedAt      pgtype.Timestamptz
-	CreatedAt     time.Time
-	BookingRef    string
-	EventID       uuid.UUID
-	BookingStatus string
-	EventTitle    string
-	HolderName    string
+	ID              uuid.UUID
+	BookingID       uuid.UUID
+	SeatNo          int16
+	Code            string
+	CheckedInAt     pgtype.Timestamptz
+	CheckedInBy     pgtype.UUID
+	VoidedAt        pgtype.Timestamptz
+	CreatedAt       time.Time
+	BookingRef      string
+	EventID         uuid.UUID
+	BookingStatus   string
+	TotalSeats      int16
+	EventTitle      string
+	HolderName      string
+	CheckedInByName string
 }
 
 func (q *Queries) GetTicketByID(ctx context.Context, id uuid.UUID) (GetTicketByIDRow, error) {
@@ -244,8 +256,10 @@ func (q *Queries) GetTicketByID(ctx context.Context, id uuid.UUID) (GetTicketByI
 		&i.BookingRef,
 		&i.EventID,
 		&i.BookingStatus,
+		&i.TotalSeats,
 		&i.EventTitle,
 		&i.HolderName,
+		&i.CheckedInByName,
 	)
 	return i, err
 }

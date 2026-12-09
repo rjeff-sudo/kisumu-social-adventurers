@@ -8,20 +8,26 @@ SELECT * FROM tickets WHERE booking_id = $1 ORDER BY seat_no ASC;
 
 -- name: GetTicketByCode :one
 SELECT t.*, b.reference as booking_ref, b.event_id, b.status as booking_status,
-       e.title as event_title, u.full_name as holder_name
+       b.seats as total_seats,
+       e.title as event_title, u.full_name as holder_name,
+       COALESCE(su.full_name, '')::text as checked_in_by_name
 FROM tickets t
 JOIN bookings b ON t.booking_id = b.id
 JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
+LEFT JOIN users su ON t.checked_in_by = su.id
 WHERE t.code = $1;
 
 -- name: GetTicketByID :one
 SELECT t.*, b.reference as booking_ref, b.event_id, b.status as booking_status,
-       e.title as event_title, u.full_name as holder_name
+       b.seats as total_seats,
+       e.title as event_title, u.full_name as holder_name,
+       COALESCE(su.full_name, '')::text as checked_in_by_name
 FROM tickets t
 JOIN bookings b ON t.booking_id = b.id
 JOIN events e ON b.event_id = e.id
 JOIN users u ON b.user_id = u.id
+LEFT JOIN users su ON t.checked_in_by = su.id
 WHERE t.id = $1;
 
 -- name: CheckInTicket :one
