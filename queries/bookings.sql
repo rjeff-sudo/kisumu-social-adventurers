@@ -238,6 +238,12 @@ SELECT COUNT(*)::bigint as live_count,
  WHERE event_id = $1
    AND status IN ('confirmed', 'reserved', 'pending_payment');
 
+-- name: CountConfirmedOrReservedBookingsForEvent :one
+SELECT COUNT(*)::bigint
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved');
+
 -- name: UpdateBookingsBalanceDueForEvent :exec
 UPDATE bookings
    SET balance_due_at = $2,

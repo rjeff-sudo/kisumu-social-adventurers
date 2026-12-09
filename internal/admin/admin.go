@@ -514,6 +514,268 @@ func (h *Handler) CreateEvent(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/admin/events", http.StatusSeeOther)
 }
 
+func (h *Handler) ShowEditEventForm(w http.ResponseWriter, r *http.Request) {
+	user := auth.CurrentUser(r)
+	if user == nil || user.Role != "admin" {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/edit")
+	eventUUID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "Invalid event ID", err)
+		return
+	}
+
+	event, err := h.db.Queries.GetEventByID(r.Context(), eventUUID)
+	if err != nil {
+		h.respondError(w, r, http.StatusNotFound, "Event not found", err)
+		return
+	}
+
+	loc, locErr := time.LoadLocation("Africa/Nairobi")
+	if locErr != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+
+	startsAtInput := event.StartsAt.In(loc).Format("2006-01-02T15:04")
+	endsAtInput := ""
+	if event.EndsAt.Valid {
+		endsAtInput = event.EndsAt.Time.In(loc).Format("2006-01-02T15:04")
+	}
+	balanceDueInput := ""
+	if event.BalanceDueAt.Valid {
+		balanceDueInput = event.BalanceDueAt.Time.In(loc).Format("2006-01-02T15:04")
+	}
+
+	confOrRes, _ := h.db.Queries.CountConfirmedOrReservedBookingsForEvent(r.Context(), event.ID)
+	liveInfo, _ := h.db.Queries.CountLiveBookingsForEvent(r.Context(), event.ID)
+
+	h.renderAdmin(w, r, "admin/event_form", web.PageData{
+		Title:     "Edit Event | Admin",
+		ActiveNav: "admin_events",
+		Data: map[string]any{
+			"IsNew":             false,
+			"Event":             event,
+			"HasBookings":       confOrRes > 0,
+			"HasLiveBookings":   liveInfo.LiveCount > 0,
+			"StartsAtInput":     startsAtInput,
+			"EndsAtInput":       endsAtInput,
+			"BalanceDueAtInput": balanceDueInput,
+		},
+	})
+}
+
+func (h *Handler) UpdateEvent(w http.ResponseWriter, r *http.Request) {
+	user := auth.CurrentUser(r)
+	if user == nil || user.Role != "admin" {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return
+	}
+
+	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
+	idStr = strings.TrimSuffix(idStr, "/edit")
+	eventUUID, err := uuid.Parse(idStr)
+	if err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "Invalid event ID", err)
+		return
+	}
+
+	existing, err := h.db.Queries.GetEventByID(r.Context(), eventUUID)
+	if err != nil {
+		h.respondError(w, r, http.StatusNotFound, "Event not found", err)
+		return
+	}
+
+	if err := h.parseRequestForm(r); err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "Invalid form data submitted", err)
+		return
+	}
+
+	title := strings.TrimSpace(r.FormValue("title"))
+	category := r.FormValue("category")
+	desc := strings.TrimSpace(r.FormValue("description"))
+	location := strings.TrimSpace(r.FormValue("location_name"))
+	meetingPoint := strings.TrimSpace(r.FormValue("meeting_point"))
+	price, _ := strconv.Atoi(r.FormValue("price_kes"))
+	capacity, _ := strconv.Atoi(r.FormValue("capacity"))
+	startsAtStr := strings.TrimSpace(r.FormValue("starts_at"))
+	isTrip := r.FormValue("is_trip") == "true" || r.FormValue("is_trip") == "on"
+	isAdultOnly := r.FormValue("is_adult_only") == "true" || r.FormValue("is_adult_only") == "on"
+	allowInstalments := r.FormValue("allow_instalments") == "true" || r.FormValue("allow_instalments") == "on"
+	showCountdown := r.FormValue("show_countdown") == "true" || r.FormValue("show_countdown") == "on"
+	included := parseLines(r.FormValue("included"))
+	toBring := parseLines(r.FormValue("to_bring"))
+
+	if title == "" {
+		h.respondError(w, r, http.StatusBadRequest, "Event title is required", nil)
+		return
+	}
+	if price < 0 {
+		h.respondError(w, r, http.StatusBadRequest, "Event price must be 0 or positive", nil)
+		return
+	}
+	if capacity <= 0 {
+		h.respondError(w, r, http.StatusBadRequest, "Event capacity must be at least 1 slot", nil)
+		return
+	}
+
+	confOrRes, _ := h.db.Queries.CountConfirmedOrReservedBookingsForEvent(r.Context(), existing.ID)
+	if confOrRes > 0 && int32(price) != existing.PriceKes {
+		h.respondError(w, r, http.StatusBadRequest, "Price cannot be changed after bookings exist. Contact support.", nil)
+		return
+	}
+
+	adj := db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, existing)
+	if int32(capacity) < adj.SeatsHeld {
+		h.respondError(w, r, http.StatusBadRequest, fmt.Sprintf("Capacity cannot be less than slots currently held or booked (%d).", adj.SeatsHeld), nil)
+		return
+	}
+
+	loc, locErr := time.LoadLocation("Africa/Nairobi")
+	if locErr != nil {
+		loc = time.FixedZone("EAT", 3*3600)
+	}
+	if startsAtStr == "" {
+		h.respondError(w, r, http.StatusBadRequest, "Event departure date and time is required", nil)
+		return
+	}
+	startsAt, err := time.ParseInLocation("2006-01-02T15:04", startsAtStr, loc)
+	if err != nil {
+		h.respondError(w, r, http.StatusBadRequest, "Invalid departure date and time format (must be YYYY-MM-DDTHH:MM)", err)
+		return
+	}
+
+	var endsAt time.Time
+	if endsAtStr := strings.TrimSpace(r.FormValue("ends_at")); endsAtStr != "" {
+		parsedEnd, endErr := time.ParseInLocation("2006-01-02T15:04", endsAtStr, loc)
+		if endErr != nil {
+			h.respondError(w, r, http.StatusBadRequest, "Invalid end date and time format (must be YYYY-MM-DDTHH:MM)", endErr)
+			return
+		}
+		if !parsedEnd.After(startsAt) {
+			h.respondError(w, r, http.StatusBadRequest, "Event end date and time must be after the start date and time", nil)
+			return
+		}
+		endsAt = parsedEnd
+	} else {
+		endsAt = startsAt.Add(db.DefaultEventDuration)
+	}
+
+	var balanceDueAt pgtype.Timestamptz
+	if bDueStr := strings.TrimSpace(r.FormValue("balance_due_at")); bDueStr != "" {
+		t, err := time.ParseInLocation("2006-01-02T15:04", bDueStr, loc)
+		if err != nil {
+			h.respondError(w, r, http.StatusBadRequest, "Invalid Balance Due Deadline format (must be YYYY-MM-DDTHH:MM)", err)
+			return
+		}
+		if !t.Before(startsAt) {
+			h.respondError(w, r, http.StatusBadRequest, "Balance Due Deadline override must be before the event departure date and time", nil)
+			return
+		}
+		balanceDueAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+	}
+
+	coverKey := strings.TrimSpace(r.FormValue("cover_key"))
+	coverAlt := strings.TrimSpace(r.FormValue("cover_alt"))
+	var savedDiskPath string
+	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
+		if _, fh, fErr := r.FormFile("cover_image"); fErr == nil && fh != nil {
+			fileKey, diskPath, _, _, upErr := h.saveValidatedUploadedImage(fh, "events")
+			if upErr != nil {
+				h.respondDomainOrInternalError(w, r, upErr, "Invalid event cover image")
+				return
+			}
+			coverKey = fileKey
+			savedDiskPath = diskPath
+		} else if fErr != nil && !errors.Is(fErr, http.ErrMissingFile) {
+			h.respondDomainOrInternalError(w, r, domainErr("failed to read uploaded cover image"), "Invalid cover image")
+			return
+		}
+	}
+	var coverKeyPtr *string
+	if coverKey != "" {
+		coverKeyPtr = &coverKey
+	} else if existing.CoverKey != nil {
+		coverKeyPtr = existing.CoverKey
+	}
+
+	updated, err := h.db.Queries.UpdateEvent(r.Context(), gen.UpdateEventParams{
+		ID:               existing.ID,
+		Slug:             existing.Slug, // slug is immutable
+		Title:            title,
+		Category:         category,
+		IsTrip:           isTrip,
+		IsAdultOnly:      isAdultOnly,
+		Description:      desc,
+		Included:         included,
+		ToBring:          toBring,
+		LocationName:     location,
+		MeetingPoint:     meetingPoint,
+		Latitude:         existing.Latitude,
+		Longitude:        existing.Longitude,
+		StartsAt:         startsAt.UTC(),
+		EndsAt:           pgtype.Timestamptz{Time: endsAt.UTC(), Valid: true},
+		BookingClosesAt:  existing.BookingClosesAt,
+		PriceKes:         int32(price),
+		Capacity:         int32(capacity),
+		Status:           existing.Status,
+		CoverKey:         coverKeyPtr,
+		CoverAlt:         coverAlt,
+		CoverFocalX:      existing.CoverFocalX,
+		CoverFocalY:      existing.CoverFocalY,
+		RefundPolicy:     existing.RefundPolicy,
+		AllowInstalments: allowInstalments,
+		BalanceDueAt:     balanceDueAt,
+		ShowCountdown:    showCountdown,
+	})
+	if err != nil {
+		if savedDiskPath != "" {
+			_ = os.Remove(savedDiskPath)
+		}
+		h.respondDomainOrInternalError(w, r, err, "Failed to update event")
+		return
+	}
+
+	if h.audit != nil {
+		before := map[string]any{}
+		after := map[string]any{}
+		if existing.Title != updated.Title {
+			before["title"] = existing.Title
+			after["title"] = updated.Title
+		}
+		if existing.Category != updated.Category {
+			before["category"] = existing.Category
+			after["category"] = updated.Category
+		}
+		if existing.PriceKes != updated.PriceKes {
+			before["price_kes"] = existing.PriceKes
+			after["price_kes"] = updated.PriceKes
+		}
+		if existing.Capacity != updated.Capacity {
+			before["capacity"] = existing.Capacity
+			after["capacity"] = updated.Capacity
+		}
+		if !existing.StartsAt.Equal(updated.StartsAt) {
+			before["starts_at"] = existing.StartsAt
+			after["starts_at"] = updated.StartsAt
+		}
+		if existing.LocationName != updated.LocationName {
+			before["location_name"] = existing.LocationName
+			after["location_name"] = updated.LocationName
+		}
+		if existing.MeetingPoint != updated.MeetingPoint {
+			before["meeting_point"] = existing.MeetingPoint
+			after["meeting_point"] = updated.MeetingPoint
+		}
+		_ = h.audit.Log(r.Context(), &user.ID, user.Role, "update_event", "event", updated.Slug, before, after, httpx.ClientIP(r))
+	}
+
+	http.Redirect(w, r, "/admin/events?success=Event+updated", http.StatusSeeOther)
+}
+
 func (h *Handler) ExportGuestsCSV(w http.ResponseWriter, r *http.Request) {
 	idStr := strings.TrimPrefix(r.URL.Path, "/admin/events/")
 	idStr = strings.TrimSuffix(idStr, "/guests.csv")

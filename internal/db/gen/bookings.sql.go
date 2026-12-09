@@ -92,6 +92,20 @@ func (q *Queries) CountBookingsAdmin(ctx context.Context, arg CountBookingsAdmin
 	return total_count, err
 }
 
+const countConfirmedOrReservedBookingsForEvent = `-- name: CountConfirmedOrReservedBookingsForEvent :one
+SELECT COUNT(*)::bigint
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved')
+`
+
+func (q *Queries) CountConfirmedOrReservedBookingsForEvent(ctx context.Context, eventID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConfirmedOrReservedBookingsForEvent, eventID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countLiveBookingsForEvent = `-- name: CountLiveBookingsForEvent :one
 SELECT COUNT(*)::bigint as live_count,
        COALESCE(SUM(paid_kes), 0)::integer as total_paid_kes,
