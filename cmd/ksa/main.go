@@ -75,13 +75,29 @@ Commands:
 func handleEmailPreview(args []string) {
 	fs := flag.NewFlagSet("email-preview", flag.ExitOnError)
 	outPath := fs.String("out", "booking-confirmed-preview.html", "Output HTML file path")
+	kind := fs.String("kind", "booking_confirmed", "Email kind: booking_confirmed or event_reminder")
 	_ = fs.Parse(args)
 
 	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
 		log.Fatal("email-preview is disabled when APP_ENV=production")
 	}
 
-	_, _, htmlBody, err := notify.RenderBookingConfirmedEmailForPreview(map[string]any{
+	var htmlBody string
+	var err error
+	if *kind == "event_reminder" {
+		_, _, htmlBody, err = notify.RenderEventReminderEmailForPreview(map[string]any{
+			"reference":     "KSA-W9MKLV",
+			"first_name":    "Austine",
+			"event_title":   "Dunga Sunset Cruise",
+			"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+			"venue":         "Kisumu",
+			"meeting_point": "Dunga Pier Main Gate",
+			"support_phone": "0714 434 805",
+			"ticket_nos":    []string{"KSA-W9MKLV-1", "KSA-W9MKLV-2"},
+			"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
+		})
+	} else {
+		_, _, htmlBody, err = notify.RenderBookingConfirmedEmailForPreview(map[string]any{
 		"reference":     "KSA-W9MKLV",
 		"event_title":   "Dunga Sunset Cruise",
 		"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
@@ -97,6 +113,7 @@ func handleEmailPreview(args []string) {
 			{"seat_no": 2, "code": "PREVIEW_SAMPLE_CODE_2"},
 		},
 	})
+	}
 	if err != nil {
 		log.Fatalf("render preview: %v", err)
 	}

@@ -184,8 +184,12 @@ func TestShowTickets_ReceiptRedesign(t *testing.T) {
 		"/tickets/" + ref + "/2/download.png",
 		"Download ticket",
 		"0714 434 805",
-		"PAID - VALID",
-		"USED (",
+		"BOOKING TOTAL",
+		"BOOKING PAID",
+		"EXPIRED - event ended",
+		"USED - checked in ",
+		"EXPIRED",
+		"USED",
 		"ADMIT ONE",
 		"Present this ticket at the gate.",
 		"/static/media/logo-ticket.png",
@@ -205,6 +209,70 @@ func TestShowTickets_ReceiptRedesign(t *testing.T) {
 	visible := regexp.MustCompile(`<[^>]+>`).ReplaceAllString(noScripts, " ")
 	if m := regexp.MustCompile(`(?i)\bseats?\b`).FindString(visible); m != "" {
 		t.Errorf("tickets page visible text must not contain %q", m)
+	}
+
+	// Future event ticket shows PAID - VALID
+	futEv, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Future Valid Pass", Slug: testutil.NextSlug("fut-pass"), Category: "social",
+		StartsAt: time.Now().Add(48 * time.Hour),
+		LocationName: "Kisumu", MeetingPoint: "Dunga Pier",
+		PriceKes: 1999, Capacity: 50, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create future event: %v", err)
+	}
+	futRef := testutil.NextBookingRef()
+	futBkg, err := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: futRef, UserID: user.ID, EventID: futEv.ID, Seats: 1,
+		UnitPriceKes: 1999, TotalKes: 1999,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: user.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	if err != nil {
+		t.Fatalf("create future booking: %v", err)
+	}
+	if _, err := database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{
+		ID: futBkg.ID, Status: "confirmed", PaidKes: 1999,
+	}); err != nil {
+		t.Fatalf("confirm future booking: %v", err)
+	}
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{
+		BookingID: futBkg.ID, SeatNo: 1, Code: fmt.Sprintf("RAWSECRETFUTURE1%016d", time.Now().UnixNano()),
+	}); err != nil {
+		t.Fatalf("create future ticket: %v", err)
+	}
+	futReq := httptest.NewRequest("GET", "/tickets/"+futRef, nil)
+	futReq = futReq.WithContext(context.WithValue(futReq.Context(), httpx.UserKey, &httpx.UserContext{
+		ID: user.ID, Role: "member", Email: user.Email,
+	}))
+	futRec := httptest.NewRecorder()
+	h.ShowTickets(futRec, futReq)
+	if futRec.Code != http.StatusOK || !strings.Contains(futRec.Body.String(), "PAID - VALID") {
+		t.Errorf("future event ticket should render PAID - VALID")
+	}
+
+	// PNG rendering with USED / EXPIRED overlays succeeds
+	for _, overlay := range []string{"USED", "EXPIRED"} {
+		pngBytes, pngErr := tickets.RenderTicketPNG(tickets.TicketPNGData{
+			Reference:     ref,
+			SeatNo:        1,
+			TotalSeats:    2,
+			EventTitle:    "Kisumu Night Out",
+			StartsAt:      startsAt,
+			Venue:         "Kisumu",
+			MeetingPoint:  "Dunga Pier",
+			HolderName:    "Austine Tester",
+			UnitPriceKes:  1999,
+			TotalKes:      3998,
+			PaidKes:       3998,
+			StatusLabel:   overlay,
+			QROverlay:     overlay,
+			QRCodeContent: code1,
+			PurchasedAt:   time.Now(),
+		})
+		if pngErr != nil || len(pngBytes) < 100 {
+			t.Errorf("RenderTicketPNG with overlay %s failed: %v", overlay, pngErr)
+		}
 	}
 }
 

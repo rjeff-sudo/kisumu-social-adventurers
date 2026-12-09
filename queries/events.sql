@@ -1,16 +1,20 @@
 -- name: ListUpcomingEvents :many
 SELECT * FROM events
-WHERE status = 'published' AND starts_at > now()
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC;
 
 -- name: ListPastEvents :many
 SELECT * FROM events
-WHERE status = 'published' AND starts_at <= now()
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') <= now()
 ORDER BY starts_at DESC;
 
 -- name: ListTrips :many
 SELECT * FROM events
-WHERE status = 'published' AND is_trip = true AND starts_at > now()
+WHERE status = 'published'
+  AND is_trip = true
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC;
 
 -- name: GetEventBySlug :one
@@ -99,7 +103,7 @@ ORDER BY e.starts_at ASC;
 -- name: ListPublishedNotEndedEvents :many
 SELECT * FROM events
 WHERE status = 'published'
-  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC;
 
 -- name: DeleteAllEventStaffForUser :exec
@@ -121,7 +125,7 @@ ORDER BY e.starts_at DESC;
 SELECT * FROM events
 WHERE status = 'published'
   AND starts_at <= now() + interval '12 hours'
-  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC;
 
 -- name: ListActiveScannerEventsStaff :many
@@ -131,7 +135,7 @@ JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1
   AND e.status = 'published'
   AND e.starts_at <= now() + interval '12 hours'
-  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') >= now()
+  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') > now()
 ORDER BY e.starts_at ASC;
 
 -- name: GetEventForUpdate :one

@@ -221,13 +221,28 @@ func (h *Handler) DownloadTicketPNG(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	state := db.TicketState(
+		*matched,
+		gen.Booking{Status: booking.Status},
+		gen.Event{StartsAt: booking.EventStartsAt, EndsAt: booking.EventEndsAt},
+		time.Now(),
+	)
 	statusLabel := "PAID - VALID"
-	if matched.CheckedInAt.Valid {
-		statusLabel = fmt.Sprintf("USED (%s)", matched.CheckedInAt.Time.In(nairobiLoc()).Format("02 Jan 2006"))
-	} else if booking.Status == "refunded" {
-		statusLabel = "REFUNDED"
-	} else if matched.VoidedAt.Valid {
-		statusLabel = "VOID"
+	qrOverlay := ""
+	switch state {
+	case "used":
+		statusLabel = fmt.Sprintf("USED - checked in %s", matched.CheckedInAt.Time.In(nairobiLoc()).Format("02 Jan 2006 3:04 PM"))
+		qrOverlay = "USED"
+	case "expired":
+		statusLabel = "EXPIRED - event ended"
+		qrOverlay = "EXPIRED"
+	case "void":
+		if booking.Status == "refunded" {
+			statusLabel = "REFUNDED"
+		} else {
+			statusLabel = "VOID"
+		}
+		qrOverlay = "VOID"
 	}
 
 	var endsAt *time.Time
@@ -251,6 +266,7 @@ func (h *Handler) DownloadTicketPNG(w http.ResponseWriter, r *http.Request) {
 		TotalKes:      booking.TotalKes,
 		PaidKes:       booking.PaidKes,
 		StatusLabel:   statusLabel,
+		QROverlay:     qrOverlay,
 		QRCodeContent: matched.Code,
 		PurchasedAt:   booking.CreatedAt,
 		SupportPhone:  supportPhone,

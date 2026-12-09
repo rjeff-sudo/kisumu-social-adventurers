@@ -36,6 +36,7 @@ type TicketPNGData struct {
 	TotalKes      int32
 	PaidKes       int32
 	StatusLabel   string
+	QROverlay     string
 	QRCodeContent string
 	PurchasedAt   time.Time
 	SupportPhone  string
@@ -381,8 +382,8 @@ func RenderTicketPNG(data TicketPNGData) ([]byte, error) {
 	}
 
 	amountRows := []kvRow{
-		{label: "TOTAL", lines: []string{"KSh " + formatKES(data.TotalKes)}},
-		{label: "PAID", lines: []string{"KSh " + formatKES(data.PaidKes)}},
+		{label: "BOOKING TOTAL", lines: []string{"KSh " + formatKES(data.TotalKes)}},
+		{label: "BOOKING PAID", lines: []string{"KSh " + formatKES(data.PaidKes)}},
 		{label: "STATUS", lines: wrapText(fs.bodyBold, statusStr, maxValW), isRedValue: true},
 	}
 
@@ -546,6 +547,16 @@ func RenderTicketPNG(data TicketPNGData) ([]byte, error) {
 	}
 	qrTargetRect := image.Rect(qrBoxRect.Min.X+qrBoxPad, qrBoxRect.Min.Y+qrBoxPad, qrBoxRect.Max.X-qrBoxPad, qrBoxRect.Max.Y-qrBoxPad)
 	xdraw.NearestNeighbor.Scale(img, qrTargetRect, qrImg, qrImg.Bounds(), xdraw.Over, nil)
+	if overlay := strings.TrimSpace(data.QROverlay); overlay != "" {
+		// Grey out the QR and stamp the overlay label (USED / EXPIRED / VOID) across its center.
+		wash := color.NRGBA{R: 235, G: 235, B: 235, A: 190}
+		draw.Draw(img, qrTargetRect, image.NewUniform(wash), image.Point{}, draw.Over)
+		bandH := 38
+		midY := (qrTargetRect.Min.Y + qrTargetRect.Max.Y) / 2
+		bandRect := image.Rect(qrTargetRect.Min.X+8, midY-bandH/2, qrTargetRect.Max.X-8, midY+bandH/2)
+		draw.Draw(img, bandRect, image.NewUniform(color.NRGBA{R: 255, G: 255, B: 255, A: 240}), image.Point{}, draw.Over)
+		drawCentered(img, fs.titleBold, colMuted, centerX, midY+7, strings.ToUpper(overlay))
+	}
 	y += qrBoxSize + 24
 
 	drawCentered(img, fs.bodyBold, colRed, centerX, y+18, "ADMIT ONE")

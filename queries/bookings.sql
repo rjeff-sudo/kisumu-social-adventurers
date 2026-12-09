@@ -32,11 +32,33 @@ ORDER BY created_at DESC LIMIT 1;
 
 -- name: ListBookingsByUser :many
 SELECT b.*, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
-       e.location_name as event_location, e.cover_key as event_cover_key
+       e.ends_at as event_ends_at, e.location_name as event_location, e.cover_key as event_cover_key,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL)::int AS active_ticket_count,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL AND t.checked_in_at IS NOT NULL)::int AS used_ticket_count
 FROM bookings b
 JOIN events e ON b.event_id = e.id
 WHERE b.user_id = $1
 ORDER BY b.created_at DESC;
+
+-- name: ListConfirmedBookingsForEventReminder :many
+SELECT b.id, b.reference, b.seats, b.user_id,
+       u.email AS user_email, u.full_name AS user_name,
+       e.title AS event_title, e.starts_at AS event_starts_at,
+       e.location_name AS event_location, e.meeting_point AS event_meeting_point
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+JOIN events e ON b.event_id = e.id
+WHERE b.status = 'confirmed'
+  AND b.confirmed_at IS NOT NULL
+  AND e.status = 'published'
+  AND e.starts_at - interval '24 hours' <= @now_ts::timestamptz
+  AND e.starts_at - interval '2 hours' >= @now_ts::timestamptz
+  AND b.confirmed_at <= @confirmed_before::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM notifications n
+    WHERE n.dedupe_key = 'email:event_reminder:' || b.reference
+  )
+ORDER BY e.starts_at ASC, b.created_at ASC;
 
 -- name: UpdateBookingStatus :one
 UPDATE bookings
@@ -215,6 +237,12 @@ SELECT COUNT(*)::bigint as live_count,
   FROM bookings
  WHERE event_id = $1
    AND status IN ('confirmed', 'reserved', 'pending_payment');
+
+-- name: CountConfirmedOrReservedBookingsForEvent :one
+SELECT COUNT(*)::bigint
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved');
 
 -- name: UpdateBookingsBalanceDueForEvent :exec
 UPDATE bookings

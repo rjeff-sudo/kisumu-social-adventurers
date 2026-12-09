@@ -33,6 +33,7 @@ const (
 	LockCreditExpiry         int64 = 1005
 	LockInstalmentReminder   int64 = 1006
 	LockStaleInitiated       int64 = 1007
+	LockEventReminder        int64 = 1008
 )
 
 const (
@@ -104,6 +105,7 @@ func (m *WorkerManager) Start(ctx context.Context) {
 	go m.runPaidInvariantWorker(ctx)
 	go m.runCreditExpiryWorker(ctx)
 	go m.runInstalmentReminderWorker(ctx)
+	go m.runEventReminderWorker(ctx)
 	go m.runStaleInitiatedPaymentsWorker(ctx)
 	go m.runCleanupWorker(ctx)
 }
@@ -677,6 +679,72 @@ func (m *WorkerManager) sendInstalmentReminders(ctx context.Context) {
 		// 24 hours window (20 to 28 hours)
 		if remaining > 0 && remaining <= 24*time.Hour {
 			m.notify.SendInstalmentReminder(ctx, b.UserID, b.UserEmail, phone, b.Reference, b.EventTitle, remBalance, &dueTime, "24_hours")
+		}
+	}
+}
+
+// 6b. Event Reminder Worker (every 15 minutes)
+// Sends 1-day-before email reminders for confirmed bookings in the [starts_at-24h, starts_at-2h] window.
+func (m *WorkerManager) runEventReminderWorker(ctx context.Context) {
+	ticker := time.NewTicker(15 * time.Minute)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-m.stop:
+			return
+		case <-ticker.C:
+			locked, err := tryAdvisoryLock(ctx, m.db.Pool, LockEventReminder)
+			if err != nil || !locked {
+				continue
+			}
+			m.RunEventReminders(ctx)
+			_ = advisoryUnlock(ctx, m.db.Pool, LockEventReminder)
+		}
+	}
+}
+
+// RunEventReminders queues email-only 24h event reminders for eligible confirmed bookings.
+func (m *WorkerManager) RunEventReminders(ctx context.Context) {
+	if m.notify == nil {
+		return
+	}
+	now := m.nowTime()
+	rows, err := m.db.Queries.ListConfirmedBookingsForEventReminder(ctx, gen.ListConfirmedBookingsForEventReminderParams{
+		NowTs:           now,
+		ConfirmedBefore: now.Add(-12 * time.Hour),
+	})
+	if err != nil {
+		if m.logger != nil {
+			m.logger.Error("list confirmed bookings for event reminder failed", slog.Any("error", err))
+		}
+		return
+	}
+	for _, b := range rows {
+		tickets, tkErr := m.db.Queries.GetTicketsForBooking(ctx, b.ID)
+		var ticketNos []string
+		if tkErr == nil {
+			for _, tk := range tickets {
+				if !tk.VoidedAt.Valid {
+					ticketNos = append(ticketNos, fmt.Sprintf("%s-%d", b.Reference, tk.SeatNo))
+				}
+			}
+		}
+		if err := m.notify.SendEventReminder(
+			ctx,
+			b.UserID,
+			b.UserEmail,
+			b.UserName,
+			b.Reference,
+			b.EventTitle,
+			b.EventStartsAt,
+			b.EventLocation,
+			b.EventMeetingPoint,
+			ticketNos,
+		); err != nil && m.logger != nil {
+			m.logger.Error("queue event reminder failed", slog.String("reference", b.Reference), slog.Any("error", err))
 		}
 	}
 }

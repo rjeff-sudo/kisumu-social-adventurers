@@ -185,6 +185,12 @@ func funcMap() template.FuncMap {
 			return a * b
 		},
 		"hasPrefix":          strings.HasPrefix,
+		"deref": func(p *string) string {
+			if p == nil {
+				return ""
+			}
+			return *p
+		},
 		"lower":              strings.ToLower,
 		"title":              strings.Title,
 		"formatSupportPhone": db.FormatSupportPhone,
@@ -206,7 +212,7 @@ func funcMap() template.FuncMap {
 			if strings.HasPrefix(s, "/") {
 				return s
 			}
-			if strings.HasPrefix(s, "gallery/") || strings.HasPrefix(s, "lodges/") {
+			if strings.HasPrefix(s, "gallery/") || strings.HasPrefix(s, "lodges/") || strings.HasPrefix(s, "events/") {
 				return "/media/" + s
 			}
 			return "/static/media/" + s
@@ -219,6 +225,27 @@ func funcMap() template.FuncMap {
 		},
 		"isEventEnded": func(ev gen.Event) bool {
 			return db.HasEventEnded(ev, time.Now())
+		},
+		"eventState": func(ev gen.Event) string {
+			return db.EventLifecycleState(ev, time.Now())
+		},
+		"eventEndsAt": func(ev gen.Event) time.Time {
+			return db.EventEndsAt(ev)
+		},
+		"ticketState": func(ticket gen.Ticket, booking gen.GetBookingByRefRow) string {
+			return db.TicketState(
+				ticket,
+				gen.Booking{Status: booking.Status},
+				gen.Event{StartsAt: booking.EventStartsAt, EndsAt: booking.EventEndsAt},
+				time.Now(),
+			)
+		},
+		"formatTimeNairobi": func(t time.Time) string {
+			loc, err := time.LoadLocation("Africa/Nairobi")
+			if err != nil {
+				loc = time.FixedZone("EAT", 3*3600)
+			}
+			return t.In(loc).Format("02 Jan 2006 3:04 PM")
 		},
 		"isEventSoldOut": func(ev gen.Event) bool {
 			_, reason := db.EventClosedStatus(ev, time.Now())

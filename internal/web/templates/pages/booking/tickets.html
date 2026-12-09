@@ -91,23 +91,24 @@
             </div>
           </div>
 
+          {{$tState := ticketState . $booking}}
           <div class="border-t border-dashed border-stone-400 pt-2.5 space-y-1 text-[11px] text-left">
             <div class="flex justify-between gap-3">
-              <span class="text-stone-500">TOTAL</span>
+              <span class="text-stone-500">BOOKING TOTAL</span>
               <span class="font-semibold text-ink">KSh {{formatMoney $booking.TotalKes}}</span>
             </div>
             <div class="flex justify-between gap-3">
-              <span class="text-stone-500">PAID</span>
+              <span class="text-stone-500">BOOKING PAID</span>
               <span class="font-semibold text-ink">KSh {{formatMoney $booking.PaidKes}}</span>
             </div>
             <div class="flex justify-between gap-3">
               <span class="text-stone-500">STATUS</span>
-              <span class="font-bold text-[#B91C1C]">
-                {{- if .CheckedInAt.Valid -}}
-                  USED ({{formatDate .CheckedInAt.Time}})
-                {{- else if eq $booking.Status "refunded" -}}
-                  REFUNDED
-                {{- else if .VoidedAt.Valid -}}
+              <span class="font-bold {{if eq $tState "valid"}}text-emerald-700{{else if eq $tState "used"}}text-amber-800{{else}}text-[#B91C1C]{{end}}">
+                {{- if eq $tState "used" -}}
+                  USED - checked in {{formatTimeNairobi .CheckedInAt.Time}}
+                {{- else if eq $tState "expired" -}}
+                  EXPIRED - event ended
+                {{- else if eq $tState "void" -}}
                   VOID
                 {{- else -}}
                   PAID - VALID
@@ -131,8 +132,15 @@
             <div class="text-lg font-bold tracking-[0.12em] text-ink">{{$booking.Reference}}-{{.SeatNo}}</div>
           </div>
 
-          <div class="inline-block bg-white p-2 rounded border border-stone-200">
-            <img src="/tickets/{{$booking.Reference}}/{{.SeatNo}}/qr.png" alt="QR Code for Slot {{.SeatNo}}" class="w-44 h-44 object-contain" loading="eager">
+          <div class="relative inline-block bg-white p-2 rounded border border-stone-200">
+            <img src="/tickets/{{$booking.Reference}}/{{.SeatNo}}/qr.png" alt="QR Code for Slot {{.SeatNo}}" class="w-44 h-44 object-contain {{if ne $tState "valid"}}opacity-25 grayscale{{end}}" loading="eager">
+            {{if ne $tState "valid"}}
+              <div class="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span class="px-3 py-1 rounded bg-white/95 border border-stone-300 text-xs font-extrabold tracking-[0.2em] text-slate-700 uppercase">
+                  {{if eq $tState "used"}}USED{{else if eq $tState "expired"}}EXPIRED{{else}}VOID{{end}}
+                </span>
+              </div>
+            {{end}}
           </div>
 
           <div class="text-xs font-bold tracking-[0.22em] text-[#B91C1C] uppercase">ADMIT ONE</div>

@@ -92,6 +92,20 @@ func (q *Queries) CountBookingsAdmin(ctx context.Context, arg CountBookingsAdmin
 	return total_count, err
 }
 
+const countConfirmedOrReservedBookingsForEvent = `-- name: CountConfirmedOrReservedBookingsForEvent :one
+SELECT COUNT(*)::bigint
+  FROM bookings
+ WHERE event_id = $1
+   AND status IN ('confirmed', 'reserved')
+`
+
+func (q *Queries) CountConfirmedOrReservedBookingsForEvent(ctx context.Context, eventID uuid.UUID) (int64, error) {
+	row := q.db.QueryRow(ctx, countConfirmedOrReservedBookingsForEvent, eventID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countLiveBookingsForEvent = `-- name: CountLiveBookingsForEvent :one
 SELECT COUNT(*)::bigint as live_count,
        COALESCE(SUM(paid_kes), 0)::integer as total_paid_kes,
@@ -852,7 +866,9 @@ func (q *Queries) ListAttentionBookingsAdmin(ctx context.Context) ([]ListAttenti
 
 const listBookingsByUser = `-- name: ListBookingsByUser :many
 SELECT b.id, b.reference, b.user_id, b.event_id, b.seats, b.unit_price_kes, b.discount_kes, b.total_kes, b.promo_code_id, b.adult_confirmed, b.status, b.expires_at, b.confirmed_at, b.cancelled_at, b.cancelled_by, b.cancel_reason, b.refund_tier, b.refund_due_kes, b.created_at, b.updated_at, b.plan, b.paid_kes, b.balance_due_at, b.terms_version, b.terms_accepted_at, b.payment_limit_overridden_at, b.payment_limit_overridden_by, e.title as event_title, e.slug as event_slug, e.starts_at as event_starts_at,
-       e.location_name as event_location, e.cover_key as event_cover_key
+       e.ends_at as event_ends_at, e.location_name as event_location, e.cover_key as event_cover_key,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL)::int AS active_ticket_count,
+       (SELECT COUNT(*) FROM tickets t WHERE t.booking_id = b.id AND t.voided_at IS NULL AND t.checked_in_at IS NOT NULL)::int AS used_ticket_count
 FROM bookings b
 JOIN events e ON b.event_id = e.id
 WHERE b.user_id = $1
@@ -890,8 +906,11 @@ type ListBookingsByUserRow struct {
 	EventTitle               string
 	EventSlug                string
 	EventStartsAt            time.Time
+	EventEndsAt              pgtype.Timestamptz
 	EventLocation            string
 	EventCoverKey            *string
+	ActiveTicketCount        int32
+	UsedTicketCount          int32
 }
 
 func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]ListBookingsByUserRow, error) {
@@ -934,8 +953,11 @@ func (q *Queries) ListBookingsByUser(ctx context.Context, userID uuid.UUID) ([]L
 			&i.EventTitle,
 			&i.EventSlug,
 			&i.EventStartsAt,
+			&i.EventEndsAt,
 			&i.EventLocation,
 			&i.EventCoverKey,
+			&i.ActiveTicketCount,
+			&i.UsedTicketCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1028,6 +1050,76 @@ func (q *Queries) ListBookingsForEventAdmin(ctx context.Context, eventID uuid.UU
 			&i.UserName,
 			&i.UserEmail,
 			&i.UserPhone,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listConfirmedBookingsForEventReminder = `-- name: ListConfirmedBookingsForEventReminder :many
+SELECT b.id, b.reference, b.seats, b.user_id,
+       u.email AS user_email, u.full_name AS user_name,
+       e.title AS event_title, e.starts_at AS event_starts_at,
+       e.location_name AS event_location, e.meeting_point AS event_meeting_point
+FROM bookings b
+JOIN users u ON b.user_id = u.id
+JOIN events e ON b.event_id = e.id
+WHERE b.status = 'confirmed'
+  AND b.confirmed_at IS NOT NULL
+  AND e.status = 'published'
+  AND e.starts_at - interval '24 hours' <= $1::timestamptz
+  AND e.starts_at - interval '2 hours' >= $1::timestamptz
+  AND b.confirmed_at <= $2::timestamptz
+  AND NOT EXISTS (
+    SELECT 1 FROM notifications n
+    WHERE n.dedupe_key = 'email:event_reminder:' || b.reference
+  )
+ORDER BY e.starts_at ASC, b.created_at ASC
+`
+
+type ListConfirmedBookingsForEventReminderParams struct {
+	NowTs           time.Time
+	ConfirmedBefore time.Time
+}
+
+type ListConfirmedBookingsForEventReminderRow struct {
+	ID                uuid.UUID
+	Reference         string
+	Seats             int16
+	UserID            uuid.UUID
+	UserEmail         string
+	UserName          string
+	EventTitle        string
+	EventStartsAt     time.Time
+	EventLocation     string
+	EventMeetingPoint string
+}
+
+func (q *Queries) ListConfirmedBookingsForEventReminder(ctx context.Context, arg ListConfirmedBookingsForEventReminderParams) ([]ListConfirmedBookingsForEventReminderRow, error) {
+	rows, err := q.db.Query(ctx, listConfirmedBookingsForEventReminder, arg.NowTs, arg.ConfirmedBefore)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListConfirmedBookingsForEventReminderRow
+	for rows.Next() {
+		var i ListConfirmedBookingsForEventReminderRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Reference,
+			&i.Seats,
+			&i.UserID,
+			&i.UserEmail,
+			&i.UserName,
+			&i.EventTitle,
+			&i.EventStartsAt,
+			&i.EventLocation,
+			&i.EventMeetingPoint,
 		); err != nil {
 			return nil, err
 		}

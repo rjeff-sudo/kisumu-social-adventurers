@@ -18,12 +18,19 @@
     <!-- Status Badge -->
     <div class="absolute top-3 left-3">
       {{$seatsLeft := sub .Capacity .SeatsHeld}}
+      {{$state := eventState .}}
       {{if eq .Status "cancelled"}}
         <span class="bg-rose-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Cancelled</span>
-      {{else if isEventStarted .}}
+      {{else if eq $state "happening_now"}}
+        <span class="bg-emerald-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Happening now</span>
+      {{else if eq $state "past"}}
         <span class="bg-slate-700 text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Closed</span>
       {{else if le $seatsLeft 0}}
         <span class="bg-ink text-white text-[11px] font-bold px-2.5 py-1 rounded-full uppercase">Sold out</span>
+      {{else if le $seatsLeft 5}}
+        <span class="bg-amber-100 text-amber-900 border border-amber-300 text-[11px] font-bold px-2.5 py-1 rounded-full">
+          Only {{$seatsLeft}} left
+        </span>
       {{else}}
         <span class="bg-emerald-100 text-emerald-900 border border-emerald-300 text-[11px] font-bold px-2.5 py-1 rounded-full flex items-center gap-1">
           <svg class="w-3 h-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 13l4 4L19 7"></path></svg>
@@ -51,11 +58,11 @@
         </div>
       </div>
 
-      <!-- Live Countdown Pill (if enabled & open) -->
-      {{if and .ShowCountdown (not (isEventClosed .))}}
+      <!-- Live Countdown Pill (if enabled & upcoming) -->
+      {{if and .ShowCountdown (eq (eventState .) "upcoming") (ne .Status "cancelled") (ne .Status "postponed")}}
         <div class="mt-2 text-[11px] font-bold text-amber-900 bg-amber-50 px-2.5 py-1 rounded-lg border border-amber-200/80 inline-flex items-center gap-1.5 event-card-countdown" data-starts="{{.StartsAt.Format "2006-01-02T15:04:05Z07:00"}}">
           <svg class="w-3.5 h-3.5 animate-spin shrink-0 text-amber-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"></path></svg>
-          <span class="card-cd-text">Starts {{formatDate .StartsAt}}</span>
+          <span class="card-cd-text">Starts in {{formatDate .StartsAt}}</span>
         </div>
       {{end}}
     </div>

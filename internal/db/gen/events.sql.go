@@ -365,7 +365,7 @@ const listActiveScannerEventsAdmin = `-- name: ListActiveScannerEventsAdmin :man
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published'
   AND starts_at <= now() + interval '12 hours'
-  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC
 `
 
@@ -430,7 +430,7 @@ JOIN events e ON es.event_id = e.id
 WHERE es.user_id = $1
   AND e.status = 'published'
   AND e.starts_at <= now() + interval '12 hours'
-  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') >= now()
+  AND COALESCE(e.ends_at, e.starts_at + interval '24 hours') > now()
 ORDER BY e.starts_at ASC
 `
 
@@ -648,7 +648,8 @@ func (q *Queries) ListExpiredUnblockedHeldSeatsByEvent(ctx context.Context) ([]L
 
 const listPastEvents = `-- name: ListPastEvents :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
-WHERE status = 'published' AND starts_at <= now()
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') <= now()
 ORDER BY starts_at DESC
 `
 
@@ -709,7 +710,7 @@ func (q *Queries) ListPastEvents(ctx context.Context) ([]Event, error) {
 const listPublishedNotEndedEvents = `-- name: ListPublishedNotEndedEvents :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
 WHERE status = 'published'
-  AND COALESCE(ends_at, starts_at + interval '24 hours') >= now()
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC
 `
 
@@ -851,7 +852,9 @@ func (q *Queries) ListStaffForEvent(ctx context.Context, eventID uuid.UUID) ([]L
 
 const listTrips = `-- name: ListTrips :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
-WHERE status = 'published' AND is_trip = true AND starts_at > now()
+WHERE status = 'published'
+  AND is_trip = true
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC
 `
 
@@ -911,7 +914,8 @@ func (q *Queries) ListTrips(ctx context.Context) ([]Event, error) {
 
 const listUpcomingEvents = `-- name: ListUpcomingEvents :many
 SELECT id, slug, title, category, is_trip, is_adult_only, description, included, to_bring, location_name, meeting_point, latitude, longitude, starts_at, ends_at, booking_closes_at, price_kes, capacity, seats_held, status, cancel_reason, published_at, cover_key, cover_alt, cover_focal_x, cover_focal_y, refund_policy, created_by, created_at, updated_at, allow_instalments, balance_due_at, show_countdown FROM events
-WHERE status = 'published' AND starts_at > now()
+WHERE status = 'published'
+  AND COALESCE(ends_at, starts_at + interval '24 hours') > now()
 ORDER BY starts_at ASC
 `
 

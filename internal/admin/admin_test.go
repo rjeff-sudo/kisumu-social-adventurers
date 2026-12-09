@@ -120,6 +120,9 @@ func TestCreateEventWithAllOptionalFieldsEmpty(t *testing.T) {
 	if event.Title != fmt.Sprintf("Test Adventure %d", seq) {
 		t.Errorf("unexpected event title: %s", event.Title)
 	}
+	if !event.EndsAt.Valid || !event.EndsAt.Time.Equal(event.StartsAt.Add(24*time.Hour)) {
+		t.Errorf("expected omitted ends_at to default to starts_at + 24h (%v), got %+v", event.StartsAt.Add(24*time.Hour), event.EndsAt)
+	}
 	// Verify included and to_bring are non-nil empty arrays
 	if event.Included == nil {
 		t.Errorf("expected Included to be non-nil empty slice, got nil")
@@ -452,7 +455,7 @@ func TestAdminHandlersSanitizeRawDatabaseErrors(t *testing.T) {
 	}
 
 	// Must contain a friendly message and Request ID
-	if !strings.Contains(body, "Failed to create event") {
+	if !strings.Contains(body, "This slug is already used. Choose another.") {
 		t.Errorf("expected friendly error message, got: %s", body)
 	}
 	if !strings.Contains(body, "Request ID: req-test-security-12345") {

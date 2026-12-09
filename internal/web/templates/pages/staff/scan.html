@@ -30,7 +30,10 @@
   <div id="server-error-banner" class="hidden rounded-2xl p-4 bg-red-600 text-white text-xs font-semibold shadow-md text-center"></div>
 
   <!-- Result Banner (Dynamic HUD) -->
-  <div id="scan-hud" class="hidden rounded-2xl p-6 text-center space-y-2 shadow-lg transition duration-200">
+  <div id="scan-hud" class="hidden sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg transition duration-200">
+    <div class="flex justify-end">
+      <button type="button" id="btn-dismiss-hud" onclick="dismissHUD()" class="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-black/15 hover:bg-black/25 text-white transition">Dismiss</button>
+    </div>
     <div id="hud-icon" class="w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-xl"></div>
     <h2 id="hud-title" class="text-xl font-outfit font-bold"></h2>
     <p id="hud-msg" class="text-xs font-medium"></p>
@@ -219,12 +222,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
+let starting = false;
+
 async function startCamera() {
+  if (starting) return;
   if (stream && (stream.active || (stream.getTracks && stream.getTracks().some(t => t.readyState === 'live')))) {
     setCameraStatus("");
     return;
   }
-  await decoderReady;
+  starting = true;
+  try {
+    await decoderReady;
   showServerError("");
   if (!document.getElementById('event-select').value) {
     setCameraStatus("No active or assigned events found");
@@ -305,6 +313,8 @@ async function startCamera() {
     } else {
       setCameraStatus("Could not start camera (" + (name || 'Error') + "). Use Manual Attendee Lookup or Scan from a photo below.");
     }
+  } finally {
+    starting = false;
   }
 }
 
@@ -498,6 +508,17 @@ async function undoCheckIn(ticketId) {
   }
 }
 
+function dismissHUD() {
+  const hud = document.getElementById('scan-hud');
+  if (hud) hud.classList.add('hidden');
+}
+
+function vibratePattern(pattern) {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try { navigator.vibrate(pattern); } catch (_) {}
+  }
+}
+
 function renderHUD(data) {
   const hud = document.getElementById('scan-hud');
   const icon = document.getElementById('hud-icon');
@@ -509,7 +530,7 @@ function renderHUD(data) {
   details.replaceChildren();
 
   if (data.result === 'valid') {
-    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-emerald-600 text-white';
+    hud.className = 'sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg bg-emerald-600 text-white';
     icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-emerald-700';
     icon.textContent = '\u2713';
     title.textContent = "VALID TICKET";
@@ -524,8 +545,9 @@ function renderHUD(data) {
     const progressLine = document.createElement('div');
     progressLine.textContent = `Event Progress: ${data.checked_in ?? 0} of ${data.total ?? 0} checked in`;
     details.replaceChildren(refLine, progressLine);
+    vibratePattern(80);
   } else if (data.result === 'undone') {
-    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-slate-700 text-white';
+    hud.className = 'sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg bg-slate-700 text-white';
     icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-slate-700';
     icon.textContent = '\u21BA';
     title.textContent = "CHECK-IN UNDONE";
@@ -535,17 +557,48 @@ function renderHUD(data) {
     progressLine.textContent = `Event Progress: ${data.checked_in ?? 0} of ${data.total ?? 0} checked in`;
     details.replaceChildren(progressLine);
   } else if (data.result === 'already_used') {
-    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-amber-500 text-white';
+    hud.className = 'sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg bg-amber-500 text-white';
     icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-amber-600';
     icon.textContent = '!';
-    title.textContent = "ALREADY CHECKED IN";
-    msg.textContent = data.message || "Ticket already checked in.";
+    title.textContent = "ALREADY SCANNED";
+    const summaryParts = [];
+    if (data.holder) summaryParts.push(data.holder);
+    if (data.seat) summaryParts.push(data.seat);
+    msg.textContent = summaryParts.length > 0 ? summaryParts.join(' \u2022 ') : (data.message || "Ticket already scanned.");
+
+    const detailNodes = [];
+    if (data.event_name) {
+      const evLine = document.createElement('div');
+      evLine.textContent = data.event_name;
+      detailNodes.push(evLine);
+    }
+    if (data.checked_in_at) {
+      const whenLine = document.createElement('div');
+      whenLine.textContent = data.checked_in_by
+        ? `Scanned at ${data.checked_in_at} by ${data.checked_in_by}`
+        : `Scanned at ${data.checked_in_at}`;
+      detailNodes.push(whenLine);
+    }
+    details.replaceChildren(...detailNodes);
+    vibratePattern([80, 60, 80]);
+  } else if (data.result === 'event_ended') {
+    hud.className = 'sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg bg-red-600 text-white';
+    icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-red-700';
+    icon.textContent = '\u00D7';
+    title.textContent = "EVENT ENDED";
+    msg.textContent = data.message || "This event has ended.";
+    vibratePattern(250);
   } else {
-    hud.className = 'rounded-2xl p-6 text-center space-y-2 shadow-lg bg-red-600 text-white';
+    hud.className = 'sticky top-4 z-30 rounded-2xl p-6 text-center space-y-2 shadow-lg bg-red-600 text-white';
     icon.className = 'w-12 h-12 rounded-full mx-auto flex items-center justify-center font-bold text-2xl bg-white text-red-700';
     icon.textContent = '\u00D7';
     title.textContent = "INVALID TICKET";
     msg.textContent = data.message || "Ticket not valid for this event.";
+    vibratePattern(250);
+  }
+
+  if (typeof hud.scrollIntoView === 'function') {
+    hud.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 }
 
@@ -628,10 +681,10 @@ async function searchManual() {
     const statusSpan = document.createElement('span');
     if (t.checked_in_at) {
       statusSpan.className = 'text-[11px] text-amber-700 font-semibold block mt-0.5';
-      statusSpan.textContent = `Checked in at ${t.checked_in_at}`;
+      statusSpan.textContent = `Scanned at ${t.checked_in_at}`;
     } else {
       statusSpan.className = 'text-[11px] text-slate-600 font-medium block mt-0.5';
-      statusSpan.textContent = 'Not checked in';
+      statusSpan.textContent = 'Not scanned';
     }
     info.appendChild(statusSpan);
 

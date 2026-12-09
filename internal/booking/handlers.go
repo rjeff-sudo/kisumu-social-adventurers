@@ -425,10 +425,14 @@ func (h *Handler) SubmitBooking(w http.ResponseWriter, r *http.Request) {
 			h.renderBookingLookupFailure(w, r, evErr, slug)
 			return
 		}
+		latestEvent = db.AdjustEventSeatsHeldForExpired(r.Context(), h.db.Queries, latestEvent)
 
 		var errMsg string
 		var domErr *DomainError
-		if errors.As(err, &domErr) {
+		var insErr *InsufficientSlotsError
+		if errors.As(err, &insErr) {
+			errMsg = insErr.Error()
+		} else if errors.As(err, &domErr) {
 			errMsg = domErr.Msg
 		} else {
 			reqID := httpx.GetRequestID(r)
@@ -1251,11 +1255,24 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 	now := h.nowTime()
 	verifyingBookings := make(map[string]bool)
 	expiredHoldBookings := make(map[string]bool)
+	pastBookingLabels := make(map[string]string)
 	var activeBookings []gen.ListBookingsByUserRow
 	var pastBookings []gen.ListBookingsByUserRow
 	for _, b := range bookings {
 		switch b.Status {
-		case "confirmed", "reserved", "pending_payment":
+		case "confirmed":
+			allUsed := b.ActiveTicketCount > 0 && b.UsedTicketCount == b.ActiveTicketCount
+			eventEnded := db.HasEventEnded(gen.Event{StartsAt: b.EventStartsAt, EndsAt: b.EventEndsAt}, now)
+			if allUsed {
+				pastBookingLabels[b.Reference] = "Attended"
+				pastBookings = append(pastBookings, b)
+			} else if eventEnded {
+				pastBookingLabels[b.Reference] = "Event ended"
+				pastBookings = append(pastBookings, b)
+			} else {
+				activeBookings = append(activeBookings, b)
+			}
+		case "reserved", "pending_payment":
 			if b.Status == "pending_payment" {
 				if _, blockErr := h.db.Queries.GetBlockingPaymentForBooking(r.Context(), b.ID); blockErr == nil {
 					verifyingBookings[b.Reference] = true
@@ -1276,6 +1293,7 @@ func (h *Handler) renderAccountBookings(w http.ResponseWriter, r *http.Request, 
 			"Bookings":                  bookings,
 			"ActiveBookings":            activeBookings,
 			"PastBookings":              pastBookings,
+			"PastBookingLabels":         pastBookingLabels,
 			"VerifyingBookings":         verifyingBookings,
 			"ExpiredHoldBookings":       expiredHoldBookings,
 			"Credits":                   credits,

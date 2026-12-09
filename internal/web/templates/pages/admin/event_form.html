@@ -3,33 +3,36 @@
   <div class="flex items-center justify-between border-b border-cardborder pb-4">
     <div>
       <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Events Management</span>
-      <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">Create New Event</h1>
+      <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">{{if .Data.IsNew}}Create New Event{{else}}Edit Event{{end}}</h1>
     </div>
     <a href="/admin/events" class="text-xs text-muted hover:text-ink font-semibold">&larr; Back to Events</a>
   </div>
 
   <div class="bg-white rounded-3xl p-6 sm:p-8 border border-cardborder shadow-md">
-    <form method="POST" action="/admin/events" class="space-y-6">
+    <form method="POST" action="{{if .Data.IsNew}}/admin/events{{else}}/admin/events/{{.Data.Event.ID}}/edit{{end}}" enctype="multipart/form-data" class="space-y-6">
       <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
 
       <div>
         <label class="block text-xs font-semibold text-ink mb-1">Event Title *</label>
-        <input type="text" name="title" required placeholder="Lake Victoria Sunset Cruise" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+        <input type="text" name="title" required value="{{.Data.Event.Title}}" placeholder="Lake Victoria Sunset Cruise" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Slug (URL friendly) *</label>
-          <input type="text" name="slug" required placeholder="lake-victoria-sunset-cruise" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="text" name="slug" required value="{{.Data.Event.Slug}}" {{if not .Data.IsNew}}readonly class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder bg-slate-50 text-muted cursor-not-allowed"{{else}}placeholder="lake-victoria-sunset-cruise" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700"{{end}}>
+          {{if not .Data.IsNew}}
+            <span class="text-[11px] text-muted">Slug cannot be changed after creation.</span>
+          {{end}}
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Category *</label>
           <select name="category" required class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
-            <option value="social">Social & Lakeside</option>
-            <option value="adventure">Adventure & Hiking</option>
-            <option value="safari">Safari & Wildlife</option>
-            <option value="clubbing">Nightlife & Clubbing</option>
+            <option value="social" {{if eq .Data.Event.Category "social"}}selected{{end}}>Social & Lakeside</option>
+            <option value="adventure" {{if eq .Data.Event.Category "adventure"}}selected{{end}}>Adventure & Hiking</option>
+            <option value="safari" {{if eq .Data.Event.Category "safari"}}selected{{end}}>Safari & Wildlife</option>
+            <option value="clubbing" {{if eq .Data.Event.Category "clubbing"}}selected{{end}}>Nightlife & Clubbing</option>
           </select>
         </div>
       </div>
@@ -37,21 +40,36 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Price per Slot (KES) *</label>
-          <input type="number" name="price_kes" required placeholder="3500" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="number" name="price_kes" required value="{{if not .Data.IsNew}}{{.Data.Event.PriceKes}}{{end}}" {{if .Data.HasBookings}}readonly class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder bg-slate-50 text-muted cursor-not-allowed"{{else}}placeholder="3500" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700"{{end}}>
+          {{if .Data.HasBookings}}
+            <span class="text-[11px] text-amber-800 font-medium">Price cannot be changed after bookings exist. Contact support.</span>
+          {{end}}
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Total Capacity (Slots) *</label>
-          <input type="number" name="capacity" required placeholder="50" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="number" name="capacity" required value="{{if not .Data.IsNew}}{{.Data.Event.Capacity}}{{end}}" placeholder="50" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
         </div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Start Date & Time (EAT) *</label>
-          <input type="datetime-local" name="starts_at" required class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="datetime-local" name="starts_at" required value="{{.Data.StartsAtInput}}" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          {{if .Data.HasLiveBookings}}
+            <span class="text-[11px] text-amber-800 font-medium block mt-1">Warning: bookings exist for this event. Changing the start time will not automatically update balance-due deadlines.</span>
+          {{end}}
         </div>
 
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">End Date & Time (EAT)</label>
+          <input type="datetime-local" name="ends_at" value="{{.Data.EndsAtInput}}" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <span class="text-[11px] text-muted">Optional — defaults to 24 hours after start.</span>
+        </div>
+      </div>
+
+      <div>
+        {{if .Data.IsNew}}
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Publication Status *</label>
           <select name="status" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
@@ -59,29 +77,51 @@
             <option value="draft">Draft (Private)</option>
           </select>
         </div>
+        {{end}}
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Location Name *</label>
-          <input type="text" name="location_name" required placeholder="Dunga Beach, Kisumu" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="text" name="location_name" required value="{{.Data.Event.LocationName}}" placeholder="Dunga Beach, Kisumu" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
         </div>
 
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Meeting Point Details *</label>
-          <input type="text" name="meeting_point" required placeholder="Dunga Hill Camp main gate" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="text" name="meeting_point" required value="{{.Data.Event.MeetingPoint}}" placeholder="Dunga Hill Camp main gate" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
         </div>
       </div>
 
-      <div>
-        <label class="block text-xs font-semibold text-ink mb-1">Cover Photo Asset</label>
-        <select name="cover_key" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
-          <option value="lake-cruise.jpg">lake-cruise.jpg (Sunset Boat Cruise)</option>
-          <option value="kit-mikayi.jpg">kit-mikayi.jpg (Kit Mikayi Rock Climbing)</option>
-          <option value="mara-safari.jpg">mara-safari.jpg (Safari Expedition)</option>
-          <option value="hippo-point.jpg">hippo-point.jpg (Hippo Point)</option>
-          <option value="sunset-lounge.jpg">sunset-lounge.jpg (Sunset Lounge)</option>
-        </select>
+      <div class="space-y-4">
+        <div>
+          <label class="block text-xs font-semibold text-ink mb-1">Cover Photo Preset</label>
+          <select name="cover_key" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 bg-white">
+            <option value="lake-cruise.jpg" {{if eq (deref .Data.Event.CoverKey) "lake-cruise.jpg"}}selected{{end}}>lake-cruise.jpg (Sunset Boat Cruise)</option>
+            <option value="kit-mikayi.jpg" {{if eq (deref .Data.Event.CoverKey) "kit-mikayi.jpg"}}selected{{end}}>kit-mikayi.jpg (Kit Mikayi Rock Climbing)</option>
+            <option value="mara-safari.jpg" {{if eq (deref .Data.Event.CoverKey) "mara-safari.jpg"}}selected{{end}}>mara-safari.jpg (Safari Expedition)</option>
+            <option value="hippo-point.jpg" {{if eq (deref .Data.Event.CoverKey) "hippo-point.jpg"}}selected{{end}}>hippo-point.jpg (Hippo Point)</option>
+            <option value="sunset-lounge.jpg" {{if eq (deref .Data.Event.CoverKey) "sunset-lounge.jpg"}}selected{{end}}>sunset-lounge.jpg (Sunset Lounge)</option>
+            {{if and .Data.Event.CoverKey (hasPrefix (deref .Data.Event.CoverKey) "events/")}}
+              <option value="{{deref .Data.Event.CoverKey}}" selected>Uploaded: {{deref .Data.Event.CoverKey}}</option>
+            {{end}}
+          </select>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div>
+            <label for="cover_image" class="block text-xs font-semibold text-ink mb-1">Or Upload Your Own Image (JPEG/PNG/WebP, max 5MB)</label>
+            <input type="file" id="cover_image" name="cover_image" accept="image/jpeg,image/png,image/webp" class="w-full text-xs text-muted file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-primary-50 file:text-primary-700">
+            <span class="text-[11px] text-muted block mt-1">An uploaded image overrides the preset above.</span>
+          </div>
+          <div>
+            <label for="cover_alt" class="block text-xs font-semibold text-ink mb-1">Cover Image Alt Text</label>
+            <input type="text" id="cover_alt" name="cover_alt" value="{{.Data.Event.CoverAlt}}" placeholder="Describe the cover photo for accessibility" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          </div>
+        </div>
+
+        <div id="cover-preview-wrap" class="{{if not .Data.Event.CoverKey}}hidden{{end}}">
+          <img id="cover-preview-img" src="{{if .Data.Event.CoverKey}}{{mediaURL .Data.Event.CoverKey}}{{end}}" alt="{{.Data.Event.CoverAlt}}" class="h-32 w-48 object-cover rounded-xl border border-cardborder">
+        </div>
       </div>
 
       <div>
@@ -108,19 +148,19 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
         <div>
           <label class="block text-xs font-semibold text-ink mb-1">Balance Due Deadline (Optional Override)</label>
-          <input type="datetime-local" id="balance_due_at" name="balance_due_at" value="" autocomplete="off" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
+          <input type="datetime-local" id="balance_due_at" name="balance_due_at" value="{{.Data.BalanceDueAtInput}}" autocomplete="off" class="w-full text-sm px-4 py-2.5 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700">
           <span class="text-[11px] text-muted">Defaults to 72 hours before departure if left empty. Leave empty unless a custom cutoff is required.</span>
         </div>
       </div>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
-          <input type="checkbox" name="allow_instalments" class="rounded text-primary-700">
+          <input type="checkbox" name="allow_instalments" {{if .Data.Event.AllowInstalments}}checked{{end}} class="rounded text-primary-700">
           <span><strong>Allow Lipa Mdogo Mdogo (Instalments)</strong></span>
         </label>
 
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
-          <input type="checkbox" name="show_countdown" checked class="rounded text-primary-700">
+          <input type="checkbox" name="show_countdown" {{if or .Data.IsNew .Data.Event.ShowCountdown}}checked{{end}} class="rounded text-primary-700">
           <span><strong>Show Departure Countdown Timer</strong></span>
         </label>
 
@@ -130,7 +170,7 @@
         </label>
 
         <label class="flex items-center gap-2 text-xs text-ink cursor-pointer">
-          <input type="checkbox" name="is_adult_only" class="rounded text-red-700">
+          <input type="checkbox" name="is_adult_only" {{if .Data.Event.IsAdultOnly}}checked{{end}} class="rounded text-red-700">
           <span>Requires 20+ Age Check</span>
         </label>
       </div>
@@ -143,10 +183,24 @@
         {{end}}
         <a href="/admin/events" class="px-5 py-2.5 rounded-xl border border-cardborder text-xs font-semibold text-muted hover:text-ink">Cancel</a>
         <button type="submit" class="px-6 py-2.5 rounded-xl bg-primary-700 hover:bg-primary-800 text-white font-semibold text-xs shadow-sm transition">
-          Publish Event
+          {{if .Data.IsNew}}Publish Event{{else}}Save Changes{{end}}
         </button>
       </div>
     </form>
   </div>
 </div>
+<script>
+(function() {
+  const input = document.getElementById('cover_image');
+  const wrap = document.getElementById('cover-preview-wrap');
+  const img = document.getElementById('cover-preview-img');
+  if (!input || !wrap || !img) return;
+  input.addEventListener('change', () => {
+    const f = input.files && input.files[0];
+    if (!f) return;
+    img.src = URL.createObjectURL(f);
+    wrap.classList.remove('hidden');
+  });
+})();
+</script>
 {{end}}

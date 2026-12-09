@@ -36,6 +36,7 @@
               <td class="p-4">{{.SeatsHeld}} / {{.Capacity}} slots</td>
               <td class="p-4">{{template "status_badge" .Status}}</td>
               <td class="p-4 text-right space-x-2 whitespace-nowrap">
+                <a href="/admin/events/{{.ID}}/edit" class="text-primary-700 hover:underline font-semibold text-[11px]">Edit</a>
                 <a href="/admin/events/{{.ID}}/guests.csv" class="text-primary-700 hover:underline font-semibold">Guests CSV</a>
                 <a href="/events/{{.Slug}}" target="_blank" class="text-muted hover:text-ink font-semibold">View</a>
                 <a href="/admin/events/{{.ID}}/photos" class="text-primary-700 hover:underline font-semibold text-[11px]">Manage photos</a>
@@ -44,6 +45,9 @@
                 {{if eq .Status "published"}}
                   <!-- Postpone / Reschedule -->
                   <a href="/admin/events/{{.ID}}/postpone" class="text-blue-600 hover:text-blue-800 font-semibold underline text-[11px]">Postpone</a>
+
+                  <!-- Attendance -->
+                  <a href="/admin/events/{{.ID}}/attendance" class="text-primary-700 hover:text-primary-800 font-semibold underline text-[11px]">Attendance</a>
 
                   <!-- Cancel with Impact Review Confirmation -->
                   <a href="/admin/events/{{.ID}}/cancel" class="text-rose-600 hover:text-rose-800 font-semibold underline text-[11px]">Cancel</a>

@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/auth"
+	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/db/gen"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/httpx"
 	"github.com/rjeff-sudo/kisumu-social-adventurers/internal/web"
@@ -89,6 +91,14 @@ func (h *Handler) CheckIn(w http.ResponseWriter, r *http.Request) {
 
 	isAdmin := user.Role == "admin"
 
+	if ev, evErr := h.db.Queries.GetEventByID(r.Context(), eventUUID); evErr == nil && db.HasEventEnded(ev, time.Now()) {
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"result":  "event_ended",
+			"message": "This event has ended.",
+		})
+		return
+	}
+
 	res, err := h.db.Queries.CheckInTicket(r.Context(), gen.CheckInTicketParams{
 		Code:        code,
 		CheckedInBy: pgtype.UUID{Bytes: user.ID, Valid: true},
@@ -151,10 +161,9 @@ func (h *Handler) CheckIn(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ticket.CheckedInAt.Valid {
-		httpx.JSON(w, http.StatusOK, map[string]any{
-			"result":  "already_used",
-			"message": fmt.Sprintf("Already checked in at %s.", formatCheckedInNairobi(ticket.CheckedInAt)),
-		})
+		httpx.JSON(w, http.StatusOK, alreadyUsedPayload(
+			ticket.HolderName, ticket.EventTitle, ticket.SeatNo, ticket.TotalSeats, ticket.CheckedInAt, ticket.CheckedInByName,
+		))
 		return
 	}
 
@@ -189,6 +198,14 @@ func (h *Handler) CheckInByTicketID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	isAdmin := user.Role == "admin"
+
+	if ev, evErr := h.db.Queries.GetEventByID(r.Context(), eventUUID); evErr == nil && db.HasEventEnded(ev, time.Now()) {
+		httpx.JSON(w, http.StatusOK, map[string]any{
+			"result":  "event_ended",
+			"message": "This event has ended.",
+		})
+		return
+	}
 
 	res, err := h.db.Queries.CheckInTicketByID(r.Context(), gen.CheckInTicketByIDParams{
 		ID:          ticketUUID,
@@ -251,10 +268,9 @@ func (h *Handler) CheckInByTicketID(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if ticket.CheckedInAt.Valid {
-		httpx.JSON(w, http.StatusOK, map[string]any{
-			"result":  "already_used",
-			"message": fmt.Sprintf("Already checked in at %s.", formatCheckedInNairobi(ticket.CheckedInAt)),
-		})
+		httpx.JSON(w, http.StatusOK, alreadyUsedPayload(
+			ticket.HolderName, ticket.EventTitle, ticket.SeatNo, ticket.TotalSeats, ticket.CheckedInAt, ticket.CheckedInByName,
+		))
 		return
 	}
 
@@ -262,6 +278,29 @@ func (h *Handler) CheckInByTicketID(w http.ResponseWriter, r *http.Request) {
 		"result":  "invalid",
 		"message": "Ticket cannot be checked in.",
 	})
+}
+
+func alreadyUsedPayload(holder, eventTitle string, seatNo, totalSeats int16, checkedInAt pgtype.Timestamptz, checkedInByName string) map[string]any {
+	if holder == "" {
+		holder = "Attendee"
+	}
+	checkedInStr := formatCheckedInNairobi(checkedInAt)
+	staffFirst := ""
+	if parts := strings.Fields(checkedInByName); len(parts) > 0 {
+		staffFirst = parts[0]
+	}
+	out := map[string]any{
+		"result":        "already_used",
+		"message":       fmt.Sprintf("Already checked in at %s.", checkedInStr),
+		"holder":        holder,
+		"seat":          fmt.Sprintf("Slot %d of %d", seatNo, totalSeats),
+		"event_name":    eventTitle,
+		"checked_in_at": checkedInStr,
+	}
+	if staffFirst != "" {
+		out["checked_in_by"] = staffFirst
+	}
+	return out
 }
 
 func (h *Handler) UndoCheckIn(w http.ResponseWriter, r *http.Request) {

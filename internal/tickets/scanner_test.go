@@ -700,7 +700,16 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	if strings.Contains(html, "innerHTML") {
 		t.Errorf("scanner page must not use innerHTML")
 	}
-	for _, want := range []string{"Slot ${t.seat_no} of ${t.total_seats}", "Checked in at ${t.checked_in_at}", "Not checked in"} {
+	for _, want := range []string{
+		"Slot ${t.seat_no} of ${t.total_seats}",
+		"Scanned at ${t.checked_in_at}",
+		"Not scanned",
+		"ALREADY SCANNED",
+		"EVENT ENDED",
+		"btn-dismiss-hud",
+		"navigator.vibrate",
+		"let starting = false",
+	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("scanner page missing expected snippet %q", want)
 		}
@@ -718,6 +727,113 @@ func TestSearchTickets_ResultRowFieldsAndRender(t *testing.T) {
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("scanner page missing expected camera snippet %q", want)
+		}
+	}
+}
+
+func TestScanner_EventEnded_And_AlreadyUsedDetails(t *testing.T) {
+	database := testutil.ConnectTestDB(t)
+	ctx := context.Background()
+	engine := getTestEngine(t)
+	h := tickets.NewHandler(database, engine, audit.NewService(database.Queries))
+
+	mkUser := func(role, name, prefix string) gen.User {
+		p := testutil.NextPhone()
+		u, err := database.Queries.CreateUser(ctx, gen.CreateUserParams{
+			Email: testutil.NextEmail(prefix), PasswordHash: "hash", FullName: name,
+			Phone: &p, Role: role, TermsAcceptedAt: time.Now(),
+		})
+		if err != nil {
+			t.Fatalf("create %s: %v", role, err)
+		}
+		return u
+	}
+	staffUser := mkUser("staff", "Grace Wanjiku", "scnstf")
+	memberUser := mkUser("member", "Peter Kamau", "scnmem")
+
+	// 1. Ended event -> CheckIn and CheckInByTicketID return event_ended and do NOT check in
+	endedEv, err := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Ended Scanner Event", Slug: testutil.NextSlug("scn-end"), Category: "social",
+		StartsAt: time.Now().Add(-30 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1000, Capacity: 10, Status: "published",
+	})
+	if err != nil {
+		t.Fatalf("create ended event: %v", err)
+	}
+	_ = database.Queries.AssignEventStaff(ctx, gen.AssignEventStaffParams{EventID: endedEv.ID, UserID: staffUser.ID})
+	endRef := testutil.NextBookingRef()
+	endBkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: endRef, UserID: memberUser.ID, EventID: endedEv.ID, Seats: 1,
+		UnitPriceKes: 1000, TotalKes: 1000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: memberUser.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: endBkg.ID, Status: "confirmed", PaidKes: 1000})
+	endCode := fmt.Sprintf("KSA1:SCNENDS%020d", time.Now().UnixNano())
+	endTk, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{BookingID: endBkg.ID, SeatNo: 1, Code: endCode})
+	if err != nil {
+		t.Fatalf("create end ticket: %v", err)
+	}
+
+	reqEnd := httptest.NewRequest("POST", "/staff/checkin", strings.NewReader(fmt.Sprintf(`{"code":%q,"event_id":%q}`, endCode, endedEv.ID.String())))
+	reqEnd = reqEnd.WithContext(context.WithValue(reqEnd.Context(), httpx.UserKey, &httpx.UserContext{ID: staffUser.ID, Role: "staff"}))
+	recEnd := httptest.NewRecorder()
+	h.CheckIn(recEnd, reqEnd)
+	if recEnd.Code != http.StatusOK || !strings.Contains(recEnd.Body.String(), `"event_ended"`) {
+		t.Fatalf("expected 200 event_ended on QR check-in, got %d: %s", recEnd.Code, recEnd.Body.String())
+	}
+
+	reqEndManual := httptest.NewRequest("POST", "/staff/checkin-ticket", strings.NewReader(fmt.Sprintf(`{"ticket_id":%q,"event_id":%q}`, endTk.ID.String(), endedEv.ID.String())))
+	reqEndManual = reqEndManual.WithContext(context.WithValue(reqEndManual.Context(), httpx.UserKey, &httpx.UserContext{ID: staffUser.ID, Role: "staff"}))
+	recEndManual := httptest.NewRecorder()
+	h.CheckInByTicketID(recEndManual, reqEndManual)
+	if recEndManual.Code != http.StatusOK || !strings.Contains(recEndManual.Body.String(), `"event_ended"`) {
+		t.Fatalf("expected 200 event_ended on manual check-in, got %d: %s", recEndManual.Code, recEndManual.Body.String())
+	}
+	if gotTk, _ := database.Queries.GetTicketByID(ctx, endTk.ID); gotTk.CheckedInAt.Valid {
+		t.Fatalf("ended event ticket must not be checked in")
+	}
+
+	// 2. Active event -> second scan returns already_used with holder, Slot n of N, event_name, checked_in_at, checked_in_by (first name)
+	actEv, _ := database.Queries.CreateEvent(ctx, gen.CreateEventParams{
+		Title: "Active Scanner Event", Slug: testutil.NextSlug("scn-act"), Category: "social",
+		StartsAt: time.Now().Add(-1 * time.Hour), LocationName: "Dunga", MeetingPoint: "Pier",
+		PriceKes: 1000, Capacity: 10, Status: "published",
+	})
+	_ = database.Queries.AssignEventStaff(ctx, gen.AssignEventStaffParams{EventID: actEv.ID, UserID: staffUser.ID})
+	actRef := testutil.NextBookingRef()
+	actBkg, _ := database.Queries.CreateBooking(ctx, gen.CreateBookingParams{
+		Reference: actRef, UserID: memberUser.ID, EventID: actEv.ID, Seats: 2,
+		UnitPriceKes: 1000, TotalKes: 2000,
+		ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(10 * time.Minute), Valid: true},
+		Plan:      "full", TermsVersion: memberUser.TermsVersion, TermsAcceptedAt: pgtype.Timestamptz{Time: time.Now(), Valid: true},
+	})
+	_, _ = database.Queries.UpdateBookingPaidAndStatus(ctx, gen.UpdateBookingPaidAndStatusParams{ID: actBkg.ID, Status: "confirmed", PaidKes: 2000})
+	actCode := fmt.Sprintf("KSA1:SCNACTS%020d", time.Now().UnixNano())
+	if _, err := database.Queries.CreateTicket(ctx, gen.CreateTicketParams{BookingID: actBkg.ID, SeatNo: 1, Code: actCode}); err != nil {
+		t.Fatalf("create act ticket: %v", err)
+	}
+
+	scanBody := fmt.Sprintf(`{"code":%q,"event_id":%q}`, actCode, actEv.ID.String())
+	for i := 0; i < 2; i++ {
+		req := httptest.NewRequest("POST", "/staff/checkin", strings.NewReader(scanBody))
+		req = req.WithContext(context.WithValue(req.Context(), httpx.UserKey, &httpx.UserContext{ID: staffUser.ID, Role: "staff"}))
+		rec := httptest.NewRecorder()
+		h.CheckIn(rec, req)
+		if i == 1 {
+			var resp map[string]any
+			if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+				t.Fatalf("decode already_used: %v", err)
+			}
+			if resp["result"] != "already_used" {
+				t.Fatalf("expected already_used, got %v", resp["result"])
+			}
+			if resp["holder"] != "Peter Kamau" || resp["seat"] != "Slot 1 of 2" || resp["event_name"] != "Active Scanner Event" || resp["checked_in_by"] != "Grace" {
+				t.Errorf("unexpected already_used fields: %v", resp)
+			}
+			if ci, _ := resp["checked_in_at"].(string); ci == "" {
+				t.Errorf("expected non-empty checked_in_at, got %v", resp)
+			}
 		}
 	}
 }

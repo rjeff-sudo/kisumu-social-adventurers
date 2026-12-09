@@ -43,6 +43,15 @@ func (e *PendingBookingError) Error() string {
 	return fmt.Sprintf("member already has pending booking %s", e.Reference)
 }
 
+// InsufficientSlotsError signals that at least one slot remains, but fewer than requested.
+type InsufficientSlotsError struct {
+	Remaining int32
+}
+
+func (e *InsufficientSlotsError) Error() string {
+	return fmt.Sprintf("Only %d slots are left for this event. Please choose fewer.", e.Remaining)
+}
+
 var (
 	ErrEventSoldOut              error = &DomainError{Msg: "Sorry, there are not enough slots left for this event."}
 	ErrInvalidSeats              error = &DomainError{Msg: "You can book between 1 and 5 slots per booking."}
@@ -153,6 +162,9 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			}
 			return ErrEventPast
 		}
+		if remaining := event.Capacity - event.SeatsHeld; remaining > 0 && remaining < params.Seats {
+			return &InsufficientSlotsError{Remaining: remaining}
+		}
 
 		// 1b. Check if member already has a pending booking for this event.
 		if existing, pendErr := q.GetPendingBookingForUserEvent(ctx, gen.GetPendingBookingForUserEventParams{
@@ -250,6 +262,11 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 		})
 		if err != nil {
 			if errors.Is(err, pgx.ErrNoRows) {
+				if curEv, curErr := q.GetEventByID(ctx, event.ID); curErr == nil {
+					if remaining := curEv.Capacity - curEv.SeatsHeld; remaining > 0 && remaining < params.Seats {
+						return &InsufficientSlotsError{Remaining: remaining}
+					}
+				}
 				return ErrEventSoldOut
 			}
 			return fmt.Errorf("hold seats: %w", err)

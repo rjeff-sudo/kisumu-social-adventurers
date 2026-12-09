@@ -163,7 +163,7 @@ func (h *Handler) EventDetail(w http.ResponseWriter, r *http.Request) {
 	event = db.AdjustEventSeatsHeldForExpired(r.Context(), h.q, event)
 
 	photoAlbumSlug := ""
-	if db.HasEventStarted(event, time.Now()) {
+	if db.HasEventEnded(event, time.Now()) {
 		if album, aErr := h.q.GetPublishedAlbumByEventID(r.Context(), pgtype.UUID{Bytes: event.ID, Valid: true}); aErr == nil && album.PhotoCount > 0 {
 			photoAlbumSlug = album.Slug
 		}
