@@ -507,9 +507,33 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 
 	case "verify_email":
 		verifyURL := getStr("verify_url")
+		firstName := getStr("first_name")
+		supportPhone := getStr("support_phone")
+		greetingText := "Hi there,"
+		greetingHTML := "Hi there,"
+		if firstName != "" {
+			greetingText = fmt.Sprintf("Hi %s,", firstName)
+			greetingHTML = fmt.Sprintf("Hi %s,", html.EscapeString(firstName))
+		}
+		helpText := "If you need help, reply to this email."
+		helpHTML := "If you need help, reply to this email."
+		if supportPhone != "" {
+			helpText = fmt.Sprintf("Need help? Contact us on %s.", supportPhone)
+			helpHTML = fmt.Sprintf("Need help? Contact us on %s.", html.EscapeString(supportPhone))
+		}
 		subject = "Verify Your Email - Kisumu Social Adventures"
-		textBody = fmt.Sprintf("Hello,\n\nPlease verify your email address:\n%s\n", verifyURL)
-		htmlBody = fmt.Sprintf("<p>Hello,</p><p><a href=\"%s\">Verify Email Address</a></p>", html.EscapeString(verifyURL))
+		textBody = fmt.Sprintf(
+			"%s\n\nPlease verify your email address using the link below:\n%s\n\nThis link expires in 48 hours.\nIf you did not create this account you can ignore this email.\n\n%s\n\nKisumu Social Adventures",
+			greetingText, verifyURL, helpText,
+		)
+		htmlBody = fmt.Sprintf(
+			"<p>%s</p><p>Please verify your email address so you receive your tickets and event updates.</p>"+
+				"<p><a href=\"%s\" style=\"display:inline-block;padding:10px 18px;background:#166534;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:bold;\">Confirm my email</a></p>"+
+				"<p>This link expires in 48 hours.</p>"+
+				"<p>If you did not create this account you can ignore this email.</p>"+
+				"<p>%s</p><p>Kisumu Social Adventures</p>",
+			greetingHTML, html.EscapeString(verifyURL), helpHTML,
+		)
 
 	case "event_reminder":
 		title := getStr("event_title")
@@ -586,5 +610,15 @@ func RenderEventReminderEmailForPreview(payload map[string]any) (subject, textBo
 		return "", "", "", err
 	}
 	sub, h, t, _, err := renderNotificationEmail("event_reminder", raw)
+	return sub, t, h, err
+}
+
+// RenderVerifyEmailForPreview renders the verify_email template for the dev-only CLI preview.
+func RenderVerifyEmailForPreview(payload map[string]any) (subject, textBody, htmlBody string, err error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	sub, h, t, _, err := renderNotificationEmail("verify_email", raw)
 	return sub, t, h, err
 }

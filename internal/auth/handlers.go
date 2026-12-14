@@ -198,6 +198,33 @@ func (h *Handler) SubmitRegister(w http.ResponseWriter, r *http.Request) {
 		h.auth.SetSessionCookie(w, token, 86400*30)
 	}
 
+	// Best-effort email verification token & outbox email (never blocks registration).
+	if h.notify != nil {
+		baseURL := strings.TrimRight(strings.TrimSpace(h.appBaseURL), "/")
+		if baseURL == "" {
+			baseURL = "https://kisumusocialadventures.co.ke"
+		}
+		if vToken, tokErr := httpx.GenerateRandomToken(32); tokErr != nil {
+			slog.ErrorContext(r.Context(), "failed to generate email verification token", "error", tokErr, "user_id", user.ID.String())
+		} else {
+			vHash := sha256.Sum256([]byte(vToken))
+			if _, dbErr := h.q.CreateAuthToken(r.Context(), gen.CreateAuthTokenParams{
+				UserID:    user.ID,
+				Purpose:   "email_verify",
+				TokenHash: vHash[:],
+				ExpiresAt: time.Now().Add(48 * time.Hour),
+			}); dbErr != nil {
+				slog.ErrorContext(r.Context(), "failed to store email verification token", "error", dbErr, "user_id", user.ID.String())
+			} else {
+				verifyURL := fmt.Sprintf("%s/verify-email?token=%s", baseURL, vToken)
+				dedupeKey := fmt.Sprintf("email:verify_email:reg:%s", user.ID.String())
+				if qErr := h.notify.SendVerifyEmail(r.Context(), user.ID, user.Email, user.FullName, verifyURL, dedupeKey); qErr != nil {
+					slog.ErrorContext(r.Context(), "failed to queue email verification", "error", qErr, "user_id", user.ID.String())
+				}
+			}
+		}
+	}
+
 	next := SanitizeReturnPath(r.FormValue("next"))
 	if next != "" {
 		http.Redirect(w, r, next, http.StatusSeeOther)
@@ -623,4 +650,117 @@ func (h *Handler) SubmitResetPassword(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteLaxMode,
 	})
 	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+const verifyEmailGenericError = "This link is invalid or has expired"
+
+func (h *Handler) ShowVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	setResetPageHeaders(w)
+	token := strings.TrimSpace(r.URL.Query().Get("token"))
+	if token == "" {
+		h.engine.Render(w, r, "auth/verify_email", web.PageData{
+			Title: "Verify Your Email | Kisumu Social Adventures",
+			Error: verifyEmailGenericError,
+		})
+		return
+	}
+
+	hash := sha256.Sum256([]byte(token))
+	if _, err := h.q.GetAuthTokenByHash(r.Context(), gen.GetAuthTokenByHashParams{
+		TokenHash: hash[:],
+		Purpose:   "email_verify",
+	}); err != nil {
+		h.engine.Render(w, r, "auth/verify_email", web.PageData{
+			Title: "Verify Your Email | Kisumu Social Adventures",
+			Error: verifyEmailGenericError,
+		})
+		return
+	}
+
+	h.engine.Render(w, r, "auth/verify_email", web.PageData{
+		Title: "Verify Your Email | Kisumu Social Adventures",
+		Data: map[string]any{
+			"Token": token,
+		},
+	})
+}
+
+func (h *Handler) SubmitVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	setResetPageHeaders(w)
+	if err := r.ParseForm(); err != nil {
+		h.engine.Render(w, r, "auth/verify_email", web.PageData{
+			Title: "Verify Your Email | Kisumu Social Adventures",
+			Error: verifyEmailGenericError,
+		})
+		return
+	}
+
+	token := strings.TrimSpace(r.FormValue("token"))
+	if token == "" {
+		h.engine.Render(w, r, "auth/verify_email", web.PageData{
+			Title: "Verify Your Email | Kisumu Social Adventures",
+			Error: verifyEmailGenericError,
+		})
+		return
+	}
+
+	hash := sha256.Sum256([]byte(token))
+	authToken, err := h.q.GetAuthTokenByHash(r.Context(), gen.GetAuthTokenByHashParams{
+		TokenHash: hash[:],
+		Purpose:   "email_verify",
+	})
+	if err != nil {
+		h.engine.Render(w, r, "auth/verify_email", web.PageData{
+			Title: "Verify Your Email | Kisumu Social Adventures",
+			Error: verifyEmailGenericError,
+		})
+		return
+	}
+
+	var errInvalidVerifyToken = errors.New("invalid or expired email verification token")
+	var verifiedUserID uuid.UUID
+	err = h.db.WithTx(r.Context(), func(q *gen.Queries, tx pgx.Tx) error {
+		consumed, cErr := q.ConsumeAuthToken(r.Context(), authToken.ID)
+		if cErr != nil {
+			if errors.Is(cErr, pgx.ErrNoRows) {
+				return errInvalidVerifyToken
+			}
+			return fmt.Errorf("consume email verify token: %w", cErr)
+		}
+		verifiedUserID = consumed.UserID
+		if _, vErr := q.VerifyUserEmail(r.Context(), consumed.UserID); vErr != nil {
+			return fmt.Errorf("verify user email: %w", vErr)
+		}
+		if iErr := q.InvalidateUserAuthTokens(r.Context(), gen.InvalidateUserAuthTokensParams{
+			UserID:  consumed.UserID,
+			Purpose: "email_verify",
+		}); iErr != nil {
+			return fmt.Errorf("invalidate remaining verify tokens: %w", iErr)
+		}
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, errInvalidVerifyToken) {
+			h.engine.Render(w, r, "auth/verify_email", web.PageData{
+				Title: "Verify Your Email | Kisumu Social Adventures",
+				Error: verifyEmailGenericError,
+			})
+			return
+		}
+		reqID := httpx.GetRequestID(r)
+		if reqID == "" {
+			reqID = uuid.New().String()
+		}
+		slog.ErrorContext(r.Context(), "email verification transaction failed", "error", err, "request_id", reqID)
+		http.Error(w, fmt.Sprintf("Failed to verify email. Please try again. (Request ID: %s)", reqID), http.StatusInternalServerError)
+		return
+	}
+
+	slog.InfoContext(r.Context(), "email verified successfully", "user_id", verifiedUserID.String())
+	h.engine.Render(w, r, "auth/verify_email", web.PageData{
+		Title: "Email Verified | Kisumu Social Adventures",
+		Data: map[string]any{
+			"Verified": true,
+		},
+	})
 }

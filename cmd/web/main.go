@@ -145,6 +145,8 @@ func main() {
 	mux.HandleFunc("POST /forgot-password", authHandler.SubmitForgotPassword)
 	mux.HandleFunc("GET /reset-password", authHandler.ShowResetPassword)
 	mux.HandleFunc("POST /reset-password", authHandler.SubmitResetPassword)
+	mux.HandleFunc("GET /verify-email", authHandler.ShowVerifyEmail)
+	mux.HandleFunc("POST /verify-email", authHandler.SubmitVerifyEmail)
 
 	// Booking & Payments
 	mux.HandleFunc("GET /book/{slug}", bookingHandler.ShowBookingForm)

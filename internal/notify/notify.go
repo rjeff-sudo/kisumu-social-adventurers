@@ -383,3 +383,21 @@ func (s *Service) SendPasswordChanged(ctx context.Context, userID uuid.UUID, ema
 	dedupeKey := fmt.Sprintf("email:password_changed:%s:%s", userID.String(), uuid.NewString())
 	return s.Queue(ctx, "password_changed", "email", &userID, email, payload, dedupeKey)
 }
+
+// SendVerifyEmail queues an email-only verification link for a user.
+func (s *Service) SendVerifyEmail(ctx context.Context, userID uuid.UUID, email, fullName, verifyURL, dedupeKey string) error {
+	if email == "" || verifyURL == "" {
+		return nil
+	}
+	firstName := ""
+	if fields := strings.Fields(strings.TrimSpace(fullName)); len(fields) > 0 {
+		firstName = fields[0]
+	}
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+	payload := map[string]any{
+		"first_name":    firstName,
+		"verify_url":    verifyURL,
+		"support_phone": supportPhone,
+	}
+	return s.Queue(ctx, "verify_email", "email", &userID, email, payload, dedupeKey)
+}
