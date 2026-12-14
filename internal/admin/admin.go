@@ -71,11 +71,17 @@ type Handler struct {
 	logger      *slog.Logger
 	expireHooks db.ExpiryReleaseHooks
 	mediaDir    string
+	appBaseURL  string
 }
 
 // SetMediaDir configures the directory where uploaded gallery photos are stored.
 func (h *Handler) SetMediaDir(dir string) {
 	h.mediaDir = dir
+}
+
+// SetAppBaseURL configures the public base URL used in verification links.
+func (h *Handler) SetAppBaseURL(u string) {
+	h.appBaseURL = strings.TrimRight(strings.TrimSpace(u), "/")
 }
 
 func (h *Handler) SetExpiryReleaseHooksForTest(hooks db.ExpiryReleaseHooks) {
