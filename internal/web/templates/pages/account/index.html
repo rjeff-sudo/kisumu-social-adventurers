@@ -5,6 +5,9 @@
       <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Member Portal</span>
       <h1 class="text-3xl font-outfit font-bold text-ink mt-1">Hello, {{.CurrentUser.FullName}}</h1>
       <p class="text-xs text-muted mt-1">{{.CurrentUser.Email}} &bull; {{if .CurrentUser.Phone}}{{.CurrentUser.Phone}}{{end}}</p>
+      {{if .CurrentUser.EmailVerified}}
+        <span class="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 mt-1">&#10003; Email verified</span>
+      {{end}}
     </div>
     <div class="flex items-center gap-3">
       <a href="/events" class="px-4 py-2.5 rounded-xl bg-primary-700 text-white font-semibold text-xs hover:bg-primary-800 transition">
@@ -12,6 +15,16 @@
       </a>
     </div>
   </div>
+
+  {{if and $.CurrentUser (not $.CurrentUser.EmailVerified)}}
+    <div class="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-900">
+      <span>Please verify your email so you receive your tickets.</span>
+      <form method="POST" action="/verify-email/resend" class="shrink-0">
+        <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+        <button type="submit" class="px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white font-semibold transition">Resend link</button>
+      </form>
+    </div>
+  {{end}}
 
   <!-- Carry-Forward Credit Wallet -->
   {{if .Data.CarryForwardEnabled}}
