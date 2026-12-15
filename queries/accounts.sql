@@ -158,3 +158,14 @@ AND (
 )
 ORDER BY u.created_at DESC
 LIMIT 50 OFFSET @page_offset;
+
+-- name: CountActiveAdmins :one
+SELECT COUNT(*)::int
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL;
+
+-- name: ListActiveAdmins :many
+SELECT id, full_name, email
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+ORDER BY created_at ASC;

@@ -535,6 +535,39 @@ func renderNotificationEmail(kind string, payloadRaw []byte) (subject, htmlBody,
 			greetingHTML, html.EscapeString(verifyURL), helpHTML,
 		)
 
+	case "role_changed_target":
+		fullName := getStr("full_name")
+		newRole := getStr("new_role")
+		greetingText := "Hello,"
+		greetingHTML := "Hello,"
+		if fullName != "" {
+			greetingText = fmt.Sprintf("Hi %s,", fullName)
+			greetingHTML = fmt.Sprintf("Hi %s,", html.EscapeString(fullName))
+		}
+		subject = "Your Role Was Updated - Kisumu Social Adventures"
+		textBody = fmt.Sprintf(
+			"%s\n\nYour role on Kisumu Social Adventures was changed to %s by an administrator.\n\nIf you did not expect this change, please contact KSA support immediately.\n\nKisumu Social Adventures",
+			greetingText, newRole,
+		)
+		htmlBody = fmt.Sprintf(
+			"<p>%s</p><p>Your role on Kisumu Social Adventures was changed to <strong>%s</strong> by an administrator.</p><p>If you did not expect this change, please contact KSA support immediately.</p><p>Kisumu Social Adventures</p>",
+			greetingHTML, html.EscapeString(newRole),
+		)
+
+	case "role_changed_admin":
+		targetName := getStr("target_name")
+		newRole := getStr("new_role")
+		changedBy := getStr("changed_by_name")
+		subject = "Admin Notice: Member Role Changed - Kisumu Social Adventures"
+		textBody = fmt.Sprintf(
+			"Hello,\n\nRole change: %s is now %s, changed by %s.\n\nKisumu Social Adventures",
+			targetName, newRole, changedBy,
+		)
+		htmlBody = fmt.Sprintf(
+			"<p>Hello,</p><p>Role change: <strong>%s</strong> is now <strong>%s</strong>, changed by <strong>%s</strong>.</p><p>Kisumu Social Adventures</p>",
+			html.EscapeString(targetName), html.EscapeString(newRole), html.EscapeString(changedBy),
+		)
+
 	case "event_reminder":
 		title := getStr("event_title")
 		firstName := getStr("first_name")
@@ -620,5 +653,15 @@ func RenderVerifyEmailForPreview(payload map[string]any) (subject, textBody, htm
 		return "", "", "", err
 	}
 	sub, h, t, _, err := renderNotificationEmail("verify_email", raw)
+	return sub, t, h, err
+}
+
+// RenderRoleChangedEmailForPreview renders the role_changed_target or role_changed_admin template for dev preview.
+func RenderRoleChangedEmailForPreview(kind string, payload map[string]any) (subject, textBody, htmlBody string, err error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return "", "", "", err
+	}
+	sub, h, t, _, err := renderNotificationEmail(kind, raw)
 	return sub, t, h, err
 }

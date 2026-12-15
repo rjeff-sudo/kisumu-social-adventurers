@@ -109,9 +109,32 @@
                     </div>
                   </div>
                 {{else}}
-                  <a href="/admin/staff?confirm_remove={{.User.ID}}{{if $.Data.FilterEventID}}&event_id={{$.Data.FilterEventID}}{{end}}" class="inline-block px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 font-semibold hover:bg-rose-50">
-                    Remove staff access
-                  </a>
+                  <div class="inline-flex flex-col items-end gap-1.5">
+                    <a href="/admin/staff?confirm_remove={{.User.ID}}{{if $.Data.FilterEventID}}&event_id={{$.Data.FilterEventID}}{{end}}" class="inline-block px-3 py-1.5 rounded-lg border border-rose-300 text-rose-700 font-semibold hover:bg-rose-50">
+                      Remove staff access
+                    </a>
+                    {{if and .User.EmailVerifiedAt.Valid $.CurrentUser (ne .User.ID.String $.CurrentUser.ID.String)}}
+                      <details class="text-left">
+                        <summary class="cursor-pointer list-none inline-block px-2.5 py-1 rounded-lg border border-cardborder text-ink hover:bg-slate-50 font-semibold text-[11px]">
+                          Make Admin
+                        </summary>
+                        <form method="POST" action="/admin/members/{{.User.ID}}/role" class="mt-2 p-3 rounded-xl border border-cardborder bg-slate-50 space-y-2 w-60 shadow-sm">
+                          <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                          <input type="hidden" name="new_role" value="admin">
+                          <input type="hidden" name="return_to" value="staff">
+                          <label class="block text-[11px] text-muted">
+                            Type email to confirm
+                            <input type="email" name="confirm_email" required placeholder="{{.User.Email}}" class="mt-0.5 w-full rounded-lg border border-cardborder px-2 py-1 text-xs bg-white text-ink">
+                          </label>
+                          <label class="block text-[11px] text-muted">
+                            Your admin password
+                            <input type="password" name="admin_password" required autocomplete="current-password" class="mt-0.5 w-full rounded-lg border border-cardborder px-2 py-1 text-xs bg-white text-ink">
+                          </label>
+                          <button type="submit" class="w-full py-1.5 rounded-lg bg-primary-700 text-white text-xs font-semibold hover:bg-primary-800">Make Admin</button>
+                        </form>
+                      </details>
+                    {{end}}
+                  </div>
                 {{end}}
               </td>
             </tr>

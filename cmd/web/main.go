@@ -198,6 +198,7 @@ func main() {
 	mux.HandleFunc("GET /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListStaff)).ServeHTTP)
 	mux.HandleFunc("GET /admin/members", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListMembers)).ServeHTTP)
 	mux.HandleFunc("POST /admin/members/{id}/send-verification", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.SendMemberVerification)).ServeHTTP)
+	mux.HandleFunc("POST /admin/members/{id}/role", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ChangeMemberRole)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AddDoorStaff)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff/{id}/assign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AssignStaffEvent)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff/{id}/unassign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RemoveStaffEvent)).ServeHTTP)

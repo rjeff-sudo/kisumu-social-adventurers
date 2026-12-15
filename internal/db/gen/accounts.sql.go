@@ -53,6 +53,19 @@ func (q *Queries) ConsumeAuthToken(ctx context.Context, id uuid.UUID) (AuthToken
 	return i, err
 }
 
+const countActiveAdmins = `-- name: CountActiveAdmins :one
+SELECT COUNT(*)::int
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+`
+
+func (q *Queries) CountActiveAdmins(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countActiveAdmins)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countAdminMembers = `-- name: CountAdminMembers :one
 SELECT COUNT(*)::int
 FROM users u
@@ -411,6 +424,39 @@ type InvalidateUserAuthTokensParams struct {
 func (q *Queries) InvalidateUserAuthTokens(ctx context.Context, arg InvalidateUserAuthTokensParams) error {
 	_, err := q.db.Exec(ctx, invalidateUserAuthTokens, arg.UserID, arg.Purpose)
 	return err
+}
+
+const listActiveAdmins = `-- name: ListActiveAdmins :many
+SELECT id, full_name, email
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+ORDER BY created_at ASC
+`
+
+type ListActiveAdminsRow struct {
+	ID       uuid.UUID
+	FullName string
+	Email    string
+}
+
+func (q *Queries) ListActiveAdmins(ctx context.Context) ([]ListActiveAdminsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveAdmins)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveAdminsRow
+	for rows.Next() {
+		var i ListActiveAdminsRow
+		if err := rows.Scan(&i.ID, &i.FullName, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listAdminMembers = `-- name: ListAdminMembers :many
