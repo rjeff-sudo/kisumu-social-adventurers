@@ -78,10 +78,15 @@ func TestAdminMembers_SummaryFiltersSearchPaginationAnonAndResend(t *testing.T) 
 		t.Fatalf("expected 200, got %d: %s", recAll.Code, recAll.Body.String())
 	}
 	bodyAll := recAll.Body.String()
-	for _, want := range []string{"/admin/members", "Verified Alice", "Unverified Bob", "Anonymised", "Send verification email"} {
+	for _, want := range []string{"/admin/members", "Unverified Bob", "Anonymised", "Send verification email"} {
 		if !strings.Contains(bodyAll, want) {
 			t.Errorf("members page missing %q", want)
 		}
+	}
+	recAlice := httptest.NewRecorder()
+	h.ListMembers(recAlice, withAdminCtx(httptest.NewRequest("GET", "/admin/members?q=Verified+Alice", nil), adminUser))
+	if !strings.Contains(recAlice.Body.String(), "Verified Alice") {
+		t.Errorf("members search missing %q", "Verified Alice")
 	}
 	if strings.Contains(bodyAll, "Secret Anon Name") || strings.Contains(bodyAll, "anon-"+anonMem.ID.String()) {
 		t.Errorf("anonymised user personal data must not appear")
