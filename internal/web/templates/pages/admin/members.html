@@ -1,0 +1,164 @@
+{{define "content"}}
+<div class="max-w-7xl mx-auto px-4 sm:px-6 py-8 space-y-6">
+  <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-cardborder pb-4">
+    <div>
+      <span class="text-xs font-bold uppercase tracking-wider text-accent-700">Admin Portal</span>
+      <h1 class="text-2xl font-outfit font-bold text-ink mt-0.5">Members</h1>
+    </div>
+  </div>
+
+  {{template "admin_tabs" .}}
+
+  <!-- Summary Cards -->
+  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+    <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm">
+      <span class="text-[11px] text-muted block">Total Members</span>
+      <span class="text-xl font-outfit font-bold text-ink">{{.Data.Summary.TotalMembers}}</span>
+    </div>
+    <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm">
+      <span class="text-[11px] text-muted block">Verified</span>
+      <span class="text-xl font-outfit font-bold text-emerald-700">{{.Data.Summary.VerifiedMembers}}</span>
+    </div>
+    <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm">
+      <span class="text-[11px] text-muted block">Unverified</span>
+      <span class="text-xl font-outfit font-bold text-amber-700">{{.Data.Summary.UnverifiedMembers}}</span>
+    </div>
+    <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm">
+      <span class="text-[11px] text-muted block">Joined (24h / 7d / 30d)</span>
+      <span class="text-sm font-outfit font-bold text-ink">{{.Data.Summary.Joined24h}} / {{.Data.Summary.Joined7d}} / {{.Data.Summary.Joined30d}}</span>
+    </div>
+    <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm">
+      <span class="text-[11px] text-muted block">Staff / Admins / Inactive</span>
+      <span class="text-sm font-outfit font-bold text-ink">{{.Data.Summary.StaffCount}} / {{.Data.Summary.AdminCount}} / {{.Data.Summary.InactiveCount}}</span>
+    </div>
+  </div>
+
+  <!-- Filters & Search -->
+  <div class="bg-white rounded-2xl p-4 border border-cardborder shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+    <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
+      <a href="/admin/members?show=all{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "all"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">All</a>
+      <a href="/admin/members?show=new7{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "new7"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">New (7d)</a>
+      <a href="/admin/members?show=unverified{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "unverified"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">Unverified</a>
+      <a href="/admin/members?show=staff{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "staff"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">Staff</a>
+      <a href="/admin/members?show=admin{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "admin"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">Admins</a>
+      <a href="/admin/members?show=inactive{{if .Data.Query}}&q={{.Data.Query}}{{end}}" class="px-3 py-1.5 rounded-lg {{if eq .Data.Show "inactive"}}bg-primary-700 text-white{{else}}bg-slate-100 text-ink hover:bg-slate-200{{end}}">Inactive</a>
+    </div>
+
+    <form method="GET" action="/admin/members" class="flex items-center gap-2">
+      <input type="hidden" name="show" value="{{.Data.Show}}">
+      <input type="text" name="q" value="{{.Data.Query}}" placeholder="Name, email, or phone..." class="text-xs px-3 py-2 rounded-xl border border-cardborder focus:outline-none focus:ring-2 focus:ring-primary-700 w-64">
+      <button type="submit" class="px-4 py-2 rounded-xl bg-primary-700 text-white text-xs font-semibold hover:bg-primary-800 transition">Search</button>
+    </form>
+  </div>
+
+  <!-- Members Table -->
+  <div class="bg-white rounded-3xl border border-cardborder shadow-sm overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="w-full text-left text-xs">
+        <thead class="bg-slate-50 text-muted border-b border-slate-200">
+          <tr>
+            <th class="p-4 font-semibold">Full Name</th>
+            <th class="p-4 font-semibold">Email</th>
+            <th class="p-4 font-semibold">Phone</th>
+            <th class="p-4 font-semibold">Role</th>
+            <th class="p-4 font-semibold">Joined (EAT)</th>
+            <th class="p-4 font-semibold">Verified</th>
+            <th class="p-4 font-semibold">Confirmed Bookings</th>
+            <th class="p-4 font-semibold">Last Login (EAT)</th>
+            <th class="p-4 font-semibold text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100">
+          {{range .Data.Rows}}
+            <tr class="hover:bg-slate-50 transition">
+              <td class="p-4 font-bold text-ink">{{.FullName}}</td>
+              <td class="p-4 text-muted">{{if .IsAnonymised}}—{{else}}{{.Email}}{{end}}</td>
+              <td class="p-4 font-mono text-muted">{{if .IsAnonymised}}—{{else if .Phone}}{{.Phone}}{{else}}—{{end}}</td>
+              <td class="p-4">
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider {{if eq .Role "admin"}}bg-purple-100 text-purple-800{{else if eq .Role "staff"}}bg-blue-100 text-blue-800{{else}}bg-slate-100 text-slate-700{{end}}">{{.Role}}</span>
+              </td>
+              <td class="p-4 text-muted">{{.JoinedAtStr}}</td>
+              <td class="p-4">
+                {{if .IsAnonymised}}
+                  <span class="text-muted">—</span>
+                {{else if .IsVerified}}
+                  <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold uppercase">Verified</span>
+                {{else}}
+                  <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold uppercase">Unverified</span>
+                {{end}}
+              </td>
+              <td class="p-4 font-mono">{{.ConfirmedBookings}}</td>
+              <td class="p-4 text-muted">{{.LastLoginStr}}</td>
+              <td class="p-4 text-right space-x-2 whitespace-nowrap">
+                {{if and (not .IsAnonymised) .IsActive (not .IsVerified)}}
+                  <form method="POST" action="/admin/members/{{.ID}}/send-verification" class="inline">
+                    <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                    <button type="submit" class="text-primary-700 hover:underline font-semibold text-[11px]">Send verification email</button>
+                  </form>
+                {{end}}
+                {{if and (not .IsAnonymised) .IsActive $.CurrentUser (ne .ID $.CurrentUser.ID.String)}}
+                  <details class="inline-block text-left align-top">
+                    <summary class="cursor-pointer list-none inline-block px-2.5 py-1 rounded-lg border border-cardborder text-ink hover:bg-slate-50 font-semibold text-[11px]">
+                      {{if eq .Role "admin"}}Remove admin{{else}}Manage role{{end}}
+                    </summary>
+                    <form method="POST" action="/admin/members/{{.ID}}/role" class="mt-2 p-3 rounded-xl border border-cardborder bg-slate-50 space-y-2 w-64 shadow-sm">
+                      <input type="hidden" name="csrf_token" value="{{$.CSRFToken}}">
+                      <div class="text-[11px] font-semibold text-ink">
+                        {{if eq .Role "admin"}}Remove Admin Access{{else}}Change Role{{end}}
+                      </div>
+                      <label class="block text-[11px] text-muted">
+                        New role
+                        <select name="new_role" class="mt-0.5 w-full rounded-lg border border-cardborder px-2 py-1 text-xs bg-white text-ink">
+                          {{if eq .Role "admin"}}
+                            <option value="member">Member</option>
+                            <option value="staff">Door Staff</option>
+                          {{else}}
+                            {{if .IsVerified}}<option value="admin">Admin</option>{{end}}
+                            {{if ne .Role "staff"}}<option value="staff">Door Staff</option>{{end}}
+                            {{if ne .Role "member"}}<option value="member">Member</option>{{end}}
+                          {{end}}
+                        </select>
+                      </label>
+                      <label class="block text-[11px] text-muted">
+                        Type member email to confirm
+                        <input type="email" name="confirm_email" required placeholder="{{.Email}}" class="mt-0.5 w-full rounded-lg border border-cardborder px-2 py-1 text-xs bg-white text-ink">
+                      </label>
+                      <label class="block text-[11px] text-muted">
+                        Your admin password
+                        <input type="password" name="admin_password" required autocomplete="current-password" class="mt-0.5 w-full rounded-lg border border-cardborder px-2 py-1 text-xs bg-white text-ink">
+                      </label>
+                      {{if and (ne .Role "admin") (not .IsVerified)}}
+                        <p class="text-[10px] text-amber-700">Email must be verified before promoting to Admin.</p>
+                      {{end}}
+                      <button type="submit" class="w-full py-1.5 rounded-lg bg-primary-700 text-white text-xs font-semibold hover:bg-primary-800">Confirm Role Change</button>
+                    </form>
+                  </details>
+                {{end}}
+              </td>
+            </tr>
+          {{else}}
+            <tr>
+              <td colspan="9" class="p-8 text-center text-muted">No matching members found.</td>
+            </tr>
+          {{end}}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Pagination -->
+  {{if gt .Data.TotalPages 1}}
+    <div class="flex items-center justify-between text-xs text-muted">
+      <span>Page {{.Data.Page}} of {{.Data.TotalPages}} ({{.Data.TotalRows}} total)</span>
+      <div class="flex items-center gap-2">
+        {{if .Data.HasPrev}}
+          <a href="/admin/members?show={{.Data.Show}}&q={{.Data.Query}}&page={{.Data.PrevPage}}" class="px-3 py-1.5 rounded-lg border border-cardborder text-ink hover:bg-slate-50 font-semibold">&larr; Previous</a>
+        {{end}}
+        {{if .Data.HasNext}}
+          <a href="/admin/members?show={{.Data.Show}}&q={{.Data.Query}}&page={{.Data.NextPage}}" class="px-3 py-1.5 rounded-lg border border-cardborder text-ink hover:bg-slate-50 font-semibold">Next &rarr;</a>
+        {{end}}
+      </div>
+    </div>
+  {{end}}
+</div>
+{{end}}

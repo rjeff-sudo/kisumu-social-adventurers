@@ -94,3 +94,78 @@ UPDATE users
 SET terms_version = $2, terms_accepted_at = now(), updated_at = now()
 WHERE id = $1
 RETURNING *;
+
+-- name: GetAdminMemberSummary :one
+SELECT
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL)::int AS total_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND email_verified_at IS NOT NULL)::int AS verified_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND email_verified_at IS NULL)::int AS unverified_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '24 hours')::int AS joined_24h,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '7 days')::int AS joined_7d,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '30 days')::int AS joined_30d,
+  COUNT(*) FILTER (WHERE role = 'staff' AND anonymised_at IS NULL)::int AS staff_count,
+  COUNT(*) FILTER (WHERE role = 'admin' AND anonymised_at IS NULL)::int AS admin_count,
+  COUNT(*) FILTER (WHERE is_active = false)::int AS inactive_count
+FROM users;
+
+-- name: CountAdminMembers :one
+SELECT COUNT(*)::int
+FROM users u
+WHERE (
+  @show_filter::text = 'all'
+  OR (@show_filter::text = 'new7' AND u.anonymised_at IS NULL AND u.created_at >= now() - interval '7 days')
+  OR (@show_filter::text = 'unverified' AND u.anonymised_at IS NULL AND u.email_verified_at IS NULL)
+  OR (@show_filter::text = 'staff' AND u.anonymised_at IS NULL AND u.role = 'staff')
+  OR (@show_filter::text = 'admin' AND u.anonymised_at IS NULL AND u.role = 'admin')
+  OR (@show_filter::text = 'inactive' AND u.is_active = false)
+)
+AND (
+  @escaped_query::text = ''
+  OR (
+    u.anonymised_at IS NULL
+    AND (
+      u.full_name ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+      OR u.email ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+      OR COALESCE(u.phone, '') LIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+    )
+  )
+);
+
+-- name: ListAdminMembers :many
+SELECT
+  u.id, u.full_name, u.email, u.phone, u.role, u.email_verified_at,
+  u.is_active, u.anonymised_at, u.last_login_at, u.created_at,
+  (SELECT COUNT(*)::int FROM bookings b WHERE b.user_id = u.id AND b.status = 'confirmed') AS confirmed_bookings
+FROM users u
+WHERE (
+  @show_filter::text = 'all'
+  OR (@show_filter::text = 'new7' AND u.anonymised_at IS NULL AND u.created_at >= now() - interval '7 days')
+  OR (@show_filter::text = 'unverified' AND u.anonymised_at IS NULL AND u.email_verified_at IS NULL)
+  OR (@show_filter::text = 'staff' AND u.anonymised_at IS NULL AND u.role = 'staff')
+  OR (@show_filter::text = 'admin' AND u.anonymised_at IS NULL AND u.role = 'admin')
+  OR (@show_filter::text = 'inactive' AND u.is_active = false)
+)
+AND (
+  @escaped_query::text = ''
+  OR (
+    u.anonymised_at IS NULL
+    AND (
+      u.full_name ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+      OR u.email ILIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+      OR COALESCE(u.phone, '') LIKE '%' || @escaped_query::text || '%' ESCAPE '\'
+    )
+  )
+)
+ORDER BY u.created_at DESC
+LIMIT 50 OFFSET @page_offset;
+
+-- name: CountActiveAdmins :one
+SELECT COUNT(*)::int
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL;
+
+-- name: ListActiveAdmins :many
+SELECT id, full_name, email
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+ORDER BY created_at ASC;

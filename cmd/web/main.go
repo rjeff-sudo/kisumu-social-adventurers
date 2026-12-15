@@ -92,6 +92,7 @@ func main() {
 	supportHandler := support.NewHandler(database.Queries, engine)
 	galleryHandler := gallery.NewHandler(database.Queries, engine)
 	adminHandler := admin.NewHandler(database, engine, auditSvc, notifySvc, logger)
+	adminHandler.SetAppBaseURL(cfg.AppBaseURL)
 
 	// 4. Background Workers
 	workerMgr := jobs.NewWorkerManager(database, darajaClient, paymentProcessor, auditSvc, notifySvc, logger)
@@ -145,6 +146,9 @@ func main() {
 	mux.HandleFunc("POST /forgot-password", authHandler.SubmitForgotPassword)
 	mux.HandleFunc("GET /reset-password", authHandler.ShowResetPassword)
 	mux.HandleFunc("POST /reset-password", authHandler.SubmitResetPassword)
+	mux.HandleFunc("GET /verify-email", authHandler.ShowVerifyEmail)
+	mux.HandleFunc("POST /verify-email", authHandler.SubmitVerifyEmail)
+	mux.HandleFunc("POST /verify-email/resend", auth.RequireAuth(http.HandlerFunc(authHandler.ResendVerifyEmail)).ServeHTTP)
 
 	// Booking & Payments
 	mux.HandleFunc("GET /book/{slug}", bookingHandler.ShowBookingForm)
@@ -192,6 +196,9 @@ func main() {
 	mux.HandleFunc("POST /admin/lodges/{id}", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.UpdateLodge)).ServeHTTP)
 	mux.HandleFunc("POST /admin/lodges/{id}/toggle", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ToggleLodgeActive)).ServeHTTP)
 	mux.HandleFunc("GET /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListStaff)).ServeHTTP)
+	mux.HandleFunc("GET /admin/members", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ListMembers)).ServeHTTP)
+	mux.HandleFunc("POST /admin/members/{id}/send-verification", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.SendMemberVerification)).ServeHTTP)
+	mux.HandleFunc("POST /admin/members/{id}/role", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.ChangeMemberRole)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AddDoorStaff)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff/{id}/assign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.AssignStaffEvent)).ServeHTTP)
 	mux.HandleFunc("POST /admin/staff/{id}/unassign", auth.RequireRole("admin")(http.HandlerFunc(adminHandler.RemoveStaffEvent)).ServeHTTP)

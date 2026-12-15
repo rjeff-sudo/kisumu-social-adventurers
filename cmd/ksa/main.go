@@ -75,7 +75,7 @@ Commands:
 func handleEmailPreview(args []string) {
 	fs := flag.NewFlagSet("email-preview", flag.ExitOnError)
 	outPath := fs.String("out", "booking-confirmed-preview.html", "Output HTML file path")
-	kind := fs.String("kind", "booking_confirmed", "Email kind: booking_confirmed or event_reminder")
+	kind := fs.String("kind", "booking_confirmed", "Email kind: booking_confirmed, event_reminder, verify_email, role_changed_target, or role_changed_admin")
 	_ = fs.Parse(args)
 
 	if strings.EqualFold(os.Getenv("APP_ENV"), "production") {
@@ -84,7 +84,8 @@ func handleEmailPreview(args []string) {
 
 	var htmlBody string
 	var err error
-	if *kind == "event_reminder" {
+	switch *kind {
+	case "event_reminder":
 		_, _, htmlBody, err = notify.RenderEventReminderEmailForPreview(map[string]any{
 			"reference":     "KSA-W9MKLV",
 			"first_name":    "Austine",
@@ -96,23 +97,35 @@ func handleEmailPreview(args []string) {
 			"ticket_nos":    []string{"KSA-W9MKLV-1", "KSA-W9MKLV-2"},
 			"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
 		})
-	} else {
+	case "verify_email":
+		_, _, htmlBody, err = notify.RenderVerifyEmailForPreview(map[string]any{
+			"first_name":    "Austine",
+			"verify_url":    "https://kisumusocialadventures.co.ke/verify-email?token=PREVIEW_TOKEN",
+			"support_phone": "0714 434 805",
+		})
+	case "role_changed_target", "role_changed_admin":
+		_, _, htmlBody, err = notify.RenderRoleChangedEmailForPreview(*kind, map[string]any{
+			"target_name":     "Austine Tester",
+			"new_role":        "admin",
+			"changed_by_name": "KSA Admin",
+		})
+	default:
 		_, _, htmlBody, err = notify.RenderBookingConfirmedEmailForPreview(map[string]any{
-		"reference":     "KSA-W9MKLV",
-		"event_title":   "Dunga Sunset Cruise",
-		"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
-		"venue":         "Kisumu",
-		"meeting_point": "Dunga Pier Main Gate",
-		"holder_name":   "Austine Tester",
-		"support_phone": "0714 434 805",
-		"seats":         2,
-		"total_kes":     3998,
-		"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
-		"tickets": []map[string]any{
-			{"seat_no": 1, "code": "PREVIEW_SAMPLE_CODE_1"},
-			{"seat_no": 2, "code": "PREVIEW_SAMPLE_CODE_2"},
-		},
-	})
+			"reference":     "KSA-W9MKLV",
+			"event_title":   "Dunga Sunset Cruise",
+			"event_date":    "Mon 07 Dec 2026 at 4:33 PM (Nairobi time)",
+			"venue":         "Kisumu",
+			"meeting_point": "Dunga Pier Main Gate",
+			"holder_name":   "Austine Tester",
+			"support_phone": "0714 434 805",
+			"seats":         2,
+			"total_kes":     3998,
+			"tickets_url":   "https://kisumusocialadventures.co.ke/tickets/KSA-W9MKLV",
+			"tickets": []map[string]any{
+				{"seat_no": 1, "code": "PREVIEW_SAMPLE_CODE_1"},
+				{"seat_no": 2, "code": "PREVIEW_SAMPLE_CODE_2"},
+			},
+		})
 	}
 	if err != nil {
 		log.Fatalf("render preview: %v", err)

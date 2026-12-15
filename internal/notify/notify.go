@@ -383,3 +383,48 @@ func (s *Service) SendPasswordChanged(ctx context.Context, userID uuid.UUID, ema
 	dedupeKey := fmt.Sprintf("email:password_changed:%s:%s", userID.String(), uuid.NewString())
 	return s.Queue(ctx, "password_changed", "email", &userID, email, payload, dedupeKey)
 }
+
+// SendVerifyEmail queues an email-only verification link for a user.
+func (s *Service) SendVerifyEmail(ctx context.Context, userID uuid.UUID, email, fullName, verifyURL, dedupeKey string) error {
+	if email == "" || verifyURL == "" {
+		return nil
+	}
+	firstName := ""
+	if fields := strings.Fields(strings.TrimSpace(fullName)); len(fields) > 0 {
+		firstName = fields[0]
+	}
+	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(ctx, s.q))
+	payload := map[string]any{
+		"first_name":    firstName,
+		"verify_url":    verifyURL,
+		"support_phone": supportPhone,
+	}
+	return s.Queue(ctx, "verify_email", "email", &userID, email, payload, dedupeKey)
+}
+
+// SendRoleChangedTarget queues an email-only notification to the user whose role was changed.
+func (s *Service) SendRoleChangedTarget(ctx context.Context, userID uuid.UUID, email, fullName, newRole string) error {
+	if email == "" {
+		return nil
+	}
+	payload := map[string]any{
+		"full_name": fullName,
+		"new_role":  newRole,
+	}
+	dedupeKey := fmt.Sprintf("email:role_changed_target:%s:%s:%s", userID.String(), newRole, uuid.NewString())
+	return s.Queue(ctx, "role_changed_target", "email", &userID, email, payload, dedupeKey)
+}
+
+// SendRoleChangedAdminNotice queues an email-only notification to another active admin about a role change.
+func (s *Service) SendRoleChangedAdminNotice(ctx context.Context, adminID uuid.UUID, adminEmail, targetName, newRole, changedByName string) error {
+	if adminEmail == "" {
+		return nil
+	}
+	payload := map[string]any{
+		"target_name":     targetName,
+		"new_role":        newRole,
+		"changed_by_name": changedByName,
+	}
+	dedupeKey := fmt.Sprintf("email:role_changed_admin:%s:%s:%s", adminID.String(), newRole, uuid.NewString())
+	return s.Queue(ctx, "role_changed_admin", "email", &adminID, adminEmail, payload, dedupeKey)
+}

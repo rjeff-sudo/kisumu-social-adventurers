@@ -53,6 +53,55 @@ func (q *Queries) ConsumeAuthToken(ctx context.Context, id uuid.UUID) (AuthToken
 	return i, err
 }
 
+const countActiveAdmins = `-- name: CountActiveAdmins :one
+SELECT COUNT(*)::int
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+`
+
+func (q *Queries) CountActiveAdmins(ctx context.Context) (int32, error) {
+	row := q.db.QueryRow(ctx, countActiveAdmins)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countAdminMembers = `-- name: CountAdminMembers :one
+SELECT COUNT(*)::int
+FROM users u
+WHERE (
+  $1::text = 'all'
+  OR ($1::text = 'new7' AND u.anonymised_at IS NULL AND u.created_at >= now() - interval '7 days')
+  OR ($1::text = 'unverified' AND u.anonymised_at IS NULL AND u.email_verified_at IS NULL)
+  OR ($1::text = 'staff' AND u.anonymised_at IS NULL AND u.role = 'staff')
+  OR ($1::text = 'admin' AND u.anonymised_at IS NULL AND u.role = 'admin')
+  OR ($1::text = 'inactive' AND u.is_active = false)
+)
+AND (
+  $2::text = ''
+  OR (
+    u.anonymised_at IS NULL
+    AND (
+      u.full_name ILIKE '%' || $2::text || '%' ESCAPE '\'
+      OR u.email ILIKE '%' || $2::text || '%' ESCAPE '\'
+      OR COALESCE(u.phone, '') LIKE '%' || $2::text || '%' ESCAPE '\'
+    )
+  )
+)
+`
+
+type CountAdminMembersParams struct {
+	ShowFilter   string
+	EscapedQuery string
+}
+
+func (q *Queries) CountAdminMembers(ctx context.Context, arg CountAdminMembersParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countAdminMembers, arg.ShowFilter, arg.EscapedQuery)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const countRateLimit = `-- name: CountRateLimit :one
 SELECT COUNT(*) FROM rate_limit_events
 WHERE bucket = $1 AND key = $2 AND created_at > $3
@@ -185,6 +234,49 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.TermsVersion,
+	)
+	return i, err
+}
+
+const getAdminMemberSummary = `-- name: GetAdminMemberSummary :one
+SELECT
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL)::int AS total_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND email_verified_at IS NOT NULL)::int AS verified_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND email_verified_at IS NULL)::int AS unverified_members,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '24 hours')::int AS joined_24h,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '7 days')::int AS joined_7d,
+  COUNT(*) FILTER (WHERE role = 'member' AND anonymised_at IS NULL AND created_at >= now() - interval '30 days')::int AS joined_30d,
+  COUNT(*) FILTER (WHERE role = 'staff' AND anonymised_at IS NULL)::int AS staff_count,
+  COUNT(*) FILTER (WHERE role = 'admin' AND anonymised_at IS NULL)::int AS admin_count,
+  COUNT(*) FILTER (WHERE is_active = false)::int AS inactive_count
+FROM users
+`
+
+type GetAdminMemberSummaryRow struct {
+	TotalMembers      int32
+	VerifiedMembers   int32
+	UnverifiedMembers int32
+	Joined24h         int32
+	Joined7d          int32
+	Joined30d         int32
+	StaffCount        int32
+	AdminCount        int32
+	InactiveCount     int32
+}
+
+func (q *Queries) GetAdminMemberSummary(ctx context.Context) (GetAdminMemberSummaryRow, error) {
+	row := q.db.QueryRow(ctx, getAdminMemberSummary)
+	var i GetAdminMemberSummaryRow
+	err := row.Scan(
+		&i.TotalMembers,
+		&i.VerifiedMembers,
+		&i.UnverifiedMembers,
+		&i.Joined24h,
+		&i.Joined7d,
+		&i.Joined30d,
+		&i.StaffCount,
+		&i.AdminCount,
+		&i.InactiveCount,
 	)
 	return i, err
 }
@@ -332,6 +424,120 @@ type InvalidateUserAuthTokensParams struct {
 func (q *Queries) InvalidateUserAuthTokens(ctx context.Context, arg InvalidateUserAuthTokensParams) error {
 	_, err := q.db.Exec(ctx, invalidateUserAuthTokens, arg.UserID, arg.Purpose)
 	return err
+}
+
+const listActiveAdmins = `-- name: ListActiveAdmins :many
+SELECT id, full_name, email
+FROM users
+WHERE role = 'admin' AND is_active = true AND anonymised_at IS NULL
+ORDER BY created_at ASC
+`
+
+type ListActiveAdminsRow struct {
+	ID       uuid.UUID
+	FullName string
+	Email    string
+}
+
+func (q *Queries) ListActiveAdmins(ctx context.Context) ([]ListActiveAdminsRow, error) {
+	rows, err := q.db.Query(ctx, listActiveAdmins)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListActiveAdminsRow
+	for rows.Next() {
+		var i ListActiveAdminsRow
+		if err := rows.Scan(&i.ID, &i.FullName, &i.Email); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAdminMembers = `-- name: ListAdminMembers :many
+SELECT
+  u.id, u.full_name, u.email, u.phone, u.role, u.email_verified_at,
+  u.is_active, u.anonymised_at, u.last_login_at, u.created_at,
+  (SELECT COUNT(*)::int FROM bookings b WHERE b.user_id = u.id AND b.status = 'confirmed') AS confirmed_bookings
+FROM users u
+WHERE (
+  $1::text = 'all'
+  OR ($1::text = 'new7' AND u.anonymised_at IS NULL AND u.created_at >= now() - interval '7 days')
+  OR ($1::text = 'unverified' AND u.anonymised_at IS NULL AND u.email_verified_at IS NULL)
+  OR ($1::text = 'staff' AND u.anonymised_at IS NULL AND u.role = 'staff')
+  OR ($1::text = 'admin' AND u.anonymised_at IS NULL AND u.role = 'admin')
+  OR ($1::text = 'inactive' AND u.is_active = false)
+)
+AND (
+  $2::text = ''
+  OR (
+    u.anonymised_at IS NULL
+    AND (
+      u.full_name ILIKE '%' || $2::text || '%' ESCAPE '\'
+      OR u.email ILIKE '%' || $2::text || '%' ESCAPE '\'
+      OR COALESCE(u.phone, '') LIKE '%' || $2::text || '%' ESCAPE '\'
+    )
+  )
+)
+ORDER BY u.created_at DESC
+LIMIT 50 OFFSET $3
+`
+
+type ListAdminMembersParams struct {
+	ShowFilter   string
+	EscapedQuery string
+	PageOffset   int32
+}
+
+type ListAdminMembersRow struct {
+	ID                uuid.UUID
+	FullName          string
+	Email             string
+	Phone             *string
+	Role              string
+	EmailVerifiedAt   pgtype.Timestamptz
+	IsActive          bool
+	AnonymisedAt      pgtype.Timestamptz
+	LastLoginAt       pgtype.Timestamptz
+	CreatedAt         time.Time
+	ConfirmedBookings int32
+}
+
+func (q *Queries) ListAdminMembers(ctx context.Context, arg ListAdminMembersParams) ([]ListAdminMembersRow, error) {
+	rows, err := q.db.Query(ctx, listAdminMembers, arg.ShowFilter, arg.EscapedQuery, arg.PageOffset)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListAdminMembersRow
+	for rows.Next() {
+		var i ListAdminMembersRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.FullName,
+			&i.Email,
+			&i.Phone,
+			&i.Role,
+			&i.EmailVerifiedAt,
+			&i.IsActive,
+			&i.AnonymisedAt,
+			&i.LastLoginAt,
+			&i.CreatedAt,
+			&i.ConfirmedBookings,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listStaffUsers = `-- name: ListStaffUsers :many

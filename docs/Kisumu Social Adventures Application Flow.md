@@ -477,3 +477,20 @@ POST /account/bookings/{ref}/cancel
   ├─ Record audit_log row
   └─ Send cancellation notification with credit amount (if applicable)
 ```
+
+---
+
+## 9. Email Verification & Role Management
+
+### Email Verification
+- **Registration**: On `POST /register`, the user is logged in immediately and an `email_verify` token (32 random bytes, stored as SHA-256 hash, 48-hour expiry) is created so the `verify_email` email is queued via the notifications outbox (email only). Booking and payments remain usable for unverified accounts.
+- **Confirming Email**: `GET /verify-email?token=...` renders a confirmation page without consuming the token (protecting against mail-scanner link prefetching). `POST /verify-email` consumes the token once and sets `users.email_verified_at`.
+- **Resend & Password Reset**: Logged-in unverified users see a prompt on `/account` and can trigger `POST /verify-email/resend` (rate-limited to 3/hour per user and 10/hour per IP, invalidating older unused `email_verify` tokens). Completing a password reset via `POST /reset-password` also sets `email_verified_at` if it was `NULL`.
+
+### Members Tab & Role Management
+- **Admin Members (`/admin/members`)**: Admin-only directory with summary metrics, status/role filters (`all`, `new7`, `unverified`, `staff`, `admin`, `inactive`), LIKE-escaped search, 50/page pagination, and per-row verification resend.
+- **Role Changes (`POST /admin/members/{id}/role`)**:
+  - Promoting to `admin` requires an active, non-anonymised account with a verified email, and enforces a cap of 5 active admins.
+  - Removing `admin` cannot target the acting admin or remove the last remaining active admin.
+  - Every admin promotion/demotion requires the acting admin's password and typed target email confirmation, runs in a single transaction, revokes all target sessions, writes an `audit_log` entry, and queues email notifications to the target and all other active admins.
+  - Door-staff assignment (`member` <-> `staff`) continues via `/admin/staff`.
