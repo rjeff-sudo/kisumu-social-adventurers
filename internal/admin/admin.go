@@ -1848,6 +1848,7 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 
 		// 8. Issue tickets if confirmed (idempotent)
 		if newBookingStatus == "confirmed" {
+			bookingOwner, _ := q.GetUserByID(r.Context(), booking.UserID)
 			existingTickets, err := q.GetTicketsForBooking(r.Context(), booking.ID)
 			if err != nil {
 				return fmt.Errorf("get tickets: %w", err)
@@ -1866,9 +1867,10 @@ func (h *Handler) ConfirmFlaggedPayment(w http.ResponseWriter, r *http.Request) 
 					return fmt.Errorf("generate ticket code: %w", err)
 				}
 				_, err = q.CreateTicket(r.Context(), gen.CreateTicketParams{
-					BookingID: booking.ID,
-					SeatNo:    seatNo,
-					Code:      code,
+					BookingID:  booking.ID,
+					SeatNo:     seatNo,
+					Code:       code,
+					HolderName: db.ResolveSlotHolderName(booking.SlotHolderNames, seatNo, bookingOwner.FullName),
 				})
 				if err != nil {
 					return fmt.Errorf("create ticket seat %d: %w", seatNo, err)

@@ -252,6 +252,11 @@ func (h *Handler) DownloadTicketPNG(w http.ResponseWriter, r *http.Request) {
 	}
 	supportPhone := db.FormatSupportPhone(db.ReadSupportPhone(r.Context(), h.db.Queries))
 
+	holderName := matched.HolderName
+	if holderName == "" {
+		holderName = booking.UserName
+	}
+
 	pngBytes, err := RenderTicketPNG(TicketPNGData{
 		Reference:     booking.Reference,
 		SeatNo:        seatNo,
@@ -261,7 +266,7 @@ func (h *Handler) DownloadTicketPNG(w http.ResponseWriter, r *http.Request) {
 		EndsAt:        endsAt,
 		Venue:         booking.EventLocation,
 		MeetingPoint:  booking.EventMeetingPoint,
-		HolderName:    booking.UserName,
+		HolderName:    holderName,
 		UnitPriceKes:  booking.UnitPriceKes,
 		TotalKes:      booking.TotalKes,
 		PaidKes:       booking.PaidKes,

@@ -71,7 +71,7 @@
             </div>
             <div class="flex justify-between gap-3">
               <span class="text-stone-500 shrink-0">HOLDER</span>
-              <span class="font-semibold text-ink text-right uppercase">{{$booking.UserName}}</span>
+              <span class="font-semibold text-ink text-right uppercase">{{if .HolderName}}{{.HolderName}}{{else}}{{$booking.UserName}}{{end}}</span>
             </div>
             <div class="flex justify-between gap-3">
               <span class="text-stone-500 shrink-0">SLOT</span>

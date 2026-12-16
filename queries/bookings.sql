@@ -82,6 +82,12 @@ SET status = $2,
 WHERE id = $1
 RETURNING *;
 
+-- name: UpdateBookingSlotHolderNames :exec
+UPDATE bookings
+SET slot_holder_names = $2,
+    updated_at = now()
+WHERE id = $1;
+
 -- name: ExpireHeldBookings :many
 WITH due AS (
   SELECT b.id, b.event_id, b.seats, b.promo_code_id
