@@ -112,6 +112,23 @@
           </div>
         {{end}}
 
+        <div class="space-y-2 text-left">
+          <label class="block text-xs font-semibold text-ink">
+            {{if eq .Data.Booking.Seats 1}}Name on Ticket{{else}}Name on Each Ticket{{end}}
+          </label>
+          <div class="space-y-2" id="holder-names-list">
+            {{range .Data.SlotHolders}}
+              <div class="flex items-center gap-2">
+                {{if gt $.Data.Booking.Seats 1}}
+                  <span class="text-[11px] font-semibold text-muted w-14 shrink-0">Slot {{.SlotNo}}</span>
+                {{end}}
+                <input type="text" name="holder_names" data-holder-name="1" maxlength="100" value="{{.Name}}" placeholder="Full name for ticket" class="w-full text-xs px-3 py-2 rounded-xl border border-cardborder focus:outline-none focus:ring-1 focus:ring-primary-700">
+              </div>
+            {{end}}
+          </div>
+          <p class="text-[11px] text-muted">Defaults to your account name. Edit if someone else is using a slot.</p>
+        </div>
+
         <div class="space-y-1 text-left">
           <label class="block text-xs font-semibold text-ink">M-Pesa Phone Number</label>
           <div class="flex gap-2">
@@ -184,6 +201,9 @@ async function startSTK() {
   const fd = new FormData();
   fd.append('csrf_token', csrf);
   fd.append('phone', phone);
+  document.querySelectorAll('[data-holder-name]').forEach(inp => {
+    fd.append('holder_names', inp.value.trim());
+  });
   if (amount) {
     fd.append('amount', amount);
   }

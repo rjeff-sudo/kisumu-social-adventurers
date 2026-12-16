@@ -76,6 +76,7 @@ type Booking struct {
 	TermsAcceptedAt          pgtype.Timestamptz
 	PaymentLimitOverriddenAt pgtype.Timestamptz
 	PaymentLimitOverriddenBy pgtype.UUID
+	SlotHolderNames          []string
 }
 
 type Credit struct {
@@ -364,6 +365,7 @@ type Ticket struct {
 	CheckedInBy pgtype.UUID
 	VoidedAt    pgtype.Timestamptz
 	CreatedAt   time.Time
+	HolderName  string
 }
 
 type User struct {

@@ -569,6 +569,9 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 				return fmt.Errorf("update booking confirmed: %w", err)
 			}
 
+			user, _ := q.GetUserByID(ctx, booking.UserID)
+			event, _ := q.GetEventByID(ctx, booking.EventID)
+
 			// Issue tickets (1 per seat) only if not already issued (idempotent)
 			existingTickets, err := q.GetTicketsForBooking(ctx, booking.ID)
 			if err != nil {
@@ -590,19 +593,16 @@ func (p *Processor) ProcessPaymentResult(ctx context.Context, input PaymentInput
 					return fmt.Errorf("generate ticket code: %w", err)
 				}
 				_, err = q.CreateTicket(ctx, gen.CreateTicketParams{
-					BookingID: booking.ID,
-					SeatNo:    seatNo,
-					Code:      code,
+					BookingID:  booking.ID,
+					SeatNo:     seatNo,
+					Code:       code,
+					HolderName: db.ResolveSlotHolderName(booking.SlotHolderNames, seatNo, user.FullName),
 				})
 				if err != nil {
 					finalResult = ResultError
 					return fmt.Errorf("create ticket seat %d: %w", seatNo, err)
 				}
 			}
-
-			// Queue confirmation notification
-			user, _ := q.GetUserByID(ctx, booking.UserID)
-			event, _ := q.GetEventByID(ctx, booking.EventID)
 
 			if p.notify != nil {
 				finalTickets, _ := q.GetTicketsForBooking(ctx, booking.ID)

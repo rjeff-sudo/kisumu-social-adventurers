@@ -536,6 +536,18 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 	paymentVerifying := blockErr == nil
 	holdExpired := booking.Status == "pending_payment" && booking.ExpiresAt.Valid && !booking.ExpiresAt.Time.After(h.nowTime())
 
+	type slotHolderField struct {
+		SlotNo int
+		Name   string
+	}
+	slotHolders := make([]slotHolderField, 0, booking.Seats)
+	for i := int16(1); i <= booking.Seats; i++ {
+		slotHolders = append(slotHolders, slotHolderField{
+			SlotNo: int(i),
+			Name:   db.ResolveSlotHolderName(booking.SlotHolderNames, i, booking.UserName),
+		})
+	}
+
 	h.engine.Render(w, r, "booking/pay", web.PageData{
 		Title: "Pay for " + booking.EventTitle + " | Kisumu Social Adventures",
 		Data: map[string]any{
@@ -548,6 +560,7 @@ func (h *Handler) ShowPaymentPage(w http.ResponseWriter, r *http.Request) {
 			"HoldMinutes":      holdMinutes,
 			"PaymentVerifying": paymentVerifying,
 			"HoldExpired":      holdExpired,
+			"SlotHolders":      slotHolders,
 		},
 	})
 }
@@ -599,6 +612,33 @@ func (h *Handler) StartPayment(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		httpx.ErrorJSON(w, http.StatusBadRequest, "invalid_phone", "Please provide a valid Safaricom phone number (07... or 01...)", httpx.GetRequestID(r))
 		return
+	}
+
+	// 2b. Save per-slot ticket holder names if provided
+	if rawNames := r.Form["holder_names"]; len(rawNames) > 0 {
+		names := make([]string, booking.Seats)
+		for i := int16(1); i <= booking.Seats; i++ {
+			idx := int(i) - 1
+			val := ""
+			if idx < len(rawNames) {
+				val = strings.TrimSpace(rawNames[idx])
+			}
+			if len([]rune(val)) > 100 {
+				httpx.ErrorJSON(w, http.StatusBadRequest, "invalid_holder_name", "Ticket holder name must be 100 characters or fewer.", httpx.GetRequestID(r))
+				return
+			}
+			if val == "" {
+				val = db.ResolveSlotHolderName(booking.SlotHolderNames, i, booking.UserName)
+			}
+			names[idx] = val
+		}
+		if err := h.db.Queries.UpdateBookingSlotHolderNames(r.Context(), gen.UpdateBookingSlotHolderNamesParams{
+			ID:              booking.ID,
+			SlotHolderNames: names,
+		}); err != nil {
+			httpx.ErrorJSON(w, http.StatusInternalServerError, "db_error", "Could not save ticket holder names", httpx.GetRequestID(r))
+			return
+		}
 	}
 
 	// 3. Calculate amount to pay (rate & failure limits are enforced transactionally below)

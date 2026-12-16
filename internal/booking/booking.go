@@ -413,15 +413,17 @@ func (s *Service) CreateHold(ctx context.Context, params CreateBookingParams) (*
 			booking.Status = "confirmed"
 
 			// Issue tickets
+			bookingOwner, _ := q.GetUserByID(ctx, booking.UserID)
 			for seatNo := int16(1); seatNo <= booking.Seats; seatNo++ {
 				code, err := GenerateTicketCode()
 				if err != nil {
 					return err
 				}
 				_, err = q.CreateTicket(ctx, gen.CreateTicketParams{
-					BookingID: booking.ID,
-					SeatNo:    seatNo,
-					Code:      code,
+					BookingID:  booking.ID,
+					SeatNo:     seatNo,
+					Code:       code,
+					HolderName: db.ResolveSlotHolderName(booking.SlotHolderNames, seatNo, bookingOwner.FullName),
 				})
 				if err != nil {
 					return err
